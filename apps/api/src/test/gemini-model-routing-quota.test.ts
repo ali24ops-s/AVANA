@@ -677,19 +677,56 @@ describe("Gemini Model Routing & Multi-Project Quota Architecture", () => {
       stdoutSpy.mockRestore();
     }
 
-    // Fail-closed when multiple GEMINI_API_KEY_* are set in production without GEMINI_PROJECT_ID_*
-    expect(() =>
-      loadApiConfig({
-        ...process.env,
-        NODE_ENV: "production",
-        AI_PROVIDER: "gemini",
-        DATABASE_URL: "postgres://u:p@localhost:5432/db",
-        REDIS_URL: "redis://localhost:6379",
-        SESSION_SECRET: "a-very-long-production-session-secret-key-32chars",
-        GEMINI_API_KEY_1: KEY_1,
-        GEMINI_API_KEY_2: KEY_2,
-      }),
-    ).toThrow(/GEMINI_PROJECT_ID_/);
+    // Production with multiple GEMINI_API_KEY_* without GEMINI_PROJECT_ID_* should not crash on boot
+    // and should fall back to default-gemini-project consistently.
+    const multiKeyNoProj = loadApiConfig({
+      ...process.env,
+      NODE_ENV: "production",
+      AI_PROVIDER: "gemini",
+      DATABASE_URL: "postgres://u:p@localhost:5432/db",
+      REDIS_URL: "redis://localhost:6379",
+      SESSION_SECRET: "a-very-long-production-session-secret-key-32chars",
+      GEMINI_API_KEY_1: KEY_1,
+      GEMINI_API_KEY_2: KEY_2,
+    });
+    expect(multiKeyNoProj.generation.geminiKeyConfigs).toHaveLength(2);
+    expect(multiKeyNoProj.generation.geminiKeyConfigs[0].projectId).toBe("default-gemini-project");
+    expect(multiKeyNoProj.generation.geminiKeyConfigs[1].projectId).toBe("default-gemini-project");
+
+    // Keys with the same explicit GEMINI_PROJECT_ID share the same quota group,
+    // while keys with different explicit GEMINI_PROJECT_IDs remain independent.
+    const mixedProj = loadApiConfig({
+      ...process.env,
+      NODE_ENV: "production",
+      AI_PROVIDER: "gemini",
+      DATABASE_URL: "postgres://u:p@localhost:5432/db",
+      REDIS_URL: "redis://localhost:6379",
+      SESSION_SECRET: "a-very-long-production-session-secret-key-32chars",
+      GEMINI_API_KEY_1: KEY_1,
+      GEMINI_PROJECT_ID_1: "proj-alpha",
+      GEMINI_API_KEY_2: KEY_2,
+      GEMINI_PROJECT_ID_2: "proj-alpha",
+      GEMINI_API_KEY_3: "AIzaSyTestKey3",
+      GEMINI_PROJECT_ID_3: "proj-beta",
+    });
+    expect(mixedProj.generation.geminiKeyConfigs.map((c) => c.projectId)).toEqual([
+      "proj-alpha",
+      "proj-alpha",
+      "proj-beta",
+    ]);
+
+    // Single-key and GEMINI_ALLOW_SHARED_DEFAULT_PROJECT behavior remain unchanged.
+    const singleKey = loadApiConfig({
+      NODE_ENV: "production",
+      AI_PROVIDER: "gemini",
+      DATABASE_URL: "postgres://u:p@localhost:5432/db",
+      REDIS_URL: "redis://localhost:6379",
+      SESSION_SECRET: "a-very-long-production-session-secret-key-32chars",
+      GEMINI_API_KEY_1: KEY_1,
+      GEMINI_ALLOW_SHARED_DEFAULT_PROJECT: "true",
+    });
+    expect(singleKey.generation.geminiKeyConfigs).toHaveLength(1);
+    expect(singleKey.generation.geminiKeyConfigs[0].projectId).toBe("default-gemini-project");
   });
 
   it("16. Studio quality gate (Critic, Blind Option Eval, Explanation Audit) always passes routeKey=studio_exam", async () => {

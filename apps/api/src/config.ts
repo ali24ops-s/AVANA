@@ -218,12 +218,8 @@ function parseGeminiKeyConfigs(
   const configs: Array<{ id: string; apiKey: string; projectId: string; priority: number }> = [];
   const seenKeys = new Set<string>();
   const defaultProjectId = env.GEMINI_PROJECT_ID?.trim() || "default-gemini-project";
-  const isProdGemini =
-    env.NODE_ENV === "production" && env.AI_PROVIDER !== "mock";
-  const allowSharedDefault = env.GEMINI_ALLOW_SHARED_DEFAULT_PROJECT === "true";
 
   // 1. Indexed keys (GEMINI_API_KEY_1..10)
-  const indexedWithoutProjectId: number[] = [];
   for (let i = 1; i <= 10; i++) {
     const key = env[`GEMINI_API_KEY_${i}`];
     if (key && key.trim().length > 0) {
@@ -231,9 +227,6 @@ function parseGeminiKeyConfigs(
       if (!seenKeys.has(trimmedKey)) {
         seenKeys.add(trimmedKey);
         const explicitProjectId = env[`GEMINI_PROJECT_ID_${i}`]?.trim();
-        if (!explicitProjectId) {
-          indexedWithoutProjectId.push(i);
-        }
         const projectId = explicitProjectId || defaultProjectId;
         configs.push({
           id: `key-${i}`,
@@ -243,17 +236,6 @@ function parseGeminiKeyConfigs(
         });
       }
     }
-  }
-
-  if (
-    isProdGemini &&
-    !allowSharedDefault &&
-    configs.length > 1 &&
-    indexedWithoutProjectId.length > 0
-  ) {
-    throw new Error(
-      `Configuration error: GEMINI_PROJECT_ID_${indexedWithoutProjectId[0]} is required in production when multiple GEMINI_API_KEY_1..10 are configured.`,
-    );
   }
 
   // 2. Comma-separated keys (GEMINI_API_KEYS)
