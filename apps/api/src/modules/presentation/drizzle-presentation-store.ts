@@ -155,6 +155,7 @@ export class DrizzlePresentationReferenceStore
             title: input.title,
             sourceIdentifier: input.sourceIdentifier,
             documentId: input.documentId,
+            bibliographicMetadata: input.bibliographicMetadata,
           })
         ) {
           throw new DomainError(

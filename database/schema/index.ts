@@ -2862,6 +2862,7 @@ export const dailyStudyPlans = pgTable(
     completedDurationMinutes: integer("completed_duration_minutes")
       .notNull()
       .default(0),
+    isRestDay: boolean("is_rest_day").notNull().default(false),
     createdAt: timestamp("created_at", { withTimezone: true })
       .defaultNow()
       .notNull(),
@@ -2938,6 +2939,25 @@ export type DailyStudyPlanRecord = typeof dailyStudyPlans.$inferSelect;
 export type NewDailyStudyPlanRecord = typeof dailyStudyPlans.$inferInsert;
 export type StudyTaskRecord = typeof studyTasks.$inferSelect;
 export type NewStudyTaskRecord = typeof studyTasks.$inferInsert;
+
+export const studyPlannerPreferences = pgTable("study_planner_preferences", {
+  userId: uuid("user_id")
+    .primaryKey()
+    .references(() => users.id, { onDelete: "cascade" }),
+  dailyTargetMinutes: integer("daily_target_minutes").notNull().default(45),
+  restDays: jsonb("rest_days").$type<number[]>().notNull().default([]),
+  createdAt: timestamp("created_at", { withTimezone: true })
+    .defaultNow()
+    .notNull(),
+  updatedAt: timestamp("updated_at", { withTimezone: true })
+    .defaultNow()
+    .notNull(),
+});
+
+export type StudyPlannerPreferenceRecord =
+  typeof studyPlannerPreferences.$inferSelect;
+export type NewStudyPlannerPreferenceRecord =
+  typeof studyPlannerPreferences.$inferInsert;
 
 // ---------------------------------------------------------------------------
 // Support & Feedback System (Migration 0055)
@@ -5926,11 +5946,11 @@ export const studioExamGenerationTasks = pgTable(
         onDelete: "cascade",
       }),
     courseId: uuid("course_id")
-      .notNull()
       .references(() => courses.id, { onDelete: "cascade" }),
     moduleId: uuid("module_id")
-      .notNull()
       .references(() => modules.id, { onDelete: "cascade" }),
+    documentId: uuid("document_id")
+      .references(() => documents.id, { onDelete: "cascade" }),
     targetQuestionCount: integer("target_question_count").notNull(),
     generatedQuestionCount: integer("generated_question_count")
       .notNull()
@@ -5953,11 +5973,17 @@ export const studioExamGenerationTasks = pgTable(
       table.operationId,
       table.moduleId,
     ),
+    opDocumentUniqueIdx: uniqueIndex("uq_studio_exam_tasks_op_document")
+      .on(table.operationId, table.documentId)
+      .where(sql`${table.documentId} IS NOT NULL`),
     opStatusIdx: index("idx_studio_exam_tasks_op_status").on(
       table.operationId,
       table.status,
     ),
     moduleIdx: index("idx_studio_exam_tasks_module").on(table.moduleId),
+    documentIdx: index("idx_studio_exam_tasks_document")
+      .on(table.documentId)
+      .where(sql`${table.documentId} IS NOT NULL`),
   }),
 );
 
@@ -6018,11 +6044,11 @@ export const studioExamGeneratedQuestions = pgTable(
         onDelete: "cascade",
       }),
     courseId: uuid("course_id")
-      .notNull()
       .references(() => courses.id, { onDelete: "cascade" }),
     moduleId: uuid("module_id")
-      .notNull()
       .references(() => modules.id, { onDelete: "cascade" }),
+    documentId: uuid("document_id")
+      .references(() => documents.id, { onDelete: "cascade" }),
     patternId: uuid("pattern_id").references(() => questionPatterns.id, {
       onDelete: "set null",
     }),
@@ -6065,6 +6091,9 @@ export const studioExamGeneratedQuestions = pgTable(
     taskIdx: index("idx_studio_gen_q_task").on(table.taskId),
     batchIdx: index("idx_studio_gen_q_batch").on(table.batchId),
     moduleIdx: index("idx_studio_gen_q_module").on(table.moduleId),
+    documentIdx: index("idx_studio_gen_q_document")
+      .on(table.documentId)
+      .where(sql`${table.documentId} IS NOT NULL`),
     opReviewStatusIdx: index("idx_studio_gen_q_op_review_status").on(
       table.operationId,
       table.reviewStatus,

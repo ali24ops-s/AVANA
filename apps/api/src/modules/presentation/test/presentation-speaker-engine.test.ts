@@ -309,19 +309,32 @@ describe("Presentation Speaker Engine (Phase 1)", () => {
         nextSlideTitle: "عوارض جانبی کورتیکواستروئیدها",
       });
 
-      expect(prompt.promptVersion).toBe("2026-11-speaker-v1");
+      expect(prompt.promptVersion).toBe("2026-12-speaker-unified-v1");
       expect(prompt.systemPrompt).toContain("دستیار ارائه علمی آوانا");
       expect(prompt.systemPrompt).toContain("PresentationSpeakerContent");
       expect(prompt.userPrompt).toContain("مکانیسم سلولی و مولکولی گلوکوکورتیکوئیدها");
       expect(prompt.userPrompt).toContain(chunk1Id);
       expect(prompt.userPrompt).toContain(chunk2Id);
-      expect(prompt.userPrompt).toContain("قوانین نگارش سخنرانی");
-      expect(prompt.userPrompt).toContain("ساختار پاراگرافی و لحن حرفه‌ای گفتار (speechText)");
-      expect(prompt.userPrompt).toContain("supplementaryExplanation");
-      expect(prompt.userPrompt).toContain("clinicalExample");
-      expect(prompt.userPrompt).toContain("examPoints");
+      expect(prompt.userPrompt).toContain("قوانین ساختار و کیفیت گفتار یکپارچه (speechText)");
+      expect(prompt.userPrompt).toContain("یکپارچگی کامل و لحن مدرس دانشگاهی");
+      expect(prompt.userPrompt).toContain("قواعد نگارش طبیعی و پرهیز از بخش‌بندی مصنوعی");
+      expect(prompt.userPrompt).toContain("در بخش سناریو");
+      expect(prompt.userPrompt).toContain("نکته کلیدی این اسلاید");
       expect(prompt.userPrompt).toContain("Previous Slide Context: اسلاید قبلی");
-      expect(prompt.userPrompt).toContain("Next Slide Topic (for transitionSentence): عوارض جانبی");
+      expect(prompt.userPrompt).toContain("Next Slide Topic (weave a natural verbal transition at the end of speechText): عوارض جانبی");
+    });
+
+    it("constrains PRESENTATION_SPEAKER_CONTENT_SCHEMA to unified speechText and internal QC fields", async () => {
+      const { PRESENTATION_SPEAKER_CONTENT_SCHEMA } = await import("../presentation-generation-schema.js");
+      const propKeys = Object.keys(PRESENTATION_SPEAKER_CONTENT_SCHEMA.properties);
+      expect(propKeys).toContain("speechText");
+      expect(propKeys).toContain("keyPoints");
+      expect(propKeys).toContain("citations");
+      expect(propKeys).toContain("claims");
+      expect(propKeys).not.toContain("supplementaryExplanation");
+      expect(propKeys).not.toContain("clinicalExample");
+      expect(propKeys).not.toContain("transitionSentence");
+      expect(propKeys).not.toContain("examPoints");
     });
   });
 

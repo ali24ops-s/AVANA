@@ -305,27 +305,26 @@ export function HomePage() {
   return (
     <div className="space-y-6 sm:space-y-8 pb-12">
       {/* 1. Welcome Greeting Header & Date Badge */}
-      <div className="flex flex-col gap-1.5 sm:gap-2">
-        <div className="flex items-center justify-center sm:justify-between gap-3 flex-wrap sm:flex-nowrap">
-          <h2 className="text-xl sm:text-2xl md:text-3xl font-extrabold text-[var(--color-text)] tracking-tight text-center sm:text-right flex items-center justify-center sm:justify-start gap-2">
-            <span>سلام {userFirstName}</span>
-            <AvaniAvatar variant="wave" size={44} alt="آوانی" className="inline-block align-middle shrink-0" />
+      <div className="flex flex-col sm:flex-row items-center sm:items-start justify-between gap-4">
+        <div className="flex flex-col gap-2.5 max-w-2xl text-center sm:text-right">
+          <h2 className="text-xl sm:text-2xl md:text-3xl font-extrabold text-[var(--color-text)] tracking-tight">
+            سلام {userFirstName}
           </h2>
-          <div className="bg-[var(--color-surface)] px-3 py-1 sm:px-4 sm:py-1.5 rounded-full border border-[var(--color-border)] shadow-xs text-xs md:text-sm text-[var(--color-text)] flex items-center gap-1.5 shrink-0">
-            <Calendar className="w-3.5 h-3.5 sm:w-4 sm:h-4 text-primary" />
-            <span className="text-primary font-bold">{currentDate.formattedHeader}</span>
-            <span className="text-[var(--color-text-muted)]">{currentDate.year}</span>
+          <div className="flex flex-col gap-1 sm:border-r-2 sm:border-primary/40 sm:pr-3.5">
+            <p className="text-xs sm:text-sm text-[var(--color-text-muted)] leading-relaxed">
+              «{dailyQuote.text}»
+            </p>
+            {quoteAttribution ? (
+              <span className="text-[11px] sm:text-xs text-[var(--color-text-muted)] opacity-75 font-medium">
+                {quoteAttribution}
+              </span>
+            ) : null}
           </div>
         </div>
-        <div className="flex flex-col gap-1 max-w-2xl text-center sm:text-right">
-          <p className="text-xs sm:text-sm md:text-base text-[var(--color-text-muted)] leading-relaxed">
-            «{dailyQuote.text}»
-          </p>
-          {quoteAttribution ? (
-            <span className="text-[11px] sm:text-xs text-[var(--color-text-muted)] opacity-75 font-medium">
-              {quoteAttribution}
-            </span>
-          ) : null}
+        <div className="bg-[var(--color-surface)] px-3 py-1 sm:px-4 sm:py-1.5 rounded-full border border-[var(--color-border)] shadow-xs text-xs md:text-sm text-[var(--color-text)] flex items-center gap-1.5 shrink-0">
+          <Calendar className="w-3.5 h-3.5 sm:w-4 sm:h-4 text-primary" />
+          <span className="text-primary font-bold">{currentDate.formattedHeader}</span>
+          <span className="text-[var(--color-text-muted)]">{currentDate.year}</span>
         </div>
       </div>
 
@@ -410,8 +409,8 @@ export function HomePage() {
             className="bg-[var(--color-surface)] p-6 rounded-card border border-[var(--color-border)] shadow-card relative overflow-hidden space-y-4"
           >
             <div className="flex items-center gap-3 relative z-10">
-              <div className="w-12 h-12 rounded-card bg-[var(--avana-accent-soft)] flex items-center justify-center text-primary border border-primary/20 shrink-0">
-                <Brain className="w-6 h-6" />
+              <div className="w-12 h-12 rounded-card bg-[var(--avana-accent-soft)] flex items-center justify-center border border-primary/20 shrink-0 overflow-hidden">
+                <AvaniAvatar variant="idea" size={40} alt="آوانی" />
               </div>
               <div className="min-w-0">
                 <h3 className="text-base font-bold text-[var(--color-text)] truncate">

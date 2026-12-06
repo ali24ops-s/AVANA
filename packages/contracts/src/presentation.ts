@@ -43,6 +43,26 @@ export interface UpdatePresentationReferenceRequest {
   extracted_content?: string | null;
 }
 
+export interface LookupPresentationReferenceRequest {
+  type: "doi" | "pubmed";
+  identifier: string;
+}
+
+export interface LookupPresentationReferenceResponse {
+  article: {
+    title: string;
+    authors: string[];
+    year: number | null;
+    journal: string | null;
+    doi: string | null;
+    pmid: string | null;
+    url: string | null;
+    abstract: string | null;
+    source_provider: "crossref" | "ncbi";
+    has_abstract: boolean;
+  };
+}
+
 // ---------------------------------------------------------------------------
 // Presentation Projects Contracts
 // ---------------------------------------------------------------------------

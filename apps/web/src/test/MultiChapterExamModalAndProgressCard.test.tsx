@@ -62,7 +62,7 @@ describe("Multi-Chapter AI Exam Generation UI (Phase 2.1)", () => {
   describe("MultiChapterExamModal", () => {
     it("1. loads and displays courses and chapters when opened", async () => {
       const mockApi = {
-        getQuestionBankSources: vi.fn().mockResolvedValue(mockSourcesData),
+        getExamSources: vi.fn().mockResolvedValue(mockSourcesData),
         createExamOperation: vi.fn(),
       } as unknown as MockStudioApi;
 
@@ -78,16 +78,18 @@ describe("Multi-Chapter AI Exam Generation UI (Phase 2.1)", () => {
       );
 
       // Verify sources requested
-      expect(mockApi.getQuestionBankSources).toHaveBeenCalled();
+      expect(mockApi.getExamSources).toHaveBeenCalled();
 
-      // Verify course select rendered
+      // Verify AvanaSelect course combobox rendered
       await waitFor(() => {
-        expect(screen.getByLabelText("انتخاب دوره آموزشی")).toBeInTheDocument();
+        expect(screen.getByRole("combobox")).toBeInTheDocument();
       });
 
-      // Change course to course-1
-      const select = screen.getByLabelText("انتخاب دوره آموزشی");
-      fireEvent.change(select, { target: { value: "course-1" } });
+      // Open AvanaSelect, search, and select course-1
+      fireEvent.click(screen.getByRole("combobox"));
+      const searchInput = screen.getByPlaceholderText("جستجو در دوره‌های رسمی...");
+      fireEvent.change(searchInput, { target: { value: "فارماکولوژی" } });
+      fireEvent.click(screen.getByText(/فارماکولوژی پایه و بالینی/));
 
       // Verify chapters rendered
       expect(screen.getByText("فصل ۱: کلیات و فارماکوکینتیک")).toBeInTheDocument();
@@ -97,7 +99,7 @@ describe("Multi-Chapter AI Exam Generation UI (Phase 2.1)", () => {
 
     it("2. allows selecting and toggling multiple chapters", async () => {
       const mockApi = {
-        getQuestionBankSources: vi.fn().mockResolvedValue(mockSourcesData),
+        getExamSources: vi.fn().mockResolvedValue(mockSourcesData),
         createExamOperation: vi.fn(),
       } as unknown as MockStudioApi;
 
@@ -132,7 +134,7 @@ describe("Multi-Chapter AI Exam Generation UI (Phase 2.1)", () => {
 
     it("3. handles 'select all' and 'deselect all' chapters", async () => {
       const mockApi = {
-        getQuestionBankSources: vi.fn().mockResolvedValue(mockSourcesData),
+        getExamSources: vi.fn().mockResolvedValue(mockSourcesData),
         createExamOperation: vi.fn(),
       } as unknown as MockStudioApi;
 
@@ -163,7 +165,7 @@ describe("Multi-Chapter AI Exam Generation UI (Phase 2.1)", () => {
 
     it("4. handles switching to manual distribution mode and validates quotas sum", async () => {
       const mockApi = {
-        getQuestionBankSources: vi.fn().mockResolvedValue(mockSourcesData),
+        getExamSources: vi.fn().mockResolvedValue(mockSourcesData),
         createExamOperation: vi.fn(),
       } as unknown as MockStudioApi;
 
@@ -209,7 +211,7 @@ describe("Multi-Chapter AI Exam Generation UI (Phase 2.1)", () => {
 
     it("5. validates total questions bounds and preset buttons", async () => {
       const mockApi = {
-        getQuestionBankSources: vi.fn().mockResolvedValue(mockSourcesData),
+        getExamSources: vi.fn().mockResolvedValue(mockSourcesData),
         createExamOperation: vi.fn(),
       } as unknown as MockStudioApi;
 
@@ -259,7 +261,7 @@ describe("Multi-Chapter AI Exam Generation UI (Phase 2.1)", () => {
       };
 
       const mockApi = {
-        getQuestionBankSources: vi.fn().mockResolvedValue(mockSourcesData),
+        getExamSources: vi.fn().mockResolvedValue(mockSourcesData),
         createExamOperation: vi.fn().mockResolvedValue(mockCreated),
       } as unknown as MockStudioApi;
 
@@ -299,13 +301,17 @@ describe("Multi-Chapter AI Exam Generation UI (Phase 2.1)", () => {
       fireEvent.click(submitBtn);
 
       await waitFor(() => {
-        expect(mockApi.createExamOperation).toHaveBeenCalledWith("quiz-100", {
-          totalQuestions: 10,
-          courseId: "course-1",
-          difficulty: "hard",
-          instructions: "سؤالات متمرکز بر فارماکوکینتیک بالینی باشند",
-          moduleIds: ["mod-1", "mod-2"],
-        });
+        expect(mockApi.createExamOperation).toHaveBeenCalledWith(
+          "quiz-100",
+          expect.objectContaining({
+            totalQuestions: 10,
+            sourceType: "official_course",
+            courseId: "course-1",
+            difficulty: "hard",
+            instructions: "سؤالات متمرکز بر فارماکوکینتیک بالینی باشند",
+            moduleIds: ["mod-1", "mod-2"],
+          }),
+        );
       });
 
       expect(onSuccess).toHaveBeenCalledWith("op-created-101");
@@ -314,7 +320,7 @@ describe("Multi-Chapter AI Exam Generation UI (Phase 2.1)", () => {
 
     it("7. displays API error message when creation fails", async () => {
       const mockApi = {
-        getQuestionBankSources: vi.fn().mockResolvedValue(mockSourcesData),
+        getExamSources: vi.fn().mockResolvedValue(mockSourcesData),
         createExamOperation: vi.fn().mockRejectedValue(new Error("سرور در دسترس نیست.")),
       } as unknown as MockStudioApi;
 
@@ -341,6 +347,196 @@ describe("Multi-Chapter AI Exam Generation UI (Phase 2.1)", () => {
       await waitFor(() => {
         expect(screen.getByText("سرور در دسترس نیست.")).toBeInTheDocument();
       });
+    });
+
+    it("8. supports multi-file upload, extraction status, file removal, and submits documentIds", async () => {
+      const mockApi = {
+        getExamSources: vi.fn().mockResolvedValue(mockSourcesData),
+        createExamOperation: vi.fn().mockResolvedValue({
+          operation: { id: "op-doc-1" },
+          tasks: [],
+          batches: [],
+        }),
+      } as unknown as MockStudioApi;
+
+      const mockDocsApi = {
+        uploadDocument: vi
+          .fn()
+          .mockResolvedValueOnce({ document: { id: "doc-pdf-1" } })
+          .mockResolvedValueOnce({ document: { id: "doc-docx-2" } }),
+        triggerExtraction: vi
+          .fn()
+          .mockResolvedValueOnce({ status: { status: "extracted", chunk_count: 3 } })
+          .mockResolvedValueOnce({ status: { status: "extracted", chunk_count: 2 } }),
+        getDocumentStatus: vi.fn(),
+      };
+
+      const onSuccess = vi.fn();
+      const wrapper = createTestWrapper();
+      render(
+        <MultiChapterExamModal
+          isOpen={true}
+          onClose={vi.fn()}
+          quizId="quiz-100"
+          organizationId="org-1"
+          studioApi={mockApi}
+          documentsApi={mockDocsApi as never}
+          onSuccess={onSuccess}
+        />,
+        { wrapper },
+      );
+
+      // Switch to My Files tab
+      fireEvent.click(screen.getByText("فایل‌های من"));
+
+      const fileInput = screen.getByTestId("studio-files-input") as HTMLInputElement;
+      const pdfFile = new File(["pdf-bytes"], "pharma.pdf", { type: "application/pdf" });
+      const docxFile = new File(["docx-bytes"], "notes.docx", {
+        type: "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+      });
+
+      fireEvent.change(fileInput, { target: { files: [pdfFile, docxFile] } });
+
+      await waitFor(() => {
+        expect(screen.getAllByText("آماده")).toHaveLength(2);
+      });
+      expect(screen.getByText("pharma.pdf")).toBeInTheDocument();
+      expect(screen.getByText("notes.docx")).toBeInTheDocument();
+      expect(screen.getByText("PDF")).toBeInTheDocument();
+      expect(screen.getByText("DOCX")).toBeInTheDocument();
+
+      // Remove second file before submit
+      fireEvent.click(screen.getByLabelText("حذف notes.docx"));
+      expect(screen.queryByText("notes.docx")).not.toBeInTheDocument();
+
+      // Submit with remaining ready file
+      const submitBtn = screen.getByRole("button", { name: /شروع تولید هوشمند/ });
+      expect(submitBtn).not.toBeDisabled();
+      fireEvent.click(submitBtn);
+
+      await waitFor(() => {
+        expect(mockApi.createExamOperation).toHaveBeenCalledWith(
+          "quiz-100",
+          expect.objectContaining({
+            totalQuestions: 10,
+            sourceType: "documents",
+            documentIds: ["doc-pdf-1"],
+          }),
+        );
+      });
+      expect(onSuccess).toHaveBeenCalledWith("op-doc-1", {
+        documentTitles: { "doc-pdf-1": "pharma.pdf" },
+      });
+    });
+
+    it("9. blocks unsupported formats and empty extraction errors until removed", async () => {
+      const mockApi = {
+        getExamSources: vi.fn().mockResolvedValue(mockSourcesData),
+        createExamOperation: vi.fn(),
+      } as unknown as MockStudioApi;
+
+      const mockDocsApi = {
+        uploadDocument: vi.fn().mockResolvedValue({ document: { id: "doc-empty-1" } }),
+        triggerExtraction: vi.fn().mockResolvedValue({ status: { status: "extracted", chunk_count: 0 } }),
+        getDocumentStatus: vi.fn(),
+      };
+
+      const wrapper = createTestWrapper();
+      render(
+        <MultiChapterExamModal
+          isOpen={true}
+          onClose={vi.fn()}
+          quizId="quiz-100"
+          organizationId="org-1"
+          studioApi={mockApi}
+          documentsApi={mockDocsApi as never}
+        />,
+        { wrapper },
+      );
+
+      fireEvent.click(screen.getByText("فایل‌های من"));
+
+      const fileInput = screen.getByTestId("studio-files-input") as HTMLInputElement;
+      const legacyDoc = new File(["old-doc"], "legacy.doc", { type: "application/msword" });
+      const emptyPdf = new File(["scan"], "scan.pdf", { type: "application/pdf" });
+
+      fireEvent.change(fileInput, { target: { files: [legacyDoc, emptyPdf] } });
+
+      await waitFor(() => {
+        expect(screen.getAllByText("ناموفق")).toHaveLength(2);
+      });
+      expect(screen.getByText(/فرمت فایل مجاز نیست/)).toBeInTheDocument();
+      expect(screen.getByText(/متن قابل استفاده‌ای در این فایل یافت نشد/)).toBeInTheDocument();
+
+      const submitBtn = screen.getByRole("button", { name: /شروع تولید هوشمند/ });
+      expect(submitBtn).toBeDisabled();
+      expect(mockApi.createExamOperation).not.toHaveBeenCalled();
+
+      // Switch back to official courses -> official course path still works
+      fireEvent.click(screen.getByText("دوره‌های رسمی آوانا"));
+      expect(screen.getByRole("combobox")).toBeInTheDocument();
+    });
+
+    it("10. preserves selections/quotas across source tab switches and supports retrying a failed valid file", async () => {
+      const mockApi = {
+        getExamSources: vi.fn().mockResolvedValue(mockSourcesData),
+        createExamOperation: vi.fn(),
+      } as unknown as MockStudioApi;
+
+      const mockDocsApi = {
+        uploadDocument: vi
+          .fn()
+          .mockRejectedValueOnce(new Error("خطای موقت شبکه"))
+          .mockResolvedValueOnce({ document: { id: "doc-retry-1" } }),
+        triggerExtraction: vi
+          .fn()
+          .mockResolvedValueOnce({ status: { status: "extracted", chunk_count: 4 } }),
+        getDocumentStatus: vi.fn(),
+      };
+
+      const wrapper = createTestWrapper();
+      render(
+        <MultiChapterExamModal
+          isOpen={true}
+          onClose={vi.fn()}
+          quizId="quiz-100"
+          organizationId="org-1"
+          initialCourseId="course-1"
+          studioApi={mockApi}
+          documentsApi={mockDocsApi as never}
+        />,
+        { wrapper },
+      );
+
+      await waitFor(() => {
+        expect(screen.getByText("فصل ۱: کلیات و فارماکوکینتیک")).toBeInTheDocument();
+      });
+
+      // Select two chapters and switch to manual mode
+      fireEvent.click(screen.getByText("فصل ۱: کلیات و فارماکوکینتیک"));
+      fireEvent.click(screen.getByText("فصل ۲: فارماکودینامیک و گیرنده‌ها"));
+      fireEvent.click(screen.getByText("سهمیه‌بندی دستی"));
+      expect(screen.getByText(`${toPersianDigits(10)} از ${toPersianDigits(10)} سؤال`)).toBeInTheDocument();
+
+      // Switch to My Files, upload a file that fails initially, then retry
+      fireEvent.click(screen.getByText("فایل‌های من"));
+      const fileInput = screen.getByTestId("studio-files-input") as HTMLInputElement;
+      const validPdf = new File(["pdf-content"], "retry-doc.pdf", { type: "application/pdf" });
+      fireEvent.change(fileInput, { target: { files: [validPdf] } });
+
+      await waitFor(() => {
+        expect(screen.getByText("خطای موقت شبکه")).toBeInTheDocument();
+      });
+
+      fireEvent.click(screen.getByLabelText("تلاش مجدد retry-doc.pdf"));
+      await waitFor(() => {
+        expect(screen.getByText("آماده")).toBeInTheDocument();
+      });
+
+      // Switch back to official courses -> chapters and manual mode are preserved!
+      fireEvent.click(screen.getByText("دوره‌های رسمی آوانا"));
+      expect(screen.getByText(`${toPersianDigits(2)} از ${toPersianDigits(3)} فصل`)).toBeInTheDocument();
+      expect(screen.getByText(`${toPersianDigits(10)} از ${toPersianDigits(10)} سؤال`)).toBeInTheDocument();
     });
   });
 
@@ -725,6 +921,67 @@ describe("Multi-Chapter AI Exam Generation UI (Phase 2.1)", () => {
       });
 
       expect(screen.queryByRole("button", { name: /بررسی و افزودن سؤالات/ })).not.toBeInTheDocument();
+    });
+
+    it("9. renders document-sourced tasks with moduleId = null safely with title and fallback without crashing", async () => {
+      const docProgress: ExamOperationProgressSummary = {
+        operationId: "op-doc-progress",
+        quizId: "quiz-1",
+        status: "processing",
+        totalRequestedQuestions: 10,
+        totalGeneratedQuestions: 4,
+        progressPercentage: 40,
+        updatedAt: "2026-11-25T12:05:00Z",
+        tasks: [
+          {
+            taskId: "t-doc-1",
+            moduleId: null,
+            courseId: null,
+            documentId: "11111111-1111-4111-8111-111111111111",
+            targetCount: 5,
+            generatedCount: 4,
+            status: "completed",
+          },
+          {
+            taskId: "t-doc-2",
+            moduleId: null,
+            courseId: null,
+            documentId: "22222222-2222-4222-8222-222222222222",
+            targetCount: 5,
+            generatedCount: 0,
+            status: "processing",
+          },
+        ],
+      };
+
+      const mockApi = {
+        getExamOperationProgress: vi.fn().mockResolvedValue(docProgress),
+        getExamOperationDetails: vi.fn().mockResolvedValue({
+          operation: { id: "op-doc-progress", status: "processing" },
+          tasks: [],
+          batches: [],
+        }),
+      } as unknown as MockStudioApi;
+
+      const wrapper = createTestWrapper();
+      render(
+        <ExamOperationProgressCard
+          operationId="op-doc-progress"
+          quizId="quiz-1"
+          documentTitles={{ "11111111-1111-4111-8111-111111111111": "جزوه فارماکولوژی.pdf" }}
+          onReviewQuestions={vi.fn()}
+          studioApi={mockApi}
+        />,
+        { wrapper },
+      );
+
+      await waitFor(() => {
+        expect(screen.getByText("وضعیت فایل‌های در حال پردازش:")).toBeInTheDocument();
+      });
+
+      expect(screen.getByText("جزوه فارماکولوژی.pdf")).toBeInTheDocument();
+      expect(screen.getByText("فایل شخصی ۲")).toBeInTheDocument();
+      expect(screen.queryByText(/22222222/)).not.toBeInTheDocument();
     });
   });
 });

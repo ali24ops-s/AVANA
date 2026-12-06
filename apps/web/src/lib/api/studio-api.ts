@@ -271,11 +271,19 @@ export interface ChapterQuotaAllocationInput {
   quota: number;
 }
 
+export interface DocumentQuotaAllocationInput {
+  documentId: string;
+  quota: number;
+}
+
 export interface CreateExamOperationInput {
   totalQuestions: number;
+  sourceType?: "official_course" | "documents";
   chapterAllocations?: ChapterQuotaAllocationInput[];
   moduleIds?: string[];
   courseId?: string;
+  documentAllocations?: DocumentQuotaAllocationInput[];
+  documentIds?: string[];
   difficulty?: "easy" | "medium" | "hard";
   instructions?: string;
   sampleQuestions?: Array<{ question: string; choices?: string[]; explanation?: string }>;
@@ -285,8 +293,9 @@ export interface CreateExamOperationInput {
 export interface StudioExamOperationTask {
   id: string;
   operationId: string;
-  courseId: string;
-  moduleId: string;
+  courseId?: string | null;
+  moduleId?: string | null;
+  documentId?: string | null;
   targetQuestionCount: number;
   generatedQuestionCount: number;
   status: StudioExamTaskStatus;
@@ -357,8 +366,9 @@ export interface ActiveExamOperationResponse {
 
 export interface ExamOperationTaskProgress {
   taskId: string;
-  moduleId: string;
-  courseId: string;
+  moduleId?: string | null;
+  courseId?: string | null;
+  documentId?: string | null;
   targetCount: number;
   generatedCount: number;
   status: StudioExamTaskStatus;
@@ -398,8 +408,9 @@ export interface StagingQuestionRecord {
   operationId: string;
   taskId: string;
   batchId: string;
-  courseId: string;
-  moduleId: string;
+  courseId?: string | null;
+  moduleId?: string | null;
+  documentId?: string | null;
   patternId?: string | null;
   patternVersion?: number | null;
   questionIndex: number;
@@ -544,6 +555,10 @@ export function createStudioApi(client: ApiClient) {
     // Unified Question Bank
     getQuestionBankSources: () =>
       client.get<QuestionBankSourcesResponse>("/v1/studio/question-bank/sources"),
+
+    // Official Published Courses for Marketing Studio Exam Generation
+    getExamSources: () =>
+      client.get<QuestionBankSourcesResponse>("/v1/studio/exam-sources"),
 
     searchQuestionBank: (params?: SearchQuestionBankFilters) =>
       client.get<{ questions: UnifiedQuestionBankItem[]; total: number }>("/v1/studio/question-bank/search", { params }),

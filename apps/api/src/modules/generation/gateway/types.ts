@@ -67,6 +67,14 @@ export type CompletionRequest = {
   documentId: DocumentId;
   /** Stage of generation lifecycle (e.g. "planning", "lesson", "flashcard", "quiz", "review_summary"). */
   stage?: string;
+  /** Central routing key (e.g. "generation.lesson", "presentation", "studio_exam", "assistant"). */
+  routeKey?: string;
+  /** Optional explicit model override for this request. */
+  model?: string;
+  /** Optional fallback model chain if primary model's projects all exhaust RPD. */
+  fallbackModels?: string[];
+  /** Disable model fallback (e.g., when a multi-step stage pins a model mid-stage). */
+  disableModelFallback?: boolean;
   /** Optional cancellation signal to abort downstream HTTP network requests. */
   signal?: AbortSignal;
 };

@@ -187,6 +187,7 @@ export class StudyAssistantService {
       );
       completionResult = await this.gateway.complete({
         promptVersion: "study-assistant-v1",
+        routeKey: "assistant",
         messages: messagesPayload,
         temperature: 0.3,
         correlationId,

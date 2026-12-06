@@ -22,16 +22,28 @@ import {
   type PlannerCandidate,
   type ExamScope,
   STUDY_PLANNER_CONFIG,
+  resolveAdaptiveDailyDuration,
   resolveExamUrgencyBudget,
+  getTargetTaskCountLimit,
   getExamUrgencyPriorityBoost,
   isResourceInExamScope,
   selectCandidatesForDailyPlan,
+  selectQuizQuestionsForPlan,
   validateTimezone,
   getLocalDateParts,
   formatLocalDateString,
   calculateExamDaysRemaining,
   detectActiveLearningStreams,
   pickBalancedLessonsFromStreams,
+  normalizeRestDays,
+  getWeekdayIndexFromDateString,
+  getPersianWeekDates,
+  buildWeeklyPlannerSummary,
+  calculateStudyConsistency,
+  assessStudyReturnAndShapeCandidates,
+  type StudyReturnAssessment,
+  type WeeklyPlannerSummary,
+  type StudyConsistencyResult,
   toPersianDigits,
   DomainError,
 } from "@avana/domain";
@@ -71,8 +83,382 @@ export interface StudyPlannerServiceDeps {
   systemOrganizationId?: OrganizationId;
 }
 
+export interface DailyPlanResult {
+  plan: DailyStudyPlan;
+  tasks: StudyTask[];
+  preferredTargetMinutes: number;
+  restDays: number[];
+  returnSummary: StudyReturnAssessment | null;
+}
+
+export interface WeeklyOverviewResult {
+  summary: WeeklyPlannerSummary;
+  consistency: StudyConsistencyResult;
+}
+
 export class StudyPlannerService {
   constructor(private readonly deps: StudyPlannerServiceDeps) {}
+
+  private clampTargetMinutes(minutes: number): number {
+    return Math.min(
+      STUDY_PLANNER_CONFIG.MAX_TARGET_MINUTES,
+      Math.max(STUDY_PLANNER_CONFIG.MIN_TARGET_MINUTES, Math.round(minutes)),
+    );
+  }
+
+  async getUserPreferences(actor: Actor): Promise<{
+    dailyTargetMinutes: number;
+    restDays: number[];
+  }> {
+    if (this.deps.dailyPlanStore.getUserPreferences) {
+      const saved = await this.deps.dailyPlanStore.getUserPreferences(
+        actor.userId,
+      );
+      if (saved) {
+        return {
+          dailyTargetMinutes: this.clampTargetMinutes(saved.dailyTargetMinutes),
+          restDays: normalizeRestDays(saved.restDays),
+        };
+      }
+    }
+    if (this.deps.dailyPlanStore.getUserTargetMinutes) {
+      const savedTarget = await this.deps.dailyPlanStore.getUserTargetMinutes(
+        actor.userId,
+      );
+      if (typeof savedTarget === "number" && savedTarget > 0) {
+        return {
+          dailyTargetMinutes: this.clampTargetMinutes(savedTarget),
+          restDays: [],
+        };
+      }
+    }
+    return {
+      dailyTargetMinutes: STUDY_PLANNER_CONFIG.DEFAULT_TARGET_MINUTES,
+      restDays: [],
+    };
+  }
+
+  async setUserPreferences(
+    actor: Actor,
+    prefs: { dailyTargetMinutes?: number; restDays?: number[] },
+  ): Promise<{ dailyTargetMinutes: number; restDays: number[] }> {
+    const current = await this.getUserPreferences(actor);
+    const nextTarget =
+      prefs.dailyTargetMinutes !== undefined
+        ? this.clampTargetMinutes(prefs.dailyTargetMinutes)
+        : current.dailyTargetMinutes;
+    const nextRestDays =
+      prefs.restDays !== undefined
+        ? normalizeRestDays(prefs.restDays)
+        : current.restDays;
+
+    if (this.deps.dailyPlanStore.upsertUserPreferences) {
+      return this.deps.dailyPlanStore.upsertUserPreferences(actor.userId, {
+        dailyTargetMinutes: nextTarget,
+        restDays: nextRestDays,
+      });
+    }
+    if (
+      prefs.dailyTargetMinutes !== undefined &&
+      this.deps.dailyPlanStore.upsertUserTargetMinutes
+    ) {
+      await this.deps.dailyPlanStore.upsertUserTargetMinutes(
+        actor.userId,
+        nextTarget,
+      );
+    }
+    return { dailyTargetMinutes: nextTarget, restDays: nextRestDays };
+  }
+
+  async getUserTargetMinutes(actor: Actor): Promise<number> {
+    const prefs = await this.getUserPreferences(actor);
+    return prefs.dailyTargetMinutes;
+  }
+
+  async setUserTargetMinutes(
+    actor: Actor,
+    targetMinutes: number,
+  ): Promise<number> {
+    const updated = await this.setUserPreferences(actor, {
+      dailyTargetMinutes: targetMinutes,
+    });
+    return updated.dailyTargetMinutes;
+  }
+
+  private async enrichReadLessonMetadata(
+    tasks: StudyTask[],
+  ): Promise<StudyTask[]> {
+    const courseIdsToEnrich = Array.from(
+      new Set(
+        tasks
+          .filter(
+            (t) =>
+              t.courseId &&
+              ((t.taskType === "read_lesson" &&
+                t.lessonId &&
+                typeof t.metadata?.lessonNumber !== "number") ||
+                (t.taskType === "review_flashcards" &&
+                  Array.isArray(t.metadata?.chapterNumbers) &&
+                  t.metadata.chapterNumbers.length > 0 &&
+                  !Array.isArray(t.metadata?.chapterTitles))),
+          )
+          .map((t) => t.courseId as string),
+      ),
+    );
+    if (courseIdsToEnrich.length === 0) {
+      return tasks;
+    }
+
+    const orderByCourse = new Map<
+      string,
+      {
+        lessonOrderMap: Map<string, number>;
+        totalLessons: number;
+        moduleTitleByChapter: Map<number, string>;
+      }
+    >();
+
+    for (const courseId of courseIdsToEnrich) {
+      const modules = (await this.deps.moduleStore.listByCourse(courseId))
+        .filter((m) => !m.deletedAt)
+        .sort((a, b) => a.sortOrder - b.sortOrder);
+      const moduleIds = modules.map((m) => m.id);
+      const allLessons =
+        moduleIds.length > 0
+          ? await this.deps.lessonStore.listByModules(moduleIds)
+          : [];
+      const moduleOrderMap = new Map(modules.map((m, idx) => [m.id, idx]));
+      const moduleTitleByChapter = new Map<number, string>(
+        modules.map((m, idx) => [idx + 1, m.title]),
+      );
+      const publishedLessons = allLessons
+        .filter((l) => !l.deletedAt && l.publicationStatus === "published")
+        .sort((a, b) => {
+          const modA = moduleOrderMap.get(a.moduleId) ?? 0;
+          const modB = moduleOrderMap.get(b.moduleId) ?? 0;
+          if (modA !== modB) return modA - modB;
+          return a.sortOrder - b.sortOrder;
+        });
+
+      orderByCourse.set(courseId, {
+        lessonOrderMap: new Map(publishedLessons.map((l, idx) => [l.id, idx + 1])),
+        totalLessons: publishedLessons.length,
+        moduleTitleByChapter,
+      });
+    }
+
+    return tasks.map((t) => {
+      if (!t.courseId) {
+        return t;
+      }
+      const courseOrder = orderByCourse.get(t.courseId);
+      if (!courseOrder) {
+        return t;
+      }
+      if (
+        t.taskType === "read_lesson" &&
+        t.lessonId &&
+        typeof t.metadata?.lessonNumber !== "number"
+      ) {
+        const lessonNumber = courseOrder.lessonOrderMap.get(t.lessonId);
+        if (!lessonNumber) {
+          return t;
+        }
+        return {
+          ...t,
+          metadata: {
+            ...t.metadata,
+            lessonNumber,
+            totalLessons: courseOrder.totalLessons,
+          },
+        };
+      }
+      if (
+        t.taskType === "review_flashcards" &&
+        Array.isArray(t.metadata?.chapterNumbers) &&
+        t.metadata.chapterNumbers.length > 0 &&
+        !Array.isArray(t.metadata?.chapterTitles)
+      ) {
+        const chapterTitles = (t.metadata.chapterNumbers as unknown[])
+          .map((n) => (typeof n === "number" ? n : parseInt(String(n), 10)))
+          .map((n) => courseOrder.moduleTitleByChapter.get(n))
+          .filter((title): title is string => Boolean(title));
+        if (chapterTitles.length > 0) {
+          return {
+            ...t,
+            metadata: {
+              ...t.metadata,
+              chapterTitles,
+            },
+          };
+        }
+      }
+      return t;
+    });
+  }
+
+  private async getStudiedDatesSet(
+    actor: Actor,
+    validTz: string,
+  ): Promise<Set<string>> {
+    const studiedDates = new Set<string>();
+    const [plans, sessions] = await Promise.all([
+      this.deps.dailyPlanStore.listPlansByUser
+        ? this.deps.dailyPlanStore.listPlansByUser(actor.userId)
+        : Promise.resolve([]),
+      this.deps.studySessionStore
+        ? this.deps.studySessionStore.listByUser(actor.userId)
+        : Promise.resolve([]),
+    ]);
+
+    for (const p of plans) {
+      if (p.completedDurationMinutes > 0) {
+        studiedDates.add(p.planDate);
+      }
+    }
+    for (const s of sessions) {
+      if (s.durationSeconds > 0 && s.startedAt) {
+        const d = new Date(s.startedAt);
+        if (!isNaN(d.getTime())) {
+          const parts = getLocalDateParts(d, validTz);
+          studiedDates.add(
+            formatLocalDateString(parts.year, parts.month, parts.day),
+          );
+        }
+      }
+    }
+    return studiedDates;
+  }
+
+  async getWeeklyOverview(
+    actor: Actor,
+    options?: { timeZone?: string; referenceDate?: Date },
+  ): Promise<WeeklyOverviewResult> {
+    const validTz = validateTimezone(options?.timeZone);
+    const now = options?.referenceDate ?? new Date();
+    const todayDate = this.resolveLocalDate(now, validTz);
+    const weekRange = getPersianWeekDates(now, validTz);
+
+    const [prefs, plans, sessions] = await Promise.all([
+      this.getUserPreferences(actor),
+      this.deps.dailyPlanStore.listPlansByUser
+        ? this.deps.dailyPlanStore.listPlansByUser(actor.userId)
+        : Promise.resolve([]),
+      this.deps.studySessionStore
+        ? this.deps.studySessionStore.listByUser(actor.userId)
+        : Promise.resolve([]),
+    ]);
+
+    const planIds = plans.map((p) => p.id);
+    const allTasks =
+      planIds.length > 0 && this.deps.dailyPlanStore.listTasksByPlanIds
+        ? await this.deps.dailyPlanStore.listTasksByPlanIds(planIds)
+        : [];
+
+    const tasksByPlanId = new Map<string, StudyTask[]>();
+    for (const t of allTasks) {
+      const list = tasksByPlanId.get(t.planId) ?? [];
+      list.push(t);
+      tasksByPlanId.set(t.planId, list);
+    }
+
+    // Fallback: if listTasksByPlanIds wasn't available, fetch tasks for current week's plans
+    if (!this.deps.dailyPlanStore.listTasksByPlanIds) {
+      const weekSet = new Set(weekRange.thisWeekDailyDates);
+      for (const p of plans) {
+        if (weekSet.has(p.planDate)) {
+          const pTasks = await this.deps.dailyPlanStore.listTasksByPlan(p.id);
+          tasksByPlanId.set(p.id, pTasks);
+        }
+      }
+    }
+
+    const summary = buildWeeklyPlannerSummary({
+      weekDates: weekRange.thisWeekDailyDates,
+      todayDate,
+      plans,
+      tasksByPlanId,
+      sessions,
+      preferredTargetMinutes: prefs.dailyTargetMinutes,
+      restDays: prefs.restDays,
+      timeZone: validTz,
+    });
+
+    const consistency = calculateStudyConsistency({
+      plans,
+      tasksByPlanId,
+      sessions,
+      currentWeekDates: weekRange.thisWeekDailyDates,
+      todayDate,
+      restDays: prefs.restDays,
+      defaultTargetMinutes: prefs.dailyTargetMinutes,
+      timeZone: validTz,
+    });
+
+    return { summary, consistency };
+  }
+
+  private summarizePlanTasks(
+    tasks: readonly StudyTask[],
+    fallbackStatus: DailyStudyPlan["status"],
+  ): {
+    status: DailyStudyPlan["status"];
+    completedDurationMinutes: number;
+  } {
+    const mainTasks = tasks.filter(
+      (t) => t.metadata?.category !== "extra_practice",
+    );
+    const completedMain = mainTasks.filter((t) => t.status === "completed");
+    const completedDurationMinutes = completedMain.reduce(
+      (sum, t) => sum + t.estimatedMinutes,
+      0,
+    );
+    const isMainResolved =
+      mainTasks.length > 0 &&
+      mainTasks.every(
+        (t) => t.status === "completed" || t.status === "skipped",
+      );
+    const status: DailyStudyPlan["status"] = isMainResolved
+      ? "completed"
+      : completedMain.length > 0
+        ? "in_progress"
+        : fallbackStatus;
+    return { status, completedDurationMinutes };
+  }
+
+  private async computeExamRemainingRatio(
+    actor: Actor,
+    courseId: string,
+  ): Promise<number | null> {
+    const modules = (await this.deps.moduleStore.listByCourse(courseId)).filter(
+      (m) => !m.deletedAt,
+    );
+    const moduleIds = modules.map((m) => m.id);
+    if (moduleIds.length === 0) return null;
+
+    const publishedLessons = (
+      await this.deps.lessonStore.listByModules(moduleIds)
+    ).filter((l) => !l.deletedAt && l.publicationStatus === "published");
+    if (publishedLessons.length === 0) return null;
+
+    const progressRecords = await this.deps.progressStore.listByUserAndCourse(
+      actor.userId,
+      courseId,
+    );
+    const completedSet = new Set(
+      progressRecords.filter((p) => p.completed).map((p) => p.lessonId),
+    );
+    const completedCount = publishedLessons.filter((l) =>
+      completedSet.has(l.id),
+    ).length;
+    return Math.max(
+      0,
+      Math.min(
+        1,
+        (publishedLessons.length - completedCount) / publishedLessons.length,
+      ),
+    );
+  }
 
   /**
    * Resolves the calendar date (YYYY-MM-DD) for a given timezone or default.
@@ -99,22 +485,27 @@ export class StudyPlannerService {
       targetMinutes?: number;
       timeZone?: string;
     },
-  ): Promise<{ plan: DailyStudyPlan; tasks: StudyTask[] }> {
+  ): Promise<DailyPlanResult> {
+    const validTz = validateTimezone(options?.timeZone);
     const targetDate =
       planDate && /^\d{4}-\d{2}-\d{2}$/.test(planDate)
         ? planDate
-        : this.resolveLocalDate(new Date(), options?.timeZone);
+        : this.resolveLocalDate(new Date(), validTz);
 
+    const savedPrefs = this.deps.dailyPlanStore.getUserPreferences
+      ? await this.deps.dailyPlanStore.getUserPreferences(actor.userId)
+      : undefined;
+    const prefs = await this.getUserPreferences(actor);
+    const preferredTargetMinutes = prefs.dailyTargetMinutes;
+    const restDays = prefs.restDays;
+    const isTodayRestDay = restDays.includes(
+      getWeekdayIndexFromDateString(targetDate),
+    );
     const existingPlan = await this.deps.dailyPlanStore.findByUserAndDate(
       actor.userId,
       targetDate,
     );
 
-    if (existingPlan) {
-      return this.syncPlanCompletionInternal(actor, existingPlan);
-    }
-
-    // Fetch user's active courses to inspect upcoming exams and determine budget
     const userCourses = await this.deps.courseStore.listUserCourses(
       actor.userId,
       undefined,
@@ -125,63 +516,139 @@ export class StudyPlannerService {
     );
 
     const now = new Date();
-    const activeUpcomingExamDays: number[] = [];
+    let nearestExamDays: number | null = null;
+    let nearestExamCourseId: string | null = null;
     for (const c of activeCourses) {
       if (c.examDate) {
-        const days = calculateExamDaysRemaining(c.examDate, now);
+        const days = calculateExamDaysRemaining(c.examDate, now, validTz);
         if (days !== null && days >= 0) {
-          activeUpcomingExamDays.push(days);
+          if (nearestExamDays === null || days < nearestExamDays) {
+            nearestExamDays = days;
+            nearestExamCourseId = c.id;
+          }
         }
       }
     }
 
-    const nearestExamDays =
-      activeUpcomingExamDays.length > 0
-        ? Math.min(...activeUpcomingExamDays)
+    const remainingContentRatio =
+      nearestExamCourseId !== null
+        ? await this.computeExamRemainingRatio(actor, nearestExamCourseId)
         : null;
 
-    const budget = resolveExamUrgencyBudget(nearestExamDays);
+    const targetMinutes = isTodayRestDay
+      ? 0
+      : options?.targetMinutes && options.targetMinutes > 0
+        ? this.clampTargetMinutes(options.targetMinutes)
+        : resolveAdaptiveDailyDuration({
+            preferredMinutes: preferredTargetMinutes,
+            daysUntilExam: nearestExamDays,
+            remainingContentRatio,
+            isRestDay: isTodayRestDay,
+          });
 
-    const targetMinutes =
-      nearestExamDays !== null
-        ? Math.min(
-            STUDY_PLANNER_CONFIG.MAX_TARGET_MINUTES,
-            Math.max(
-              budget.totalTargetMinutes,
-              options?.targetMinutes && options.targetMinutes > 0
-                ? options.targetMinutes
-                : budget.totalTargetMinutes,
-            ),
-          )
-        : options?.targetMinutes && options.targetMinutes > 0
-        ? Math.min(
-            STUDY_PLANNER_CONFIG.MAX_TARGET_MINUTES,
-            Math.max(
-              STUDY_PLANNER_CONFIG.MIN_TARGET_MINUTES,
-              options.targetMinutes,
-            ),
-          )
-        : budget.totalTargetMinutes;
+    if (existingPlan) {
+      const synced = await this.syncPlanCompletionInternal(actor, existingPlan);
+      const hasExplicitPreference =
+        savedPrefs !== undefined || options?.targetMinutes !== undefined;
+      const isStaleLegacyLargePlan =
+        !synced.plan.isRestDay &&
+        targetMinutes > 0 &&
+        synced.plan.targetDurationMinutes >= 240 &&
+        targetMinutes < synced.plan.targetDurationMinutes;
+      const isStaleUnstartedPlan =
+        !synced.plan.isRestDay &&
+        targetMinutes > 0 &&
+        synced.plan.targetDurationMinutes !== targetMinutes &&
+        synced.plan.completedDurationMinutes === 0 &&
+        synced.tasks.every((t) => t.status === "pending") &&
+        hasExplicitPreference;
 
-    const candidates = await this.collectCandidates(actor, activeCourses, now);
-    const capacityResult = selectCandidatesForDailyPlan(
-      candidates,
-      targetMinutes,
-      { allowOversizedFirst: true, budget },
-    );
+      if (isStaleLegacyLargePlan || isStaleUnstartedPlan) {
+        return this.regenerateDailyPlan(actor, targetDate, {
+          targetMinutes,
+          timeZone: validTz,
+          persistPreference: false,
+        });
+      }
+
+      const enrichedTasks = await this.enrichReadLessonMetadata(synced.tasks);
+      const studiedDates = await this.getStudiedDatesSet(actor, validTz);
+      const shaped = assessStudyReturnAndShapeCandidates({
+        candidates: [],
+        studiedDates,
+        todayDate: targetDate,
+        targetMinutes: synced.plan.targetDurationMinutes,
+      });
+      return {
+        ...synced,
+        tasks: enrichedTasks,
+        preferredTargetMinutes,
+        restDays,
+        returnSummary: shaped.returnSummary,
+      };
+    }
+
+    let selectedCandidates: PlannerCandidate[] = [];
+    let returnSummary: StudyReturnAssessment | null = null;
+
+    if (targetMinutes > 0) {
+      const budget = resolveExamUrgencyBudget(nearestExamDays, targetMinutes);
+      const [rawCandidates, studiedDates] = await Promise.all([
+        this.collectCandidates(actor, activeCourses, now, validTz, {
+          targetMinutes,
+        }),
+        this.getStudiedDatesSet(actor, validTz),
+      ]);
+      const shaped = assessStudyReturnAndShapeCandidates({
+        candidates: rawCandidates,
+        studiedDates,
+        todayDate: targetDate,
+        targetMinutes,
+      });
+      returnSummary = shaped.returnSummary;
+
+      const mainCandidates = shaped.candidates.filter(
+        (c) => c.metadata?.category !== "extra_practice",
+      );
+      const extraCandidates = shaped.candidates.filter(
+        (c) => c.metadata?.category === "extra_practice",
+      );
+
+      const capacityResult = selectCandidatesForDailyPlan(
+        mainCandidates,
+        targetMinutes,
+        {
+          allowOversizedFirst: true,
+          budget,
+          maxTasks: getTargetTaskCountLimit(targetMinutes),
+        },
+      );
+      selectedCandidates = [...capacityResult.selectedCandidates];
+      if (extraCandidates.length > 0) {
+        selectedCandidates.push({
+          ...extraCandidates[0],
+          metadata: {
+            ...extraCandidates[0].metadata,
+            category: "extra_practice",
+            isOptional: true,
+          },
+        });
+      }
+    }
 
     const planId = randomUUID();
     const newPlan: Omit<DailyStudyPlan, "createdAt" | "updatedAt"> = {
       id: planId,
       userId: actor.userId,
       planDate: targetDate,
-      status: capacityResult.selectedCandidates.length === 0 ? "pending" : "in_progress",
+      status: selectedCandidates.length === 0 ? "pending" : "in_progress",
       targetDurationMinutes: targetMinutes,
       completedDurationMinutes: 0,
+      isRestDay: isTodayRestDay,
     };
 
     const newTasks: Array<Omit<StudyTask, "createdAt" | "updatedAt">> =
-      capacityResult.selectedCandidates.map((c, index) => ({
+      selectedCandidates.map((c, index) => ({
         id: randomUUID(),
         planId,
         userId: actor.userId,
@@ -205,7 +672,17 @@ export class StudyPlannerService {
     );
 
     // Run synchronization to catch any tasks that might already be complete
-    return this.syncPlanCompletionInternal(actor, result.plan, result.tasks);
+    const synced = await this.syncPlanCompletionInternal(
+      actor,
+      result.plan,
+      result.tasks,
+    );
+    return {
+      ...synced,
+      preferredTargetMinutes,
+      restDays,
+      returnSummary,
+    };
   }
 
   /**
@@ -220,12 +697,22 @@ export class StudyPlannerService {
     options?: {
       targetMinutes?: number;
       timeZone?: string;
+      persistPreference?: boolean;
     },
-  ): Promise<{ plan: DailyStudyPlan; tasks: StudyTask[] }> {
+  ): Promise<DailyPlanResult> {
+    const validTz = validateTimezone(options?.timeZone);
     const targetDate =
       planDate && /^\d{4}-\d{2}-\d{2}$/.test(planDate)
         ? planDate
-        : this.resolveLocalDate(new Date(), options?.timeZone);
+        : this.resolveLocalDate(new Date(), validTz);
+
+    if (
+      options?.persistPreference !== false &&
+      options?.targetMinutes &&
+      options.targetMinutes > 0
+    ) {
+      await this.setUserTargetMinutes(actor, options.targetMinutes);
+    }
 
     const existing = await this.deps.dailyPlanStore.findByUserAndDate(
       actor.userId,
@@ -236,12 +723,26 @@ export class StudyPlannerService {
       return this.getOrCreateDailyPlan(actor, targetDate, options);
     }
 
+    const prefs = await this.getUserPreferences(actor);
+    const preferredTargetMinutes = prefs.dailyTargetMinutes;
+    const restDays = prefs.restDays;
     const currentTasks = await this.deps.dailyPlanStore.listTasksByPlan(
       existing.id,
     );
 
-    const completedTasks = currentTasks.filter((t) => t.status === "completed");
-    const completedMinutes = completedTasks.reduce(
+    const completedMainTasks = currentTasks.filter(
+      (t) => t.status === "completed" && t.metadata?.category !== "extra_practice",
+    );
+    const preservedTasks = currentTasks.filter(
+      (t) => t.status === "completed" || t.status === "skipped",
+    );
+    const preservedMainTasks = preservedTasks.filter(
+      (t) => t.metadata?.category !== "extra_practice",
+    );
+    const preservedExtraTasks = preservedTasks.filter(
+      (t) => t.metadata?.category === "extra_practice",
+    );
+    const completedMinutes = completedMainTasks.reduce(
       (sum, t) => sum + t.estimatedMinutes,
       0,
     );
@@ -257,68 +758,116 @@ export class StudyPlannerService {
     );
 
     const now = new Date();
-    const activeUpcomingExamDays: number[] = [];
+    let nearestExamDays: number | null = null;
+    let nearestExamCourseId: string | null = null;
     for (const c of activeCourses) {
       if (c.examDate) {
-        const days = calculateExamDaysRemaining(c.examDate, now);
+        const days = calculateExamDaysRemaining(c.examDate, now, validTz);
         if (days !== null && days >= 0) {
-          activeUpcomingExamDays.push(days);
+          if (nearestExamDays === null || days < nearestExamDays) {
+            nearestExamDays = days;
+            nearestExamCourseId = c.id;
+          }
         }
       }
     }
 
-    const nearestExamDays =
-      activeUpcomingExamDays.length > 0
-        ? Math.min(...activeUpcomingExamDays)
+    const remainingContentRatio =
+      nearestExamCourseId !== null
+        ? await this.computeExamRemainingRatio(actor, nearestExamCourseId)
         : null;
-
-    const budget = resolveExamUrgencyBudget(nearestExamDays);
 
     const requestedTarget =
       options?.targetMinutes && options.targetMinutes > 0
-        ? options.targetMinutes
+        ? this.clampTargetMinutes(options.targetMinutes)
         : undefined;
-    const baseTarget =
-      requestedTarget ??
-      (existing.targetDurationMinutes > 0
-        ? existing.targetDurationMinutes
-        : budget.totalTargetMinutes);
-    const targetMinutes =
-      nearestExamDays !== null
-        ? Math.min(
-            STUDY_PLANNER_CONFIG.MAX_TARGET_MINUTES,
-            Math.max(budget.totalTargetMinutes, baseTarget),
-          )
-        : Math.min(
-            STUDY_PLANNER_CONFIG.MAX_TARGET_MINUTES,
-            Math.max(STUDY_PLANNER_CONFIG.MIN_TARGET_MINUTES, baseTarget),
-          );
+    const isRestDay = Boolean(existing.isRestDay);
+    const targetMinutes = isRestDay
+      ? 0
+      : requestedTarget ??
+        resolveAdaptiveDailyDuration({
+          preferredMinutes:
+            preferredTargetMinutes > 0
+              ? preferredTargetMinutes
+              : existing.targetDurationMinutes > 0
+                ? existing.targetDurationMinutes
+                : STUDY_PLANNER_CONFIG.DEFAULT_TARGET_MINUTES,
+          daysUntilExam: nearestExamDays,
+          remainingContentRatio,
+          isRestDay,
+        });
+    const budget = resolveExamUrgencyBudget(nearestExamDays, targetMinutes);
     const remainingMinutes = Math.max(0, targetMinutes - completedMinutes);
 
-    // Exclude resources already covered by completed tasks today
-    const completedLessonIds = new Set(
-      completedTasks.map((t) => t.lessonId).filter(Boolean),
+    // Exclude resources already covered by completed or skipped tasks today
+    const preservedLessonIds = new Set(
+      preservedTasks.map((t) => t.lessonId).filter(Boolean),
     );
-    const completedQuizIds = new Set(
-      completedTasks.map((t) => t.quizId).filter(Boolean),
-    );
-
-    const allCandidates = await this.collectCandidates(actor, activeCourses, now);
-    const freshCandidates = allCandidates.filter((c) => {
-      if (c.lessonId && completedLessonIds.has(c.lessonId)) return false;
-      if (c.quizId && completedQuizIds.has(c.quizId)) return false;
-      return true;
-    });
-
-    const capacityResult = selectCandidatesForDailyPlan(
-      freshCandidates,
-      remainingMinutes > 0 ? remainingMinutes : targetMinutes,
-      { allowOversizedFirst: true, budget },
+    const preservedQuizIds = new Set(
+      preservedTasks.map((t) => t.quizId).filter(Boolean),
     );
 
-    let priorityOffset = completedTasks.length;
-    const newTasksToInsert: Array<Omit<StudyTask, "createdAt" | "updatedAt">> =
-      capacityResult.selectedCandidates.map((c) => ({
+    let newTasksToInsert: Array<Omit<StudyTask, "createdAt" | "updatedAt">> = [];
+    let returnSummary: StudyReturnAssessment | null = null;
+
+    if (targetMinutes > 0) {
+      const [rawCandidates, studiedDates] = await Promise.all([
+        this.collectCandidates(actor, activeCourses, now, validTz, {
+          targetMinutes,
+        }),
+        this.getStudiedDatesSet(actor, validTz),
+      ]);
+      const shaped = assessStudyReturnAndShapeCandidates({
+        candidates: rawCandidates,
+        studiedDates,
+        todayDate: targetDate,
+        targetMinutes,
+      });
+      returnSummary = shaped.returnSummary;
+      const freshCandidates = shaped.candidates.filter((c) => {
+        if (c.lessonId && preservedLessonIds.has(c.lessonId)) return false;
+        if (c.quizId && preservedQuizIds.has(c.quizId)) return false;
+        return true;
+      });
+
+      const freshMainCandidates = freshCandidates.filter(
+        (c) => c.metadata?.category !== "extra_practice",
+      );
+      const freshExtraCandidates = freshCandidates.filter(
+        (c) => c.metadata?.category === "extra_practice",
+      );
+
+      let selectedForInsert: PlannerCandidate[] = [];
+      if (remainingMinutes > 0) {
+        const remainingTaskLimit = Math.max(
+          1,
+          getTargetTaskCountLimit(targetMinutes) - preservedMainTasks.length,
+        );
+        const capacityResult = selectCandidatesForDailyPlan(
+          freshMainCandidates,
+          remainingMinutes,
+          {
+            allowOversizedFirst: true,
+            budget,
+            maxTasks: remainingTaskLimit,
+          },
+        );
+        selectedForInsert = [...capacityResult.selectedCandidates];
+      }
+
+      if (preservedExtraTasks.length === 0 && freshExtraCandidates.length > 0) {
+        selectedForInsert.push({
+          ...freshExtraCandidates[0],
+          metadata: {
+            ...freshExtraCandidates[0].metadata,
+            category: "extra_practice",
+            isOptional: true,
+          },
+        });
+      }
+
+      let priorityOffset = preservedTasks.length;
+      newTasksToInsert = selectedForInsert.map((c) => ({
         id: randomUUID(),
         planId: existing.id,
         userId: actor.userId,
@@ -335,37 +884,42 @@ export class StudyPlannerService {
         completedAt: null,
         metadata: c.metadata ?? {},
       }));
+    }
 
     const updatedTasks = await this.deps.dailyPlanStore.replaceTasksForPlan(
       existing.id,
       newTasksToInsert,
     );
 
-    const allTasks = [...completedTasks, ...updatedTasks].sort(
+    // Deduplicate by task ID because stores may return all plan tasks or only newly inserted ones
+    const taskById = new Map<string, StudyTask>();
+    for (const t of preservedTasks) {
+      taskById.set(t.id, t);
+    }
+    for (const t of updatedTasks) {
+      taskById.set(t.id, t);
+    }
+    const allTasks = Array.from(taskById.values()).sort(
       (a, b) => a.priority - b.priority,
     );
 
-    const totalCompleted = allTasks.filter(
-      (t) => t.status === "completed",
-    ).length;
-    const updatedStatus =
-      allTasks.length > 0 && totalCompleted === allTasks.length
-        ? "completed"
-        : totalCompleted > 0
-          ? "in_progress"
-          : "pending";
+    const { status: updatedStatus, completedDurationMinutes } =
+      this.summarizePlanTasks(allTasks, "pending");
 
     const updatedPlan = await this.deps.dailyPlanStore.updatePlan({
       ...existing,
       status: updatedStatus,
       targetDurationMinutes: targetMinutes,
-      completedDurationMinutes: completedMinutes,
+      completedDurationMinutes,
       updatedAt: new Date().toISOString(),
     });
 
     return {
       plan: updatedPlan,
       tasks: allTasks,
+      preferredTargetMinutes,
+      restDays,
+      returnSummary,
     };
   }
 
@@ -395,26 +949,17 @@ export class StudyPlannerService {
       throw new DomainError("not_found", "Study task not found");
     }
 
-    // Sync parent plan summary
+    // Sync parent plan summary (only main plan tasks affect main plan duration/status)
     const plan = await this.deps.dailyPlanStore.findById(updated.planId);
     if (plan) {
       const allTasks = await this.deps.dailyPlanStore.listTasksByPlan(plan.id);
-      const completedTasks = allTasks.filter((t) => t.status === "completed");
-      const completedDuration = completedTasks.reduce(
-        (sum, t) => sum + t.estimatedMinutes,
-        0,
-      );
-      const isAllCompleted =
-        allTasks.length > 0 && completedTasks.length === allTasks.length;
+      const { status: planStatus, completedDurationMinutes } =
+        this.summarizePlanTasks(allTasks, "pending");
 
       await this.deps.dailyPlanStore.updatePlan({
         ...plan,
-        status: isAllCompleted
-          ? "completed"
-          : completedTasks.length > 0
-            ? "in_progress"
-            : "pending",
-        completedDurationMinutes: completedDuration,
+        status: planStatus,
+        completedDurationMinutes,
         updatedAt: now,
       });
     }
@@ -447,12 +992,56 @@ export class StudyPlannerService {
       this.deps.quizAttemptStore.listByUser(actor.userId),
     ]);
 
+    const scheduleByCardId = new Map(
+      userSchedules.map((s) => [s.flashcardId, s]),
+    );
+
+    const isOrphanedTask = (task: StudyTask): boolean => {
+      if (task.taskType === "read_lesson") {
+        return !task.lessonId || !task.courseId;
+      }
+      if (
+        task.taskType === "take_quiz" ||
+        task.taskType === "review_wrong_answers"
+      ) {
+        return !task.quizId;
+      }
+      if (task.taskType === "review_flashcards") {
+        const stage = task.metadata?.learningStage;
+        const hasLessonIds =
+          Array.isArray(task.metadata?.lessonIds) &&
+          task.metadata.lessonIds.length > 0;
+        if (stage === "TARGETED_FLASHCARDS") {
+          return (!task.lessonId && !hasLessonIds) || !task.courseId;
+        }
+        if (stage === "STUDIED_FLASHCARDS" || task.metadata?.isNewLearning) {
+          return (!task.lessonId && !hasLessonIds) || !task.courseId;
+        }
+        // Course-scoped SRS due task whose course was deleted
+        if (task.metadata?.courseName && !task.courseId) {
+          return true;
+        }
+      }
+      return false;
+    };
+
     let planMutated = false;
     const updatedTasks: StudyTask[] = [];
 
     for (const task of tasks) {
-      if (task.status === "completed") {
+      if (task.status === "completed" || task.status === "skipped") {
         updatedTasks.push(task);
+        continue;
+      }
+
+      if (isOrphanedTask(task)) {
+        planMutated = true;
+        const updated = await this.deps.dailyPlanStore.updateTaskStatus(
+          task.id,
+          "skipped",
+          null,
+        );
+        updatedTasks.push(updated ?? { ...task, status: "skipped", completedAt: null });
         continue;
       }
 
@@ -469,31 +1058,85 @@ export class StudyPlannerService {
         }
       }
 
-      // 2. Sync Flashcard Tasks (Due cards reviewed)
+      // 2. Sync Flashcard Tasks
       if (task.taskType === "review_flashcards") {
-        let dueRemaining = 0;
-        let courseCardIds: Set<string> | null = null;
-        if (task.courseId) {
-          const courseFlashcards = await this.deps.flashcardStore.listByCourse(task.courseId as CourseId);
-          courseCardIds = new Set(courseFlashcards.filter((f) => !f.deletedAt).map((f) => f.id));
-        }
+        const learningStage = task.metadata?.learningStage;
+        const courseFlashcards = task.courseId
+          ? (await this.deps.flashcardStore.listByCourse(task.courseId as CourseId)).filter(
+              (f) => !f.deletedAt,
+            )
+          : [];
 
-        for (const schedule of userSchedules) {
-          if (schedule.reviewCount > 0 && schedule.dueAt) {
-            if (courseCardIds && !courseCardIds.has(schedule.flashcardId)) {
-              continue;
-            }
-            const dueDate = new Date(schedule.dueAt);
-            if (!isNaN(dueDate.getTime()) && dueDate <= now) {
-              dueRemaining++;
+        const metaLessonIds = Array.isArray(task.metadata?.lessonIds)
+          ? (task.metadata.lessonIds as string[])
+          : [];
+        const targetLessonIdSet =
+          metaLessonIds.length > 0
+            ? new Set(metaLessonIds)
+            : task.lessonId
+              ? new Set([task.lessonId])
+              : null;
+
+        if (
+          (learningStage === "STUDIED_FLASHCARDS" ||
+            task.metadata?.isNewLearning) &&
+          targetLessonIdSet
+        ) {
+          const lessonCards = courseFlashcards.filter(
+            (f) => f.lessonId && targetLessonIdSet.has(f.lessonId),
+          );
+          if (
+            lessonCards.length > 0 &&
+            lessonCards.every((card) => {
+              const s = scheduleByCardId.get(card.id);
+              return Boolean(s && s.reviewCount > 0);
+            })
+          ) {
+            isCompletedNow = true;
+          }
+        } else if (
+          learningStage === "TARGETED_FLASHCARDS" &&
+          targetLessonIdSet
+        ) {
+          const taskCreatedAtMs = new Date(task.createdAt).getTime();
+          const lessonCards = courseFlashcards.filter(
+            (f) => f.lessonId && targetLessonIdSet.has(f.lessonId),
+          );
+          if (
+            lessonCards.length > 0 &&
+            lessonCards.every((card) => {
+              const s = scheduleByCardId.get(card.id);
+              if (!s || s.reviewCount <= 0 || !s.lastReviewedAt) return false;
+              const reviewedAtMs = new Date(s.lastReviewedAt).getTime();
+              return !isNaN(reviewedAtMs) && reviewedAtMs >= taskCreatedAtMs;
+            })
+          ) {
+            isCompletedNow = true;
+          }
+        } else {
+          // SRS_DUE maintenance flashcards
+          let dueRemaining = 0;
+          const courseCardIds = task.courseId
+            ? new Set(courseFlashcards.map((f) => f.id))
+            : null;
+
+          for (const schedule of userSchedules) {
+            if (schedule.reviewCount > 0 && schedule.dueAt) {
+              if (courseCardIds && !courseCardIds.has(schedule.flashcardId)) {
+                continue;
+              }
+              const dueDate = new Date(schedule.dueAt);
+              if (!isNaN(dueDate.getTime()) && dueDate <= now) {
+                dueRemaining++;
+              }
             }
           }
-        }
 
-        // If initially there were due cards and now due count is 0
-        const initialDue = (task.metadata?.dueCount as number) ?? 0;
-        if (initialDue > 0 && dueRemaining === 0) {
-          isCompletedNow = true;
+          // If initially there were due cards and now due count is 0
+          const initialDue = (task.metadata?.dueCount as number) ?? 0;
+          if (initialDue > 0 && dueRemaining === 0) {
+            isCompletedNow = true;
+          }
         }
       }
 
@@ -503,12 +1146,18 @@ export class StudyPlannerService {
           task.taskType === "review_wrong_answers") &&
         task.quizId
       ) {
-        const quizAttempts = allAttempts.filter(
-          (a) =>
-            a.quizId === task.quizId &&
-            (a.status === "completed" || a.completedAt != null) &&
-            new Date(a.completedAt || a.startedAt) >= new Date(task.createdAt),
-        );
+        const quizAttempts = allAttempts
+          .filter(
+            (a) =>
+              a.quizId === task.quizId &&
+              (a.status === "completed" || a.completedAt != null) &&
+              new Date(a.completedAt || a.startedAt) >= new Date(task.createdAt),
+          )
+          .sort((a, b) => {
+            const timeA = new Date(a.completedAt || a.startedAt).getTime();
+            const timeB = new Date(b.completedAt || b.startedAt).getTime();
+            return timeA - timeB;
+          });
         if (quizAttempts.length > 0) {
           const lastAttempt = quizAttempts[quizAttempts.length - 1];
           if (lastAttempt.score >= 70 || task.taskType === "take_quiz") {
@@ -530,19 +1179,8 @@ export class StudyPlannerService {
       }
     }
 
-    const completedTasks = updatedTasks.filter((t) => t.status === "completed");
-    const completedMinutes = completedTasks.reduce(
-      (sum, t) => sum + t.estimatedMinutes,
-      0,
-    );
-    const isAllCompleted =
-      updatedTasks.length > 0 && completedTasks.length === updatedTasks.length;
-
-    const newStatus = isAllCompleted
-      ? "completed"
-      : completedTasks.length > 0
-        ? "in_progress"
-        : plan.status;
+    const { status: newStatus, completedDurationMinutes: completedMinutes } =
+      this.summarizePlanTasks(updatedTasks, plan.status);
 
     let updatedPlan = plan;
     if (
@@ -587,7 +1225,20 @@ export class StudyPlannerService {
       status?: string;
     }>,
     referenceDate: Date = new Date(),
+    timeZone?: string,
+    options?: { targetMinutes?: number },
   ): Promise<PlannerCandidate[]> {
+    const validTz = validateTimezone(timeZone);
+    const quizBudgetMinutes = Math.min(
+      25,
+      Math.max(
+        10,
+        Math.round(
+          (options?.targetMinutes ?? STUDY_PLANNER_CONFIG.DEFAULT_TARGET_MINUTES) *
+            0.35,
+        ),
+      ),
+    );
     const candidates: PlannerCandidate[] = [];
     const now = referenceDate;
 
@@ -612,7 +1263,7 @@ export class StudyPlannerService {
 
     for (const c of activeCourses) {
       if (c.examDate) {
-        const days = calculateExamDaysRemaining(c.examDate, now);
+        const days = calculateExamDaysRemaining(c.examDate, now, validTz);
         if (days !== null && days >= 0) {
           upcomingExamsMap.set(c.id, {
             daysRemaining: days,
@@ -636,13 +1287,21 @@ export class StudyPlannerService {
       userSchedules.map((s) => [s.flashcardId, s]),
     );
 
-    // Group attempts by quiz
+    // Group attempts by quiz and track recently answered question IDs (last 7 days)
     const attemptsByQuiz = new Map<string, typeof allAttempts>();
+    const recentlyAnsweredQuestionIds = new Set<string>();
+    const recentCutoffMs = now.getTime() - 7 * 24 * 60 * 60 * 1000;
     for (const a of allAttempts) {
       if (a.quizId) {
         const list = attemptsByQuiz.get(a.quizId) ?? [];
         list.push(a);
         attemptsByQuiz.set(a.quizId, list);
+      }
+      const attemptTimeMs = new Date(a.completedAt || a.startedAt).getTime();
+      if (!isNaN(attemptTimeMs) && attemptTimeMs >= recentCutoffMs && a.answers) {
+        for (const qId of Object.keys(a.answers)) {
+          recentlyAnsweredQuestionIds.add(qId);
+        }
       }
     }
 
@@ -663,6 +1322,7 @@ export class StudyPlannerService {
     });
 
     const processedDueScheduleIds = new Set<string>();
+    const srsDueCourseIds = new Set<string>();
 
     for (const course of activeCourses) {
       const courseId = course.id;
@@ -680,6 +1340,7 @@ export class StudyPlannerService {
       );
 
       if (courseDueSchedules.length > 0) {
+        srsDueCourseIds.add(courseId);
         for (const s of courseDueSchedules) {
           processedDueScheduleIds.add(s.id);
         }
@@ -741,6 +1402,7 @@ export class StudyPlannerService {
         const dueCards = courseFlashcards.filter((f) => dueCardIdSet.has(f.id));
 
         const chapterNumberSet = new Set<number>();
+        const chapterTitleByNum = new Map<number, string>();
         for (const card of dueCards) {
           if (card.lessonId) {
             const moduleId = lessonToModuleMap.get(card.lessonId);
@@ -748,12 +1410,19 @@ export class StudyPlannerService {
               const chapNum = moduleToChapterMap.get(moduleId);
               if (chapNum !== undefined) {
                 chapterNumberSet.add(chapNum);
+                const modTitle = modules.find((m) => m.id === moduleId)?.title;
+                if (modTitle && !chapterTitleByNum.has(chapNum)) {
+                  chapterTitleByNum.set(chapNum, modTitle);
+                }
               }
             }
           }
         }
 
         const chapterNumbers = Array.from(chapterNumberSet).sort((a, b) => a - b);
+        const chapterTitles = chapterNumbers
+          .map((n) => chapterTitleByNum.get(n))
+          .filter((t): t is string => Boolean(t));
 
         let title = `مرور فلش‌کارت‌های ${course.name}`;
         if (chapterNumbers.length === 1) {
@@ -776,6 +1445,7 @@ export class StudyPlannerService {
             dueCount: courseDueCount,
             courseName: course.name,
             chapterNumbers,
+            ...(chapterTitles.length > 0 ? { chapterTitles } : {}),
             learningStage: "SRS_DUE",
             isExamRelated: Boolean(inExamScope && examInfo),
             ...(inExamScope && examInfo
@@ -847,6 +1517,9 @@ export class StudyPlannerService {
 
       const lessonMap = new Map<string, LessonRecord>(
         publishedLessons.map((l) => [l.id, l]),
+      );
+      const lessonOrderMap = new Map<string, number>(
+        publishedLessons.map((l, idx) => [l.id, idx + 1]),
       );
       const lessonToModuleMap = new Map<string, string>(
         publishedLessons.map((l) => [l.id, l.moduleId]),
@@ -941,6 +1614,10 @@ export class StudyPlannerService {
       // ---------------------------------------------------------------------
       // 5. Weak Quiz Remediation Loop (Targeted Review -> Flashcards -> Retake)
       // ---------------------------------------------------------------------
+      const targetedLessonIds = new Set<string>();
+      const quizIdsAlreadyAdded = new Set<string>();
+      let hasTargetedFlashcardsForCourse = false;
+
       for (const quiz of publishedQuizzes) {
         const matchesTopic = Boolean(
           quiz.topic && inScopeModuleTitles.has(quiz.topic.trim().toLowerCase()),
@@ -964,14 +1641,17 @@ export class StudyPlannerService {
         if (latestAttempt.score < 70) {
           const lastScore = Math.round(latestAttempt.score);
 
-          // Resolve weak lesson IDs
+          // Resolve weak lesson IDs & quiz questions
           let weakLessonIds: string[] = [];
+          let quizQuestions: Awaited<
+            ReturnType<NonNullable<StudyPlannerServiceDeps["quizQuestionStore"]>["listByQuiz"]>
+          > = [];
 
           if (this.deps.quizQuestionStore) {
-            const questions = await this.deps.quizQuestionStore.listByQuiz(
-              quiz.id,
-            );
-            const wrongQuestions = questions.filter((q) => {
+            quizQuestions = (
+              await this.deps.quizQuestionStore.listByQuiz(quiz.id)
+            ).filter((q) => !q.deletedAt);
+            const wrongQuestions = quizQuestions.filter((q) => {
               const userAns = latestAttempt.answers?.[q.id];
               if (userAns === undefined) return true;
               return JSON.stringify(userAns) !== JSON.stringify(q.correctAnswer);
@@ -1019,7 +1699,8 @@ export class StudyPlannerService {
               new Date(prog.updatedAt) >
                 new Date(latestAttempt.completedAt || latestAttempt.startedAt);
 
-            if (!isRestudied) {
+            if (!isRestudied && !targetedLessonIds.has(weakLesson.id)) {
+              targetedLessonIds.add(weakLesson.id);
               const estimatedMinutes =
                 weakLesson.estimatedMinutes && weakLesson.estimatedMinutes > 0
                   ? weakLesson.estimatedMinutes
@@ -1040,6 +1721,8 @@ export class StudyPlannerService {
                   lastScore,
                   quizTitle: quiz.title,
                   courseName: course.name,
+                  lessonNumber: lessonOrderMap.get(weakLesson.id),
+                  totalLessons: totalLessonsCount,
                   learningStage: "TARGETED_REVIEW",
                   isExamRelated: Boolean(inExamScope && examInfo),
                   ...(inExamScope && examInfo
@@ -1052,16 +1735,24 @@ export class StudyPlannerService {
               });
             }
 
-            // B. Targeted Flashcards for Weak Scope
+            // B. Targeted Flashcards for Weak Scope (skip if course already has SRS_DUE or targeted flashcards)
             const weakCards = flashcardsByLesson.get(weakLessonId) ?? [];
-            if (weakCards.length > 0) {
+            if (
+              weakCards.length > 0 &&
+              !srsDueCourseIds.has(courseId) &&
+              !hasTargetedFlashcardsForCourse
+            ) {
+              hasTargetedFlashcardsForCourse = true;
               candidates.push({
                 id: `cand:flashcards:weak:${weakLesson.id}`,
                 type: "review_flashcards",
                 title: `مرور فلش‌کارت‌های نقاط ضعف: ${weakLesson.title}`,
                 description: `مرور فلش‌کارت‌های درس «${weakLesson.title}» پس از آزمون.`,
                 priority: 780 + examUrgencyBoost,
-                estimatedMinutes: 15,
+                estimatedMinutes: Math.max(
+                  5,
+                  Math.min(20, Math.ceil(weakCards.length * 0.5)),
+                ),
                 courseId,
                 moduleId: weakLesson.moduleId,
                 lessonId: weakLesson.id,
@@ -1082,74 +1773,120 @@ export class StudyPlannerService {
             }
           }
 
-          // C. Quiz Retake Candidate
-          candidates.push({
-            id: `cand:quiz:weak:${quiz.id}`,
-            type: "review_wrong_answers",
-            title: `مرور و آزمون مجدد: ${quiz.title}`,
-            description: `عملکرد اخیر در این آزمون (${lastScore}٪) نیازمند تمرین است.`,
-            priority: 750 + (100 - lastScore) + examUrgencyBoost,
-            estimatedMinutes:
-              STUDY_PLANNER_CONFIG.DEFAULT_WRONG_ANSWERS_MINUTES,
-            courseId,
-            quizId: quiz.id,
-            metadata: {
-              lastScore,
-              quizTitle: quiz.title,
-              courseName: course.name,
-              learningStage: "QUIZ_RETAKE",
-              isExamRelated: Boolean(inExamScope && examInfo),
-              ...(inExamScope && examInfo
-                ? {
-                    examDaysRemaining: examInfo.daysRemaining,
-                    examCourseName: course.name,
-                  }
-                : {}),
-            },
-          });
+          // C. Quiz Retake Candidate (smart question selection)
+          const retakeSelection =
+            quizQuestions.length > 0
+              ? selectQuizQuestionsForPlan({
+                  questions: quizQuestions.map((q) => ({
+                    id: q.id,
+                    lessonId: q.lessonId || q.lesson?.id || null,
+                    topic: q.topic ?? quiz.topic ?? null,
+                    difficulty: q.difficulty ?? quiz.difficulty ?? null,
+                  })),
+                  allocatedMinutes: quizBudgetMinutes,
+                  quizDifficulty: quiz.difficulty ?? null,
+                  weakLessonIds: new Set(weakLessonIds),
+                  recentlyAnsweredQuestionIds,
+                })
+              : null;
+
+          if (!this.deps.quizQuestionStore || quizQuestions.length === 0 || (retakeSelection && retakeSelection.questionCount > 0)) {
+            quizIdsAlreadyAdded.add(quiz.id);
+            const retakeMinutes =
+              retakeSelection && retakeSelection.questionCount > 0
+                ? retakeSelection.estimatedMinutes
+                : STUDY_PLANNER_CONFIG.DEFAULT_WRONG_ANSWERS_MINUTES;
+            candidates.push({
+              id: `cand:quiz:weak:${quiz.id}`,
+              type: "review_wrong_answers",
+              title: `مرور و آزمون مجدد: ${quiz.title}`,
+              description: `عملکرد اخیر در این آزمون (${lastScore}٪) نیازمند تمرین است.`,
+              priority: 750 + (100 - lastScore) + examUrgencyBoost,
+              estimatedMinutes: retakeMinutes,
+              courseId,
+              quizId: quiz.id,
+              metadata: {
+                lastScore,
+                quizTitle: quiz.title,
+                courseName: course.name,
+                learningStage: "QUIZ_RETAKE",
+                ...(retakeSelection && retakeSelection.questionCount > 0
+                  ? {
+                      questionCount: retakeSelection.questionCount,
+                      selectedQuestionIds: retakeSelection.selectedQuestionIds,
+                    }
+                  : {}),
+                isExamRelated: Boolean(inExamScope && examInfo),
+                ...(inExamScope && examInfo
+                  ? {
+                      examDaysRemaining: examInfo.daysRemaining,
+                      examCourseName: course.name,
+                    }
+                  : {}),
+              },
+            });
+          }
         }
       }
 
       // ---------------------------------------------------------------------
-      // 6. New Flashcards for Studied Lessons (STUDIED Stage)
+      // 6. New Flashcards for Studied Lessons (Aggregated per Course)
       // ---------------------------------------------------------------------
-      for (const lesson of publishedLessons) {
-        if (!completedLessonIds.has(lesson.id)) continue;
+      if (!srsDueCourseIds.has(courseId) && !hasTargetedFlashcardsForCourse) {
+        let totalUnreviewed = 0;
+        const studiedLessonIdsWithNewCards: string[] = [];
+        let firstModuleId: string | null = null;
+        let firstLessonId: string | null = null;
+        let anyInExamScope = false;
 
-        const fcState = getLessonFlashcardsState(lesson.id);
-        if (fcState.unreviewedCount > 0) {
-          const inExamScope =
-            isExamActive &&
-            isResourceInExamScope(examInfo!.examScope, {
-              moduleId: lesson.moduleId,
-              lessonId: lesson.id,
-            });
-          const examUrgencyBoost = inExamScope
+        for (const lesson of publishedLessons) {
+          if (!completedLessonIds.has(lesson.id)) continue;
+
+          const fcState = getLessonFlashcardsState(lesson.id);
+          if (fcState.unreviewedCount > 0) {
+            totalUnreviewed += fcState.unreviewedCount;
+            studiedLessonIdsWithNewCards.push(lesson.id);
+            if (!firstModuleId) firstModuleId = lesson.moduleId;
+            if (!firstLessonId) firstLessonId = lesson.id;
+            if (
+              isExamActive &&
+              isResourceInExamScope(examInfo!.examScope, {
+                moduleId: lesson.moduleId,
+                lessonId: lesson.id,
+              })
+            ) {
+              anyInExamScope = true;
+            }
+          }
+        }
+
+        if (totalUnreviewed > 0 && studiedLessonIdsWithNewCards.length > 0) {
+          const examUrgencyBoost = anyInExamScope
             ? getExamUrgencyPriorityBoost(examInfo!.daysRemaining)
             : 0;
-
           const estimatedMinutes = Math.max(
             5,
-            Math.min(25, Math.ceil(fcState.unreviewedCount * 0.5)),
+            Math.min(25, Math.ceil(totalUnreviewed * 0.5)),
           );
 
           candidates.push({
-            id: `cand:flashcards:new:lesson:${lesson.id}`,
+            id: `cand:flashcards:new:course:${courseId}`,
             type: "review_flashcards",
-            title: `مرور فلش‌کارت‌های ${lesson.title}`,
-            description: `${fcState.unreviewedCount} فلش‌کارت جدید پس از مطالعه درس «${lesson.title}» آماده یادگیری است.`,
+            title: `مرور فلش‌کارت‌های ${course.name}`,
+            description: `${totalUnreviewed} فلش‌کارت جدید پس از مطالعه درس‌های دوره «${course.name}» آماده یادگیری است.`,
             priority: 580 + examUrgencyBoost,
             estimatedMinutes,
             courseId,
-            moduleId: lesson.moduleId,
-            lessonId: lesson.id,
+            moduleId: firstModuleId,
+            lessonId: firstLessonId,
             metadata: {
               isNewLearning: true,
-              dueCount: fcState.unreviewedCount,
+              dueCount: totalUnreviewed,
+              lessonIds: studiedLessonIdsWithNewCards,
               courseName: course.name,
               learningStage: "STUDIED_FLASHCARDS",
-              isExamRelated: Boolean(inExamScope && examInfo),
-              ...(inExamScope && examInfo
+              isExamRelated: Boolean(anyInExamScope && examInfo),
+              ...(anyInExamScope && examInfo
                 ? {
                     examDaysRemaining: examInfo.daysRemaining,
                     examCourseName: course.name,
@@ -1207,7 +1944,7 @@ export class StudyPlannerService {
 
         for (const input of streamLessonInputs) {
           const lesson = lessonMap.get(input.id);
-          if (!lesson) continue;
+          if (!lesson || targetedLessonIds.has(lesson.id)) continue;
 
           const isEntitled = await checkLessonEntitled(lesson);
           if (!isEntitled) continue;
@@ -1235,7 +1972,7 @@ export class StudyPlannerService {
       if (selectedLessonCandidates.length < 6) {
         for (const lesson of uncompletedLessons) {
           if (selectedLessonCandidates.length >= 6) break;
-          if (pickedLessonIdSet.has(lesson.id)) continue;
+          if (pickedLessonIdSet.has(lesson.id) || targetedLessonIds.has(lesson.id)) continue;
 
           const isEntitled = await checkLessonEntitled(lesson);
           if (!isEntitled) continue;
@@ -1329,6 +2066,8 @@ export class StudyPlannerService {
           metadata: {
             isPartiallyStudied,
             courseName: course.name,
+            lessonNumber: lessonOrderMap.get(lesson.id),
+            totalLessons: totalLessonsCount,
             learningStage: isStreamDerived ? "ACTIVE_STREAM" : "UNSEEN",
             isStreamDerived: Boolean(isStreamDerived),
             ...(item.streamId ? { streamId: item.streamId } : {}),
@@ -1361,17 +2100,20 @@ export class StudyPlannerService {
           continue;
         }
 
-        // Resolve quiz scope
+        // Resolve quiz scope & questions
         let coveredLessons: LessonRecord[] = [];
         let isComprehensive = false;
+        let quizQuestions: Awaited<
+          ReturnType<NonNullable<StudyPlannerServiceDeps["quizQuestionStore"]>["listByQuiz"]>
+        > = [];
 
         if (this.deps.quizQuestionStore) {
-          const questions = await this.deps.quizQuestionStore.listByQuiz(
-            quiz.id,
-          );
+          quizQuestions = (
+            await this.deps.quizQuestionStore.listByQuiz(quiz.id)
+          ).filter((q) => !q.deletedAt);
           const qLessonIds = Array.from(
             new Set(
-              questions.map((q) => q.lessonId || q.lesson?.id).filter(Boolean),
+              quizQuestions.map((q) => q.lessonId || q.lesson?.id).filter(Boolean),
             ),
           ) as string[];
 
@@ -1427,6 +2169,21 @@ export class StudyPlannerService {
           ? getExamUrgencyPriorityBoost(examInfo!.daysRemaining)
           : 0;
 
+        const quizSelection =
+          quizQuestions.length > 0
+            ? selectQuizQuestionsForPlan({
+                questions: quizQuestions.map((q) => ({
+                  id: q.id,
+                  lessonId: q.lessonId || q.lesson?.id || null,
+                  topic: q.topic ?? quiz.topic ?? null,
+                  difficulty: q.difficulty ?? quiz.difficulty ?? null,
+                })),
+                allocatedMinutes: quizBudgetMinutes,
+                quizDifficulty: quiz.difficulty ?? null,
+                recentlyAnsweredQuestionIds,
+              })
+            : null;
+
         if (isComprehensive) {
           // Comprehensive Quiz Progression check:
           // Unlocks when courseProgressPercent >= 50 or when course has 0 lessons
@@ -1434,6 +2191,11 @@ export class StudyPlannerService {
             publishedLessons.length === 0 || courseProgressPercent >= 50;
 
           if (isEligible) {
+            quizIdsAlreadyAdded.add(quiz.id);
+            const quizMinutes =
+              quizSelection && quizSelection.questionCount > 0
+                ? quizSelection.estimatedMinutes
+                : STUDY_PLANNER_CONFIG.DEFAULT_QUIZ_MINUTES;
             candidates.push({
               id: `cand:quiz:comprehensive:${quiz.id}`,
               type: "take_quiz",
@@ -1442,13 +2204,19 @@ export class StudyPlannerService {
                 ? `آزمون جامع در محدوده امتحان دوره «${course.name}».`
                 : `آزمون جامع در دوره «${course.name}».`,
               priority: 320 + examUrgencyBoost,
-              estimatedMinutes: STUDY_PLANNER_CONFIG.DEFAULT_QUIZ_MINUTES,
+              estimatedMinutes: quizMinutes,
               courseId,
               quizId: quiz.id,
               metadata: {
                 quizTitle: quiz.title,
                 courseName: course.name,
                 learningStage: "COMPREHENSIVE_QUIZ",
+                ...(quizSelection && quizSelection.questionCount > 0
+                  ? {
+                      questionCount: quizSelection.questionCount,
+                      selectedQuestionIds: quizSelection.selectedQuestionIds,
+                    }
+                  : {}),
                 isExamRelated: Boolean(inExamScope && examInfo),
                 ...(inExamScope && examInfo
                   ? {
@@ -1478,6 +2246,11 @@ export class StudyPlannerService {
           const isEligible = isLessonsCompleted && isFlashcardsReviewed;
 
           if (isEligible) {
+            quizIdsAlreadyAdded.add(quiz.id);
+            const quizMinutes =
+              quizSelection && quizSelection.questionCount > 0
+                ? quizSelection.estimatedMinutes
+                : STUDY_PLANNER_CONFIG.DEFAULT_QUIZ_MINUTES;
             candidates.push({
               id: `cand:quiz:new:${quiz.id}`,
               type: "take_quiz",
@@ -1486,13 +2259,100 @@ export class StudyPlannerService {
                 ? `آزمون مبحثی در محدوده امتحان دوره «${course.name}».`
                 : `آزمون مبحثی در دوره «${course.name}».`,
               priority: (publishedLessons.length === 0 ? 300 : 350) + examUrgencyBoost,
-              estimatedMinutes: STUDY_PLANNER_CONFIG.DEFAULT_QUIZ_MINUTES,
+              estimatedMinutes: quizMinutes,
               courseId,
               quizId: quiz.id,
               metadata: {
                 quizTitle: quiz.title,
                 courseName: course.name,
                 learningStage: "SHORT_QUIZ",
+                ...(quizSelection && quizSelection.questionCount > 0
+                  ? {
+                      questionCount: quizSelection.questionCount,
+                      selectedQuestionIds: quizSelection.selectedQuestionIds,
+                    }
+                  : {}),
+                isExamRelated: Boolean(inExamScope && examInfo),
+                ...(inExamScope && examInfo
+                  ? {
+                      examDaysRemaining: examInfo.daysRemaining,
+                      examCourseName: course.name,
+                    }
+                  : {}),
+              },
+            });
+          }
+        }
+      }
+
+      // ---------------------------------------------------------------------
+      // 9. Extra Practice (~30m independent optional practice from real questions)
+      // ---------------------------------------------------------------------
+      if (
+        this.deps.quizQuestionStore &&
+        (completedLessonsCount > 0 || targetedLessonIds.size > 0)
+      ) {
+        let addedExtraPracticeForCourse = false;
+        for (const quiz of publishedQuizzes) {
+          if (addedExtraPracticeForCourse) break;
+          if (quizIdsAlreadyAdded.has(quiz.id)) continue;
+
+          const allQuizQuestions = (
+            await this.deps.quizQuestionStore.listByQuiz(quiz.id)
+          ).filter((q) => !q.deletedAt);
+          if (allQuizQuestions.length === 0) continue;
+
+          const studiedOrWeakQuestions = allQuizQuestions.filter((q) => {
+            const qLessonId = q.lessonId || q.lesson?.id;
+            return (
+              !qLessonId ||
+              completedLessonIds.has(qLessonId) ||
+              targetedLessonIds.has(qLessonId)
+            );
+          });
+          if (studiedOrWeakQuestions.length === 0) continue;
+
+          const extraSelection = selectQuizQuestionsForPlan({
+            questions: studiedOrWeakQuestions.map((q) => ({
+              id: q.id,
+              lessonId: q.lessonId || q.lesson?.id || null,
+              topic: q.topic ?? quiz.topic ?? null,
+              difficulty: q.difficulty ?? quiz.difficulty ?? null,
+            })),
+            allocatedMinutes: STUDY_PLANNER_CONFIG.EXTRA_PRACTICE_DEFAULT_MINUTES,
+            quizDifficulty: quiz.difficulty ?? null,
+            weakLessonIds: targetedLessonIds,
+            recentlyAnsweredQuestionIds,
+          });
+
+          if (extraSelection.questionCount > 0) {
+            addedExtraPracticeForCourse = true;
+            const matchesTopic = Boolean(
+              quiz.topic &&
+                inScopeModuleTitles.has(quiz.topic.trim().toLowerCase()),
+            );
+            const inExamScope = isExamActive && matchesTopic;
+            const examUrgencyBoost = inExamScope
+              ? getExamUrgencyPriorityBoost(examInfo!.daysRemaining)
+              : 0;
+
+            candidates.push({
+              id: `cand:extra:${courseId}:${quiz.id}`,
+              type: "take_quiz",
+              title: `تمرین بیشتر: ${quiz.title}`,
+              description: `تمرین اختیاری از مباحث مطالعه‌شده دوره «${course.name}».`,
+              priority: 280 + examUrgencyBoost,
+              estimatedMinutes: extraSelection.estimatedMinutes,
+              courseId,
+              quizId: quiz.id,
+              metadata: {
+                category: "extra_practice",
+                isOptional: true,
+                quizTitle: quiz.title,
+                courseName: course.name,
+                learningStage: "EXTRA_PRACTICE",
+                questionCount: extraSelection.questionCount,
+                selectedQuestionIds: extraSelection.selectedQuestionIds,
                 isExamRelated: Boolean(inExamScope && examInfo),
                 ...(inExamScope && examInfo
                   ? {

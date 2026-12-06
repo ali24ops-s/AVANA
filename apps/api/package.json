@@ -94,6 +94,24 @@
       "import": "./dist/modules/learning/test/in-memory-stores.js",
       "default": "./src/modules/learning/test/in-memory-stores.ts"
     },
+    "./documents/document-processing-service": {
+      "types": "./src/modules/documents/document-processing-service.ts",
+      "development": "./src/modules/documents/document-processing-service.ts",
+      "import": "./dist/modules/documents/document-processing-service.js",
+      "default": "./src/modules/documents/document-processing-service.ts"
+    },
+    "./documents/extraction/audio-extractor": {
+      "types": "./src/modules/documents/extraction/audio-extractor.ts",
+      "development": "./src/modules/documents/extraction/audio-extractor.ts",
+      "import": "./dist/modules/documents/extraction/audio-extractor.js",
+      "default": "./src/modules/documents/extraction/audio-extractor.ts"
+    },
+    "./storage": {
+      "types": "./src/modules/storage/index.ts",
+      "development": "./src/modules/storage/index.ts",
+      "import": "./dist/modules/storage/index.js",
+      "default": "./src/modules/storage/index.ts"
+    },
     "./observability/audit-service": {
       "types": "./src/observability/audit-service.ts",
       "development": "./src/observability/audit-service.ts",

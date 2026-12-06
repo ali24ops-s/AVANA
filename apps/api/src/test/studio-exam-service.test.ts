@@ -1385,5 +1385,175 @@ describe("Studio Exam Application Service & Store (Phase 3.2)", () => {
       expect(workerIndex).toContain("reconcileStaleBatches({");
       expect(workerIndex).toContain("queue: studioExamQueue");
     });
+
+    it("processes document-sourced tasks, retries without mixing content, and preserves staging/batch lifecycle", async () => {
+      const doc1 = crypto.randomUUID();
+      const doc2 = crypto.randomUUID();
+      examStore.documentContents.set(doc1, {
+        lessons: [
+          {
+            id: "chunk-1",
+            title: "فایل اول — صفحه ۱",
+            contentMarkdown: "داروی آتورواستاتین مهارکننده آنزیم HMG-CoA ردوکتاز است و برای کاهش کلسترول LDL استفاده می‌شود.",
+            sortOrder: 0,
+          },
+        ],
+        combinedMarkdown: "## فایل اول — صفحه ۱\n\nداروی آتورواستاتین مهارکننده آنزیم HMG-CoA ردوکتاز است و برای کاهش کلسترول LDL استفاده می‌شود.",
+        totalLength: 110,
+      });
+      examStore.documentContents.set(doc2, {
+        lessons: [
+          {
+            id: "chunk-2",
+            title: "فایل دوم — صفحه ۱",
+            contentMarkdown: "متفورمین خط اول درمان دیابت نوع ۲ است و تولید گلوکز کبدی را کاهش می‌دهد.",
+            sortOrder: 0,
+          },
+        ],
+        combinedMarkdown: "## فایل دوم — صفحه ۱\n\nمتفورمین خط اول درمان دیابت نوع ۲ است و تولید گلوکز کبدی را کاهش می‌دهد.",
+        totalLength: 95,
+      });
+
+      const created = await service.createExamGenerationOperation(orgAdminA, testQuizId, {
+        totalQuestions: 4,
+        sourceType: "documents",
+        documentIds: [doc1, doc2],
+      });
+
+      expect(created.tasks).toHaveLength(2);
+      expect(created.tasks[0].documentId).toBe(doc1);
+      expect(created.tasks[0].courseId).toBeNull();
+      expect(created.tasks[0].moduleId).toBeNull();
+      expect(created.tasks[1].documentId).toBe(doc2);
+
+      // Simulate worker processing task 1 with partial completion then retry (fencingToken 1 -> 2)
+      const batch1 = created.batches.find((b) => b.taskId === created.tasks[0].id)!;
+      const promptsSeen: string[] = [];
+
+      const mockGateway = {
+        complete: async (req: { messages: Array<{ role: string; content: string }> }) => {
+          const userMsg = req.messages.find((m) => m.role === "user")?.content ?? "";
+          promptsSeen.push(userMsg);
+          // First call returns only slot 1; retry returns slot 2
+          const isRetry = promptsSeen.length > 1;
+          const qIdx = isRetry ? 2 : 1;
+          return {
+            text: JSON.stringify({
+              questions: [
+                {
+                  questionIndex: qIdx,
+                  question: isRetry
+                    ? "عوارض عضلانی کدام دارو با مهار HMG-CoA ردوکتاز مرتبط است؟"
+                    : "مکانیسم اثر اصلی داروی آتورواستاتین در کاهش LDL چیست؟",
+                  choices: [
+                    "مهار آنزیم کلیدی سنتز کلسترول در کبد",
+                    "افزایش ترشح انسولین از پانکراس",
+                    "مسدود کردن کانال کلسیم عروقی",
+                    "مهار بازجذب سدیم در توبول دیستال",
+                  ],
+                  correctAnswer: "مهار آنزیم کلیدی سنتز کلسترول در کبد",
+                  explanation: "آتورواستاتین با مهار رقابتی آنزیم HMG-CoA ردوکتاز سنتز کلسترول را کاهش می‌دهد.",
+                  difficulty: "medium",
+                  questionType: "multiple_choice",
+                },
+              ],
+            }),
+          };
+        },
+      };
+
+      const { processStudioExamBatchJob } = await import("../modules/studio/studio-exam-processor.js");
+
+      // First run: returns only 1 of 2 slots -> throws recoverable error so BullMQ retries
+      await expect(
+        processStudioExamBatchJob(
+          { data: { operationId: created.operation.id, taskId: created.tasks[0].id, batchId: batch1.id } } as never,
+          { store: examStore, gateway: mockGateway as never },
+        ),
+      ).rejects.toThrow();
+
+      // Retry run: generates only slot 2 using the exact same doc1 content (no doc2 mixing!)
+      const retryRes = await processStudioExamBatchJob(
+        { data: { operationId: created.operation.id, taskId: created.tasks[0].id, batchId: batch1.id } } as never,
+        { store: examStore, gateway: mockGateway as never },
+      );
+      expect(retryRes.status).toBe("succeeded");
+      expect(retryRes.generatedCount).toBe(2);
+      expect(promptsSeen[0]).toContain("آتورواستاتین");
+      expect(promptsSeen[0]).not.toContain("متفورمین");
+      expect(promptsSeen[1]).toContain("آتورواستاتین");
+      expect(promptsSeen[1]).not.toContain("متفورمین");
+
+      const staging = await examStore.getGeneratedQuestions({
+        operationId: created.operation.id,
+        taskId: created.tasks[0].id,
+      });
+      expect(staging).toHaveLength(2);
+      expect(staging[0].documentId).toBe(doc1);
+      expect(staging[0].courseId).toBeNull();
+      expect(staging[0].moduleId).toBeNull();
+    });
+
+    it("DrizzleStudioExamStore.getDocumentChunkContent allows only extracted/ready statuses and fail-closes on processing/failed/empty", async () => {
+      const { DrizzleStudioExamStore } = await import("../modules/studio/studio-exam-store.js");
+      const { documents: documentsTable, documentChunks: documentChunksTable } = await import("@avana/database/schema");
+
+      let currentDocStatus = "extracted";
+      let currentChunks = [
+        { id: "c1", sequence: 0, heading: "مقدمه", content: "محتوای معتبر علمی جهت تولید سؤال", startPage: 1, endPage: 1 },
+      ];
+
+      const mockDb = {
+        select: () => ({
+          from: (table: unknown) => ({
+            where: () => {
+              if (table === documentsTable) {
+                return {
+                  limit: async () => [
+                    { id: "doc-test", originalName: "test.pdf", status: currentDocStatus },
+                  ],
+                };
+              }
+              if (table === documentChunksTable) {
+                return {
+                  orderBy: async () => currentChunks,
+                };
+              }
+              return { limit: async () => [] };
+            },
+          }),
+        }),
+      };
+
+      const drizzleStore = new DrizzleStudioExamStore(mockDb as never);
+
+      // 1. extracted -> returns content
+      currentDocStatus = "extracted";
+      const extractedRes = await drizzleStore.getDocumentChunkContent("doc-test");
+      expect(extractedRes.totalLength).toBeGreaterThan(20);
+      expect(extractedRes.combinedMarkdown).toContain("محتوای معتبر علمی");
+
+      // 2. ready -> returns content
+      currentDocStatus = "ready";
+      const readyRes = await drizzleStore.getDocumentChunkContent("doc-test");
+      expect(readyRes.totalLength).toBeGreaterThan(20);
+
+      // 3. processing -> fail-closed (empty)
+      currentDocStatus = "processing";
+      const processingRes = await drizzleStore.getDocumentChunkContent("doc-test");
+      expect(processingRes.totalLength).toBe(0);
+      expect(processingRes.combinedMarkdown).toBe("");
+
+      // 4. failed -> fail-closed (empty)
+      currentDocStatus = "failed";
+      const failedRes = await drizzleStore.getDocumentChunkContent("doc-test");
+      expect(failedRes.totalLength).toBe(0);
+
+      // 5. extracted with no chunks -> empty
+      currentDocStatus = "extracted";
+      currentChunks = [];
+      const emptyChunksRes = await drizzleStore.getDocumentChunkContent("doc-test");
+      expect(emptyChunksRes.totalLength).toBe(0);
+    });
   });
 });

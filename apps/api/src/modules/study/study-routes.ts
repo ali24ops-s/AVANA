@@ -38,6 +38,7 @@ import {
   type DailyStudyPlan,
   type StudyTask,
   type StudyTaskStatus,
+  STUDY_PLANNER_CONFIG,
   DomainError,
   defaultPolicy,
   Roles,
@@ -2555,10 +2556,31 @@ export const studyRoutes: FastifyPluginAsync<StudyRouteOptions> = async (
   function formatDailyStudyPlanResource(
     plan: DailyStudyPlan,
     tasks: StudyTask[],
+    extras?: {
+      preferredTargetMinutes?: number;
+      restDays?: number[];
+      returnSummary?: DailyStudyPlanResource["returnSummary"];
+    },
   ): DailyStudyPlanResource {
+    const mainTasks = tasks.filter(
+      (t) => t.metadata?.category !== "extra_practice",
+    );
+    const extraTasks = tasks.filter(
+      (t) => t.metadata?.category === "extra_practice",
+    );
+    const extraPracticeMinutes = extraTasks.reduce(
+      (sum, t) => sum + t.estimatedMinutes,
+      0,
+    );
+    const extraCompletedMinutes = extraTasks
+      .filter((t) => t.status === "completed")
+      .reduce((sum, t) => sum + t.estimatedMinutes, 0);
+    const mainCompletedMinutes = mainTasks
+      .filter((t) => t.status === "completed")
+      .reduce((sum, t) => sum + t.estimatedMinutes, 0);
     const remainingDurationMinutes = Math.max(
       0,
-      plan.targetDurationMinutes - plan.completedDurationMinutes,
+      plan.targetDurationMinutes - mainCompletedMinutes,
     );
     return {
       id: plan.id,
@@ -2566,13 +2588,146 @@ export const studyRoutes: FastifyPluginAsync<StudyRouteOptions> = async (
       planDate: plan.planDate,
       status: plan.status,
       targetDurationMinutes: plan.targetDurationMinutes,
-      completedDurationMinutes: plan.completedDurationMinutes,
+      completedDurationMinutes: mainCompletedMinutes,
       remainingDurationMinutes,
+      extraPracticeMinutes,
+      extraCompletedMinutes,
+      ...(plan.isRestDay !== undefined ? { isRestDay: plan.isRestDay } : {}),
+      ...(extras?.preferredTargetMinutes !== undefined
+        ? { preferredTargetMinutes: extras.preferredTargetMinutes }
+        : {}),
+      ...(extras?.restDays !== undefined ? { restDays: extras.restDays } : {}),
       tasks: tasks.map(formatStudyTaskResource),
+      ...(extras?.returnSummary !== undefined
+        ? { returnSummary: extras.returnSummary }
+        : {}),
       createdAt: plan.createdAt,
       updatedAt: plan.updatedAt,
     };
   }
+
+  /**
+   * GET /v1/study/daily-plan/weekly
+   * Returns the 7-day Persian week summary and multi-dimensional study consistency metrics.
+   */
+  app.get(
+    "/v1/study/daily-plan/weekly",
+    { preHandler: [requireAuth] },
+    async (request) => {
+      const req = request as {
+        query?: { timezone?: string };
+        headers?: { "x-timezone"?: string };
+        id: string;
+      };
+      const actor = getActor(req);
+      const timeZone =
+        req.query?.timezone || req.headers?.["x-timezone"] || undefined;
+
+      const { summary, consistency } =
+        await getPlannerService().getWeeklyOverview(actor, { timeZone });
+
+      return {
+        request_id: req.id,
+        ...summary,
+        consistency,
+      };
+    },
+  );
+
+  /**
+   * GET /v1/study/daily-plan/preferences
+   * Returns the user's saved daily study time & rest-day preferences.
+   */
+  app.get(
+    "/v1/study/daily-plan/preferences",
+    { preHandler: [requireAuth] },
+    async (request) => {
+      const req = request as { id: string };
+      const actor = getActor(req);
+      const prefs = await getPlannerService().getUserPreferences(actor);
+
+      return {
+        request_id: req.id,
+        dailyTargetMinutes: prefs.dailyTargetMinutes,
+        restDays: prefs.restDays,
+      };
+    },
+  );
+
+  /**
+   * PUT /v1/study/daily-plan/preferences
+   * Persists the user's preferred daily study time and/or rest days without altering past plans.
+   */
+  app.put(
+    "/v1/study/daily-plan/preferences",
+    { preHandler: [requireAuth] },
+    async (request) => {
+      const req = request as {
+        body?: { dailyTargetMinutes?: number; restDays?: unknown };
+        id: string;
+      };
+      const actor = getActor(req);
+      const rawMinutes = req.body?.dailyTargetMinutes;
+      const rawRestDays = req.body?.restDays;
+
+      if (
+        rawMinutes !== undefined &&
+        (typeof rawMinutes !== "number" ||
+          isNaN(rawMinutes) ||
+          rawMinutes < STUDY_PLANNER_CONFIG.MIN_TARGET_MINUTES ||
+          rawMinutes > STUDY_PLANNER_CONFIG.MAX_TARGET_MINUTES)
+      ) {
+        throw new DomainError(
+          "bad_request",
+          `dailyTargetMinutes must be between ${STUDY_PLANNER_CONFIG.MIN_TARGET_MINUTES} and ${STUDY_PLANNER_CONFIG.MAX_TARGET_MINUTES}`,
+        );
+      }
+
+      let validatedRestDays: number[] | undefined;
+      if (rawRestDays !== undefined) {
+        if (!Array.isArray(rawRestDays)) {
+          throw new DomainError("bad_request", "restDays must be an array");
+        }
+        const unique = new Set<number>();
+        for (const item of rawRestDays) {
+          if (typeof item !== "number" || !Number.isInteger(item) || item < 0 || item > 6) {
+            throw new DomainError(
+              "bad_request",
+              "restDays must contain weekday indices between 0 and 6",
+            );
+          }
+          unique.add(item);
+        }
+        if (unique.size > 2) {
+          throw new DomainError(
+            "bad_request",
+            "At most 2 rest days per week are allowed",
+          );
+        }
+        validatedRestDays = Array.from(unique).sort((a, b) => a - b);
+      }
+
+      if (rawMinutes === undefined && validatedRestDays === undefined) {
+        throw new DomainError(
+          "bad_request",
+          "At least one of dailyTargetMinutes or restDays must be provided",
+        );
+      }
+
+      const updated = await getPlannerService().setUserPreferences(actor, {
+        ...(rawMinutes !== undefined ? { dailyTargetMinutes: rawMinutes } : {}),
+        ...(validatedRestDays !== undefined
+          ? { restDays: validatedRestDays }
+          : {}),
+      });
+
+      return {
+        request_id: req.id,
+        dailyTargetMinutes: updated.dailyTargetMinutes,
+        restDays: updated.restDays,
+      };
+    },
+  );
 
   /**
    * GET /v1/study/daily-plan
@@ -2601,7 +2756,7 @@ export const studyRoutes: FastifyPluginAsync<StudyRouteOptions> = async (
         throw new DomainError("bad_request", "Invalid targetMinutes parameter");
       }
 
-      const { plan, tasks } = await getPlannerService().getOrCreateDailyPlan(
+      const result = await getPlannerService().getOrCreateDailyPlan(
         actor,
         undefined,
         {
@@ -2612,7 +2767,11 @@ export const studyRoutes: FastifyPluginAsync<StudyRouteOptions> = async (
 
       return {
         request_id: req.id,
-        plan: formatDailyStudyPlanResource(plan, tasks),
+        plan: formatDailyStudyPlanResource(result.plan, result.tasks, {
+          preferredTargetMinutes: result.preferredTargetMinutes,
+          restDays: result.restDays,
+          returnSummary: result.returnSummary,
+        }),
       };
     },
   );
@@ -2644,7 +2803,7 @@ export const studyRoutes: FastifyPluginAsync<StudyRouteOptions> = async (
         throw new DomainError("bad_request", "Invalid targetMinutes parameter");
       }
 
-      const { plan, tasks } = await getPlannerService().regenerateDailyPlan(
+      const result = await getPlannerService().regenerateDailyPlan(
         actor,
         undefined,
         {
@@ -2655,7 +2814,11 @@ export const studyRoutes: FastifyPluginAsync<StudyRouteOptions> = async (
 
       return {
         request_id: req.id,
-        plan: formatDailyStudyPlanResource(plan, tasks),
+        plan: formatDailyStudyPlanResource(result.plan, result.tasks, {
+          preferredTargetMinutes: result.preferredTargetMinutes,
+          restDays: result.restDays,
+          returnSummary: result.returnSummary,
+        }),
       };
     },
   );
@@ -2755,6 +2918,7 @@ export const studyRoutes: FastifyPluginAsync<StudyRouteOptions> = async (
     const handleGeneratePersonalSummary = async (request: unknown) => {
       const req = request as {
         params: { moduleId: string; courseId?: string };
+        body?: { forceRegenerate?: boolean; force?: boolean };
         id: string;
       };
       const actor = getActor(req);
@@ -2764,7 +2928,10 @@ export const studyRoutes: FastifyPluginAsync<StudyRouteOptions> = async (
         throw new DomainError("bad_request", "Invalid module ID");
       }
 
-      const res = await getPersonalSummaryService().generatePersonalSummary(actor, moduleId);
+      const forceRegenerate = Boolean(req.body?.forceRegenerate ?? req.body?.force);
+      const res = await getPersonalSummaryService().generatePersonalSummary(actor, moduleId, {
+        forceRegenerate,
+      });
       return {
         request_id: req.id,
         ...res,

@@ -59,6 +59,75 @@ vi.mock("../hooks/usePocketAggregateMetadata.js", () => ({
   },
 }));
 
+let mockClinicalProfileOverride: Record<string, unknown> | null = null;
+
+vi.mock("../hooks/usePocketClinicalProfile.js", () => ({
+  usePocketClinicalProfile: (type: string, id: string | undefined, options?: { enabled?: boolean }) => {
+    if (options?.enabled === false) {
+      return { data: null, isLoading: false, error: null, refetch: mockRefetchConsumption };
+    }
+    if (mockClinicalProfileOverride) {
+      return {
+        data: id ? mockClinicalProfileOverride : null,
+        isLoading: false,
+        error: null,
+        refetch: mockRefetchConsumption,
+      };
+    }
+    if (id && type === "drug") {
+      consumptionHookCalls.push({ type, id });
+      metadataHookCalls.push({ type, id });
+    }
+    return {
+      data:
+        id && type === "drug" && mockMetadataData && mockConsumptionData
+          ? {
+              identity: {
+                id: mockMetadataData.id,
+                type: mockMetadataData.type,
+                slug: mockMetadataData.slug,
+                nameEn: mockMetadataData.nameEn,
+                nameFa: mockMetadataData.nameFa,
+                classification: mockMetadataData.classification,
+                publishedAt: mockMetadataData.publishedAt,
+                versionNumber: mockMetadataData.versionNumber,
+              },
+              clinicalSections: mockMetadataData.summary
+                ? [
+                    {
+                      sectionKey: "mechanism_of_action",
+                      titleFa: "مکانیسم اثر",
+                      content: mockMetadataData.summary,
+                      supportingAssertionIds: mockConsumptionData.assertions.map(
+                        (a: { id: string }) => a.id,
+                      ),
+                      isValid: true,
+                      isClinicallyVerified: true,
+                      citations: [],
+                    },
+                  ]
+                : [],
+              specializedData: {
+                dosingRules: [],
+                renalAdjustments: [],
+                hepaticAdjustments: [],
+                safetyProfiles: [],
+                emergencySteps: [],
+                emergencyMedications: [],
+              },
+              evidence: {
+                totalVerifiedAssertions: mockConsumptionData.assertions.length,
+                assertions: mockConsumptionData.assertions,
+              },
+            }
+          : null,
+      isLoading: id && type === "drug" ? mockConsumptionLoading || mockMetadataLoading : false,
+      error: id && type === "drug" ? mockConsumptionError || mockMetadataError : null,
+      refetch: mockRefetchConsumption,
+    };
+  },
+}));
+
 vi.mock("../hooks/usePocketRelatedEntities.js", () => ({
   usePocketRelatedEntities: (type: string, id: string | undefined, options?: { enabled?: boolean }) => {
     relatedHookCalls.push({ type, id, enabled: options?.enabled });
@@ -103,6 +172,7 @@ describe("AVANA Pocket Phase 4: Aggregate Detail Pages & Related Entities", () =
     mockConsumptionError = null;
     mockMetadataError = null;
     mockRelatedError = null;
+    mockClinicalProfileOverride = null;
 
     mockRefetchConsumption = vi.fn();
     mockRefetchRelated = vi.fn();
@@ -229,19 +299,23 @@ describe("AVANA Pocket Phase 4: Aggregate Detail Pages & Related Entities", () =
 
       // Overview Card & Pillar Labels
       expect(screen.getByRole("heading", { name: "آتورواستاتین" })).toBeInTheDocument();
-      expect(screen.getByText("عنوان علمی لاتین: Atorvastatin")).toBeInTheDocument();
+      expect(screen.getByText("Atorvastatin")).toBeInTheDocument();
       expect(screen.getByText("رده دارویی: HMG-CoA Reductase Inhibitor")).toBeInTheDocument();
-      expect(screen.getByText("مکانیسم اثر")).toBeInTheDocument();
+      fireEvent.click(screen.getByRole("button", { name: "مکانیسم اثر" }));
+      expect(screen.getByRole("heading", { name: "مکانیسم اثر" })).toBeInTheDocument();
       expect(screen.getByText("مهارکننده رقابتی آنزیم ردوکتاز جهت کاهش سنتز کلسترول.")).toBeInTheDocument();
 
-      // Related Groups
-      expect(screen.getByText("بیماری‌ها و اندیکاسیون‌های مرتبط")).toBeInTheDocument();
-      expect(screen.getByText("پروتکل‌های درمانی مربوطه")).toBeInTheDocument();
-      expect(screen.getByText("تداخلات دارویی مهم")).toBeInTheDocument();
+      // Related Groups in DrugMonographView
+      expect(screen.getByText("موارد مصرف (اندیکاسیون‌ها)")).toBeInTheDocument();
+      expect(screen.getByText("پروتکل‌های درمانی مرتبط")).toBeInTheDocument();
+      expect(screen.getByText("تداخلات دارویی")).toBeInTheDocument();
 
-      // Related Cards
+      // Related Cards (open each section in the 2-side layout)
+      fireEvent.click(screen.getByRole("button", { name: "موارد مصرف (اندیکاسیون‌ها)" }));
       expect(screen.getByText("هیپرلیپیدمی اولیه")).toBeInTheDocument();
+      fireEvent.click(screen.getByRole("button", { name: "پروتکل‌های درمانی مرتبط" }));
       expect(screen.getByText("پروتکل کاهش چربی خون")).toBeInTheDocument();
+      fireEvent.click(screen.getByRole("button", { name: "تداخلات دارویی" }));
       expect(screen.getByText("کلاریترومایسین")).toBeInTheDocument();
     });
 
@@ -297,9 +371,11 @@ describe("AVANA Pocket Phase 4: Aggregate Detail Pages & Related Entities", () =
       expect(screen.getByRole("heading", { name: "آسم برونشیال" })).toBeInTheDocument();
       expect(screen.getByText("کد طبقه‌بندی (ICD-10): J45.9")).toBeInTheDocument();
       expect(screen.getByText("تعریف و پاتوفیزیولوژی")).toBeInTheDocument();
+      fireEvent.click(screen.getByRole("button", { name: "تعریف و پاتوفیزیولوژی" }));
       expect(screen.getByText("التهاب مزمن مجاری هوایی با هایپرریسپانسیونی و انسداد برگشت‌پذیر.")).toBeInTheDocument();
 
       // Related medication
+      fireEvent.click(screen.getByRole("button", { name: "موجودیت‌های بالینی مرتبط" }));
       expect(screen.getByText("داروهای مرتبط و اندیکاسیون")).toBeInTheDocument();
       expect(screen.getByText("سالبوتامول")).toBeInTheDocument();
       expect(screen.getByText("(Salbutamol)")).toBeInTheDocument();
@@ -358,6 +434,7 @@ describe("AVANA Pocket Phase 4: Aggregate Detail Pages & Related Entities", () =
       expect(screen.getByRole("heading", { name: "پروتکل مدیریت سندرم حاد کرونری" })).toBeInTheDocument();
       expect(screen.getByText("مدالیته و نوع درمان: اورژانس قلبی-عروقی")).toBeInTheDocument();
       expect(screen.getByText("استراتژی درمانی و فارماکولوژیک")).toBeInTheDocument();
+      fireEvent.click(screen.getByRole("button", { name: "موجودیت‌های بالینی مرتبط" }));
       expect(screen.getByText("بیماری‌های هدف درمان")).toBeInTheDocument();
       expect(screen.getByText("سکته قلبی حاد")).toBeInTheDocument();
     });
@@ -414,7 +491,9 @@ describe("AVANA Pocket Phase 4: Aggregate Detail Pages & Related Entities", () =
       expect(screen.getByRole("heading", { name: "شوک آنافیلاکسی" })).toBeInTheDocument();
       expect(screen.getByText("رده و سطح تریاژ: کد احیا / قرمز")).toBeInTheDocument();
       expect(screen.getByText("راهنمای فوری تریاژ و مدیریت بحران")).toBeInTheDocument();
+      fireEvent.click(screen.getByRole("button", { name: "راهنمای فوری تریاژ و مدیریت بحران" }));
       expect(screen.getByText("تزریق فوری اپی‌نفرین عضلانی در قدام ران، باز نگه داشتن راه هوایی و اکسیژن‌تراپی.")).toBeInTheDocument();
+      fireEvent.click(screen.getByRole("button", { name: "موجودیت‌های بالینی مرتبط" }));
       expect(screen.getByText("داروهای خط اول اورژانس")).toBeInTheDocument();
       expect(screen.getByText("اپی‌نفرین")).toBeInTheDocument();
     });
@@ -425,8 +504,9 @@ describe("AVANA Pocket Phase 4: Aggregate Detail Pages & Related Entities", () =
   // ---------------------------------------------------------------------------
   describe("2. Relationship Grouping & Counts", () => {
     it("displays group labels and entity counts in section header and per group", () => {
-      renderDetail(`/pocket/drug/${DRUG_UUID}`);
+      renderDetail(`/pocket/disease/${DISEASE_UUID}`);
 
+      fireEvent.click(screen.getByRole("button", { name: "موجودیت‌های بالینی مرتبط" }));
       // Overall section badge: 3 entities total
       expect(screen.getByText("3 موجودیت مرتبط")).toBeInTheDocument();
 
@@ -440,19 +520,20 @@ describe("AVANA Pocket Phase 4: Aggregate Detail Pages & Related Entities", () =
   // 3. Clinical Verification Badges
   // ---------------------------------------------------------------------------
   describe("3. Verification Badges", () => {
-    it("renders verified badge and verified count ratio when entity is clinically verified", () => {
-      renderDetail(`/pocket/drug/${DRUG_UUID}`);
+    it("renders verified badge when entity is clinically verified without ratio pill clutter", () => {
+      renderDetail(`/pocket/disease/${DISEASE_UUID}`);
 
-      // Hyperlipidemia is clinically verified with 3/3 ratio
-      expect(screen.getByText("3 از 3 بیانیه")).toBeInTheDocument();
-      expect(screen.getAllByText("تأییدشده بالینی").length).toBeGreaterThan(0);
+      expect(screen.queryByText("3 از 3 بیانیه")).not.toBeInTheDocument();
+      fireEvent.click(screen.getByRole("button", { name: "موجودیت‌های بالینی مرتبط" }));
+      expect(screen.getAllByTestId("verification-badge-verified").length).toBeGreaterThan(0);
     });
 
     it("renders pending review badge when entity is unverified", () => {
-      renderDetail(`/pocket/drug/${DRUG_UUID}`);
+      renderDetail(`/pocket/disease/${DISEASE_UUID}`);
 
       // Treatment protocol is unverified
-      expect(screen.getByText("در انتظار داوری نهایی")).toBeInTheDocument();
+      fireEvent.click(screen.getByRole("button", { name: "موجودیت‌های بالینی مرتبط" }));
+      expect(screen.getAllByTestId("verification-badge-unverified").length).toBeGreaterThan(0);
     });
   });
 
@@ -492,6 +573,7 @@ describe("AVANA Pocket Phase 4: Aggregate Detail Pages & Related Entities", () =
 
       renderDetail(`/pocket/drug/${DRUG_UUID}`);
 
+      fireEvent.click(screen.getByRole("button", { name: "موارد مصرف (اندیکاسیون‌ها)" }));
       expect(screen.getByText("فشار خون بالا")).toBeInTheDocument();
       // Should not render English subtitle
       expect(screen.queryByText("(Hypertension)")).toBeNull();
@@ -503,8 +585,9 @@ describe("AVANA Pocket Phase 4: Aggregate Detail Pages & Related Entities", () =
   // ---------------------------------------------------------------------------
   describe("5. Navigation Between Aggregate Detail Pages", () => {
     it("renders links to corresponding aggregate detail routes", () => {
-      renderDetail(`/pocket/drug/${DRUG_UUID}`);
+      renderDetail(`/pocket/disease/${DISEASE_UUID}`);
 
+      fireEvent.click(screen.getByRole("button", { name: "موجودیت‌های بالینی مرتبط" }));
       const diseaseCard = screen.getByTestId(`related-entity-card-${DISEASE_UUID}`);
       const links = diseaseCard.querySelectorAll("a");
       const hrefs = Array.from(links).map((l) => l.getAttribute("href"));
@@ -524,8 +607,9 @@ describe("AVANA Pocket Phase 4: Aggregate Detail Pages & Related Entities", () =
         groups: [],
       };
 
-      renderDetail(`/pocket/drug/${DRUG_UUID}`);
+      renderDetail(`/pocket/disease/${DISEASE_UUID}`);
 
+      fireEvent.click(screen.getByRole("button", { name: "موجودیت‌های بالینی مرتبط" }));
       expect(screen.getByText("هیچ موجودیت بالینی مرتبطی برای این مدخل ثبت نشده است")).toBeInTheDocument();
       expect(
         screen.getByText(/ارتباط مستقیم بالینی مصوب .* در پایگاه دانش موجود نیست/),
@@ -540,13 +624,15 @@ describe("AVANA Pocket Phase 4: Aggregate Detail Pages & Related Entities", () =
     it("displays graceful warning alert and allows retry without breaking assertions", () => {
       mockRelatedError = new Error("ارتباط شبکه با سرور قطع شد");
 
-      renderDetail(`/pocket/drug/${DRUG_UUID}`);
+      renderDetail(`/pocket/disease/${DISEASE_UUID}`);
 
       // Core page and published assertion still render!
       expect(screen.getByRole("heading", { name: "آتورواستاتین" })).toBeInTheDocument();
+      fireEvent.click(screen.getByRole("button", { name: "شواهد و بیانیه‌های علمی معتبر" }));
       expect(screen.getByText("مصرف در نارسایی شدید کبدی منع قطعی دارد.")).toBeInTheDocument();
 
       // Non-blocking error alert in related section
+      fireEvent.click(screen.getByRole("button", { name: "موجودیت‌های بالینی مرتبط" }));
       expect(screen.getByText("خطا در بازیابی موجودیت‌های بالینی مرتبط")).toBeInTheDocument();
       expect(screen.getByText("ارتباط شبکه با سرور قطع شد")).toBeInTheDocument();
 
@@ -574,14 +660,14 @@ describe("AVANA Pocket Phase 4: Aggregate Detail Pages & Related Entities", () =
       expect(relatedHookCalls.every((c) => c.enabled === false)).toBe(true);
     });
 
-    it("renders successfully when routed via canonical slug and displays canonical UUID", () => {
+    it("renders successfully when routed via canonical slug without exposing technical UUID/slug", () => {
       renderDetail("/pocket/drug/atorvastatin");
 
       // Verifies page renders without error
       expect(screen.getAllByText("آتورواستاتین").length).toBeGreaterThan(0);
       expect(screen.getByText("رده دارویی: HMG-CoA Reductase Inhibitor")).toBeInTheDocument();
-      expect(screen.getByText("اسلاگ: atorvastatin")).toBeInTheDocument();
-      expect(screen.getByText(`UUID: ${DRUG_UUID}`)).toBeInTheDocument();
+      expect(screen.queryByText("اسلاگ: atorvastatin")).not.toBeInTheDocument();
+      expect(screen.queryByText(`UUID: ${DRUG_UUID}`)).not.toBeInTheDocument();
 
       // Verification: Hooks were invoked with the slug
       expect(consumptionHookCalls.some((c) => c.id === "atorvastatin")).toBe(true);
@@ -606,9 +692,10 @@ describe("AVANA Pocket Phase 4: Aggregate Detail Pages & Related Entities", () =
     it("preserves published assertions count and list when related query fails", () => {
       mockRelatedError = new Error("500 Internal Server Error");
 
-      renderDetail(`/pocket/drug/${DRUG_UUID}`);
+      renderDetail(`/pocket/disease/${DISEASE_UUID}`);
 
-      expect(screen.getByText("1 بیانیه مصوب")).toBeInTheDocument();
+      fireEvent.click(screen.getByRole("button", { name: "شواهد و بیانیه‌های علمی معتبر" }));
+      expect(screen.getByText("۱ بیانیه مصوب")).toBeInTheDocument();
       expect(screen.getByText("مصرف در نارسایی شدید کبدی منع قطعی دارد.")).toBeInTheDocument();
     });
   });
@@ -663,11 +750,125 @@ describe("AVANA Pocket Phase 4: Aggregate Detail Pages & Related Entities", () =
         ],
       };
 
-      renderDetail(`/pocket/drug/${DRUG_UUID}`);
+      renderDetail(`/pocket/disease/${DISEASE_UUID}`);
 
+      fireEvent.click(screen.getByRole("button", { name: "موجودیت‌های بالینی مرتبط" }));
       expect(screen.getByText("بیماری الف")).toBeInTheDocument();
       expect(screen.getByText("بیماری ب")).toBeInTheDocument();
       expect(screen.getAllByTestId(/related-entity-card-/).length).toBe(2);
+    });
+
+    it("renders Emergency VerificationBadge, structured clinicalSections, emergencySteps, and emergencyMedications", () => {
+      mockMetadataData = {
+        id: EMERGENCY_UUID,
+        type: "emergency",
+        slug: "anaphylaxis",
+        nameEn: "Anaphylaxis",
+        nameFa: "شوک آنافیلاکسی",
+        classification: "کد احیا",
+        summary: "اورژانس تهدیدکننده حیات",
+        publishedAt: "2026-06-01T00:00:00Z",
+        versionNumber: 3,
+      };
+      mockConsumptionData = {
+        aggregateType: "emergency",
+        aggregateId: EMERGENCY_UUID,
+        currentVersion: 3,
+        assertions: [
+          {
+            id: "asrt-emg-1",
+            assertionRootId: "root-emg-1",
+            versionNumber: 1,
+            previousVersionId: null,
+            aggregateType: "emergency",
+            aggregateId: EMERGENCY_UUID,
+            assertionType: "emergency_protocol",
+            assertionKey: "anaphylaxis.epi",
+            statementText: "تزریق فوری اپی‌نفرین عضلانی",
+            jurisdiction: "IR",
+            targetPopulation: "adult",
+            clinicalSetting: "emergency",
+            validUntilDate: null,
+            publishedAt: "2026-06-01T00:00:00Z",
+            isClinicallyVerified: true,
+            verifiedAt: "2026-06-01T00:00:00Z",
+          },
+        ],
+      };
+      mockClinicalProfileOverride = {
+        identity: {
+          id: EMERGENCY_UUID,
+          type: "emergency",
+          slug: "anaphylaxis",
+          nameEn: "Anaphylaxis",
+          nameFa: "شوک آنافیلاکسی",
+          classification: "کد احیا",
+          publishedAt: "2026-06-01T00:00:00Z",
+          versionNumber: 3,
+        },
+        clinicalSections: [
+          {
+            sectionKey: "immediate_triage_guidance",
+            titleFa: "راهنمای فوری تریاژ",
+            content: "ارزیابی راه هوایی و تنفس در ۳۰ ثانیه اول",
+            supportingAssertionIds: ["asrt-emg-1"],
+            isValid: true,
+            isClinicallyVerified: true,
+            citations: [],
+          },
+        ],
+        specializedData: {
+          dosingRules: [],
+          renalAdjustments: [],
+          hepaticAdjustments: [],
+          safetyProfiles: [],
+          emergencySteps: [
+            {
+              assertionId: "asrt-emg-1",
+              stepOrder: 1,
+              actionTitle: "تزریق اپی‌نفرین عضلانی",
+              actionDetails: "در عضله قدامی-جانبی ران تزریق شود",
+              targetTimeWindowMinutes: 2,
+              isCriticalImmediate: true,
+            },
+          ],
+          emergencyMedications: [
+            {
+              assertionId: "asrt-emg-1",
+              drugId: DRUG_UUID,
+              drugNameFa: "اپی‌نفرین",
+              drugNameEn: "Epinephrine",
+              stepOrder: 1,
+              doseAmount: "0.3",
+              doseUnit: "mg",
+              route: "IM",
+              administrationRate: "فوری",
+              dilutionInstructions: null,
+              maxEmergencyDose: "0.5 mg",
+              criticalPrecautions: "تزریق وریدی بدون رقیق‌سازی ممنوع است",
+            },
+          ],
+        },
+        evidence: {
+          totalVerifiedAssertions: 1,
+          assertions: mockConsumptionData.assertions,
+        },
+      };
+
+      renderDetail(`/pocket/emergency/${EMERGENCY_UUID}`);
+
+      expect(screen.getByText("راهنمای فوری تریاژ")).toBeInTheDocument();
+      fireEvent.click(screen.getByRole("button", { name: "راهنمای فوری تریاژ" }));
+      expect(screen.getByText("ارزیابی راه هوایی و تنفس در ۳۰ ثانیه اول")).toBeInTheDocument();
+      fireEvent.click(screen.getByRole("button", { name: "الگوریتم بالینی و مداخلات فوری" }));
+      expect(screen.getByRole("heading", { name: "الگوریتم بالینی و مداخلات فوری" })).toBeInTheDocument();
+      expect(screen.getByText("اقدام حیاتی فوری")).toBeInTheDocument();
+      expect(screen.getByText(/پنجره زمانی: ۲ دقیقه/)).toBeInTheDocument();
+      fireEvent.click(screen.getByRole("button", { name: "داروهای اورژانس و دوزاژ" }));
+      expect(screen.getByRole("heading", { name: "داروهای اورژانس و دوزاژ" })).toBeInTheDocument();
+      expect(screen.getByText("اپی‌نفرین")).toBeInTheDocument();
+      fireEvent.click(screen.getByRole("button", { name: "شواهد و بیانیه‌های علمی معتبر" }));
+      expect(screen.getAllByText("تأییدشده بالینی").length).toBeGreaterThanOrEqual(1);
     });
   });
 });

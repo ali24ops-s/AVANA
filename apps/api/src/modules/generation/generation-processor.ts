@@ -37,7 +37,12 @@ import {
   GenerationDeletedError,
 } from "./generation-service.js";
 import type { GenerationJobStore } from "./generation-jobs-store.js";
-import type { GenerationJobPayload, GenerationContext } from "./generation-queue.js";
+import type {
+  GenerationJobPayload,
+  AudioExtractionJobPayload,
+  GenerationContext,
+} from "./generation-queue.js";
+import type { DocumentProcessingService } from "../documents/document-processing-service.js";
 import type { GenerationProgressService } from "./generation-progress-service.js";
 import type { WalletService } from "../wallet/wallet-service.js";
 import type { WalletStore } from "../wallet/wallet-store.js";
@@ -52,6 +57,7 @@ export type GenerationProcessorDeps = {
   generationProgressService?: GenerationProgressService;
   walletService?: WalletService;
   walletStore?: WalletStore;
+  documentProcessingService?: DocumentProcessingService;
 };
 
 /**
@@ -264,6 +270,76 @@ async function refundGenerationDebit(
   });
 }
 
+const NON_RETRYABLE_AUDIO_ERROR_CODES = new Set([
+  "empty_audio",
+  "unsupported_mime",
+  "audio_transcriber_unavailable",
+  "empty_transcript",
+  "invalid_transcript_json",
+]);
+
+/**
+ * Process a background audio transcription & chunking job.
+ */
+export async function processAudioExtractionJob(
+  job: Job,
+  deps: GenerationProcessorDeps,
+): Promise<{ document_id: DocumentId; status: string }> {
+  const data = job.data as Partial<AudioExtractionJobPayload>;
+  if (!deps.documentProcessingService) {
+    throw new DomainError(
+      "bad_request",
+      "No DocumentProcessingService configured for audio extraction job",
+    );
+  }
+  if (!data.organizationId || !data.documentId || !data.actorUserId || !data.actorRole) {
+    throw new DomainError(
+      "bad_request",
+      "Invalid audio extraction job payload",
+    );
+  }
+
+  const actor: Actor = {
+    userId: data.actorUserId,
+    role: data.actorRole,
+    globalRole: data.actorGlobalRole ?? undefined,
+  };
+
+  process.stdout.write(
+    `[AUDIO_EXTRACTION] job started: ${job.id} (doc: ${data.documentId}, reprocess: ${Boolean(data.reprocess)}, attempt: ${job.attemptsMade + 1})\n`,
+  );
+
+  const result = data.reprocess
+    ? await deps.documentProcessingService.reprocessDocument(
+        actor,
+        data.organizationId,
+        data.documentId,
+      )
+    : await deps.documentProcessingService.processDocument(
+        actor,
+        data.organizationId,
+        data.documentId,
+      );
+
+  if (result.status === "failed") {
+    const errorCode = result.error_code ?? "extraction_failed";
+    const maxAttempts = job.opts?.attempts ?? 1;
+    const hasRemainingAttempts = job.attemptsMade + 1 < maxAttempts;
+    process.stderr.write(
+      `[AUDIO_EXTRACTION] job failed: ${job.id} (doc: ${data.documentId}, error_code: ${errorCode}, attempt: ${job.attemptsMade + 1}/${maxAttempts})\n`,
+    );
+    if (hasRemainingAttempts && !NON_RETRYABLE_AUDIO_ERROR_CODES.has(errorCode)) {
+      throw new Error(`Audio extraction failed (${errorCode}); scheduling retry`);
+    }
+    return { document_id: data.documentId, status: "failed" };
+  }
+
+  process.stdout.write(
+    `[AUDIO_EXTRACTION] job completed: ${job.id} (doc: ${data.documentId}, status: ${result.status}, pages: ${result.page_count}, chunks: ${result.chunk_count})\n`,
+  );
+  return { document_id: data.documentId, status: result.status };
+}
+
 /**
  * The BullMQ processor function for a single generation job.
  *
@@ -272,7 +348,10 @@ async function refundGenerationDebit(
 export async function processGenerationJob(
   job: Job,
   deps: GenerationProcessorDeps,
-): Promise<{ job_id: GenerationJobId; status: "succeeded" | "stopped" | "deleted" }> {
+): Promise<{ job_id?: GenerationJobId; document_id?: DocumentId; status: string }> {
+  if (job.name === "extract_audio") {
+    return processAudioExtractionJob(job, deps);
+  }
   const payload = toPayload(job);
   const jobId = job.id as unknown as GenerationJobId;
   const { generationJobStore } = deps;

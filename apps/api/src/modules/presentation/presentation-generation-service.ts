@@ -36,6 +36,7 @@ import type {
 } from "./presentation-store.js";
 import type { OrganizationStore } from "../organizations/organization-store.js";
 import type { ModelGateway } from "../generation/gateway/types.js";
+import { isAllowedPresentationModel } from "../generation/gateway/model-routing.js";
 import { ServerCitationValidator } from "./server-citation-validator.js";
 import { PresentationPromptBuilder } from "./presentation-prompt-builder.js";
 import {
@@ -46,7 +47,53 @@ import {
 } from "./presentation-generation-schema.js";
 
 /**
- * Validates coverage of each keyPoint within the spoken speechText.
+ * Normalizes Persian/Arabic text and strips common Persian suffixes for stem-level matching.
+ */
+function normalizeForCoverage(text: string): string {
+  return text
+    .replace(/[\u200c\u200b]/g, " ")
+    .replace(/[\u064B-\u065F\u0670]/g, "")
+    .replace(/[ي]/g, "ی")
+    .replace(/[ك]/g, "ک")
+    .replace(/[ة]/g, "ه")
+    .toLowerCase();
+}
+
+function stemPersianToken(token: string): string {
+  const suffixes = ["های", "ها", "ان", "ات", "ترین", "تر", "ای", "ی"];
+  for (const suffix of suffixes) {
+    if (token.length >= suffix.length + 3 && token.endsWith(suffix)) {
+      return token.slice(0, -suffix.length);
+    }
+  }
+  return token;
+}
+
+const COVERAGE_SYNONYM_GROUPS: ReadonlyArray<ReadonlyArray<string>> = [
+  ["مورتالیتی", "مرگ", "فوت", "mortality"],
+  ["مکانیسم", "سازوکار", "پاتوفیزیولوژی", "mechanism", "pathophysiology"],
+  ["کاهش", "کاهنده", "تقلیل", "reduce", "reduction"],
+  ["افزایش", "بهبود", "ارتقا", "increase", "improve", "improvement"],
+  ["درمان", "مداخله", "تراپی", "therapy", "treatment"],
+  ["تشخیص", "ارزیابی", "diagnosis", "diagnostic"],
+  ["پایش", "کنترل", "نظارت", "monitoring", "control"],
+  ["عوارض", "عارضه", "سمیت", "adverse", "toxicity", "complication"],
+];
+
+function getTokenVariants(token: string): string[] {
+  const stem = stemPersianToken(token);
+  const variants = new Set<string>([token, stem]);
+  for (const group of COVERAGE_SYNONYM_GROUPS) {
+    if (group.some((w) => w === token || w === stem || token.startsWith(w) || w.startsWith(stem))) {
+      for (const w of group) variants.add(w);
+    }
+  }
+  return [...variants];
+}
+
+/**
+ * Validates coverage of each keyPoint within the spoken speechText using
+ * morphological stemming and academic synonym equivalence (zero extra AI calls).
  */
 export function validateKeyPointsCoverage(
   speechText: string,
@@ -60,14 +107,13 @@ export function validateKeyPointsCoverage(
     return { covered: true, missingPoints: [], coverageRatio: 1 };
   }
 
-  const normalize = (text: string) =>
-    text
-      .replace(/[\u200c\u200b]/g, " ")
-      .replace(/[ي]/g, "ی")
-      .replace(/[ك]/g, "ک")
-      .toLowerCase();
-
-  const normalizedSpeech = normalize(speechText);
+  const normalizedSpeech = normalizeForCoverage(speechText);
+  const speechStems = new Set(
+    normalizedSpeech
+      .split(/[\s,،؛;.()[\]\-—:/]+/)
+      .map((t) => stemPersianToken(t.trim()))
+      .filter((t) => t.length >= 3),
+  );
 
   // Common stop words in Persian & English
   const stopWords = new Set([
@@ -81,9 +127,9 @@ export function validateKeyPointsCoverage(
   let coveredCount = 0;
 
   for (const point of keyPoints) {
-    const normPoint = normalize(point);
+    const normPoint = normalizeForCoverage(point);
     const tokens = normPoint
-      .split(/[\s,،؛;.()\[\]\-—]+/)
+      .split(/[\s,،؛;.()[\]\-—:/]+/)
       .map((t) => t.trim())
       .filter((t) => t.length >= 3 && !stopWords.has(t));
 
@@ -94,7 +140,16 @@ export function validateKeyPointsCoverage(
       continue;
     }
 
-    const foundTokens = tokens.filter((t) => normalizedSpeech.includes(t));
+    const foundTokens = tokens.filter((t) => {
+      const variants = getTokenVariants(t);
+      return variants.some(
+        (v) =>
+          normalizedSpeech.includes(v) ||
+          speechStems.has(v) ||
+          (v.length >= 4 && [...speechStems].some((s) => s.startsWith(v) || v.startsWith(s))),
+      );
+    });
+
     const isCovered =
       tokens.length === 1
         ? foundTokens.length === 1
@@ -133,8 +188,8 @@ export function ensureKeyPointsInSpeech(
 
   const integrationText =
     language === "fa"
-      ? `همچنین در تکمیل این اسلاید، بر این نکات کلیدی تأکید می‌شود که ${coverage.missingPoints.join("؛ و علاوه بر آن، ")}.`
-      : `Furthermore, in emphasizing the key takeaways for this slide: ${coverage.missingPoints.join("; and additionally, ")}.`;
+      ? `در همین راستا، ${coverage.missingPoints.join("؛ و ")}.`
+      : `In this context, ${coverage.missingPoints.join("; and ")}.`;
 
   return {
     ...speechContent,
@@ -226,6 +281,9 @@ export class PresentationGenerationService {
     nextSlideTitle?: string | null;
     allSlidesOutline?: import("./presentation-prompt-builder.js").PresentationSlideOutlineItem[];
     coveredKeyConcepts?: string[];
+    pinnedModel?: string;
+    batchId?: string;
+    onModelResolved?: (model: string) => Promise<void>;
   }): Promise<SlideGenerationResult> {
     const { actor, projectId, slideId, instructions } = params;
     let previousSlideSummary = params.previousSlideSummary;
@@ -239,11 +297,15 @@ export class PresentationGenerationService {
     // 1. Authorize actor
     const project = await this.assertProjectAccess(actor, projectId, "write");
 
-    // Strict Model Verification: Ensure configured gateway model is gemini-3.5-flash-lite
-    if (this.deps.gateway.model && this.deps.gateway.model !== PRESENTATION_CANONICAL_MODEL) {
+    // Model Verification: Ensure configured gateway model is allowed for Presentation Assistant
+    if (
+      this.deps.gateway.provider !== "mock" &&
+      this.deps.gateway.model &&
+      !isAllowedPresentationModel(this.deps.gateway.model)
+    ) {
       throw new DomainError(
         "unprocessable",
-        `Presentation Assistant strictly requires model "${PRESENTATION_CANONICAL_MODEL}", but configured gateway model is "${this.deps.gateway.model}".`,
+        `Presentation Assistant requires an allowed Gemini model (gemini-4-hydrogen, gemini-3.8-flash, or ${PRESENTATION_CANONICAL_MODEL}), but configured gateway model is "${this.deps.gateway.model}".`,
       );
     }
 
@@ -261,7 +323,11 @@ export class PresentationGenerationService {
         const sorted = [...allSlides].sort((a, b) => a.slideIndex - b.slideIndex);
 
         if (!allSlidesOutline) {
-          allSlidesOutline = sorted.map((s) => ({ slideIndex: s.slideIndex, title: s.title }));
+          allSlidesOutline = sorted.map((s) => ({
+            slideIndex: s.slideIndex,
+            title: s.title,
+            contentLength: (s.rawText?.trim().length ?? 0) + (s.visualSummary?.trim().length ?? 0),
+          }));
         }
 
         const currentIndex = sorted.findIndex((s) => s.id === slideId);
@@ -341,11 +407,28 @@ export class PresentationGenerationService {
       asDocumentId("00000000-0000-0000-0000-000000000000");
 
     // 5. Call Gemini via ModelGateway
+    const canRecoverSlidePin =
+      !params.batchId || slide.extractionMetadata?.pinnedBatchId === params.batchId;
+    const pinnedSlideModel =
+      (typeof params.pinnedModel === "string" && params.pinnedModel.trim().length > 0
+        ? params.pinnedModel.trim()
+        : undefined) ??
+      (canRecoverSlidePin &&
+      typeof slide.extractionMetadata?.pinnedModel === "string" &&
+      slide.extractionMetadata.pinnedModel.trim().length > 0 &&
+      (slide.extractionMetadata?.generationStatus === "failed" ||
+        slide.extractionMetadata?.generationStatus === "needs_review" ||
+        slide.extractionMetadata?.generationStatus === "generating")
+        ? slide.extractionMetadata.pinnedModel.trim()
+        : undefined);
     let completionText: string;
     let actualModel: string;
     try {
       const completion = await this.deps.gateway.complete({
         promptVersion: promptData.promptVersion,
+        routeKey: "presentation",
+        model: pinnedSlideModel,
+        disableModelFallback: Boolean(pinnedSlideModel),
         messages: [
           { role: "system", content: promptData.systemPrompt },
           { role: "user", content: promptData.userPrompt },
@@ -371,11 +454,26 @@ export class PresentationGenerationService {
     }
 
     // Zero-fallback / Model integrity verification:
-    if (actualModel !== PRESENTATION_CANONICAL_MODEL) {
+    if (this.deps.gateway.provider !== "mock" && !isAllowedPresentationModel(actualModel)) {
       throw new DomainError(
         "service_unavailable",
-        `Presentation Assistant generation aborted: unexpected model "${actualModel}" returned by AI Gateway. Required: "${PRESENTATION_CANONICAL_MODEL}".`,
+        `Presentation Assistant generation aborted: unexpected model "${actualModel}" returned by AI Gateway.`,
       );
+    }
+
+    if (
+      this.deps.gateway.provider !== "mock" &&
+      pinnedSlideModel &&
+      actualModel !== pinnedSlideModel
+    ) {
+      throw new DomainError(
+        "service_unavailable",
+        `Presentation Assistant generation aborted: pinned model "${pinnedSlideModel}" was silently replaced with "${actualModel}".`,
+      );
+    }
+
+    if (params.onModelResolved && actualModel) {
+      await params.onModelResolved(actualModel);
     }
 
     // 6. Schema validation (supports new PresentationSpeakerContent with backward-compatible legacy fallback)
@@ -397,12 +495,13 @@ export class PresentationGenerationService {
         parsedResult.speakerContent.speechText,
         parsedResult.speakerContent.keyPoints,
       );
+      const needsKeyPointsRepair =
+        Boolean(parsedResult.speakerContent.keyPoints?.length) &&
+        keyPointsCoverage.coverageRatio < 0.8;
 
-      // Case 1: First attempt is fully valid!
-      if (firstValidation.valid) {
-        let authoritativeSpeaker = firstValidation.authoritativeContent ?? parsedResult.speakerContent;
-        // Ensure 100% key points coverage seamlessly
-        authoritativeSpeaker = ensureKeyPointsInSpeech(authoritativeSpeaker, lang);
+      // Case 1: First attempt has valid citations AND sufficient key points coverage
+      if (firstValidation.valid && !needsKeyPointsRepair) {
+        const authoritativeSpeaker = firstValidation.authoritativeContent ?? parsedResult.speakerContent;
 
         const authoritativeSlide: GeneratedPresentationSlide = {
           ...parsedResult.slide,
@@ -435,7 +534,42 @@ export class PresentationGenerationService {
         };
       }
 
-      // Case 2: Validation failed -> Controlled Single-Attempt Speaker Repair
+      // Helper: if only keyPoints triggered repair and repair fails, preserve the already-valid speech
+      const preserveValidPreRepairResult = async (modelUsed: string): Promise<SlideGenerationResult> => {
+        const authoritativeSpeaker =
+          firstValidation.authoritativeContent ?? parsedResult.speakerContent;
+        const authoritativeSlide: GeneratedPresentationSlide = {
+          ...parsedResult.slide,
+          citations: authoritativeSpeaker.citations,
+        };
+
+        await this.persistSlideSuccess({
+          slideId,
+          projectId,
+          existingTitle: slide.title,
+          existingSpeakerNotes: slide.speakerNotes,
+          slide: authoritativeSlide,
+          speechContent: authoritativeSpeaker,
+          generationRunId,
+          repairAttempted: true,
+          model: modelUsed,
+          expectedUpdatedAt: initialUpdatedAt,
+          existingExtractionMetadata: slide.extractionMetadata,
+        });
+
+        return {
+          slide: authoritativeSlide,
+          speechContent: authoritativeSpeaker,
+          validation: firstValidation,
+          repairAttempted: true,
+          status: "accepted",
+          generationRunId,
+          snapshotState,
+          model: modelUsed,
+        };
+      };
+
+      // Case 2: Citation or Key Points validation failed -> Controlled Single-Attempt Speaker Repair
       const repairPromptData = PresentationPromptBuilder.buildSpeakerRepairPrompt({
         content: parsedResult.speakerContent,
         snapshot: snapshot!,
@@ -449,6 +583,9 @@ export class PresentationGenerationService {
       try {
         const repairCompletion = await this.deps.gateway.complete({
           promptVersion: repairPromptData.promptVersion,
+          routeKey: "presentation",
+          model: actualModel,
+          disableModelFallback: true,
           messages: [
             { role: "system", content: repairPromptData.systemPrompt },
             { role: "user", content: repairPromptData.userPrompt },
@@ -466,6 +603,9 @@ export class PresentationGenerationService {
         repairCompletionText = repairCompletion.text;
         repairActualModel = repairCompletion.model;
       } catch {
+        if (firstValidation.valid) {
+          return preserveValidPreRepairResult(actualModel);
+        }
         return this.handleRepairFailure({
           slideId,
           projectId,
@@ -480,10 +620,10 @@ export class PresentationGenerationService {
         });
       }
 
-      if (repairActualModel !== PRESENTATION_CANONICAL_MODEL) {
+      if (this.deps.gateway.provider !== "mock" && !isAllowedPresentationModel(repairActualModel)) {
         throw new DomainError(
           "service_unavailable",
-          `Presentation Assistant repair aborted: unexpected model "${repairActualModel}" returned by AI Gateway. Required: "${PRESENTATION_CANONICAL_MODEL}".`,
+          `Presentation Assistant repair aborted: unexpected model "${repairActualModel}" returned by AI Gateway.`,
         );
       }
 
@@ -494,6 +634,9 @@ export class PresentationGenerationService {
           defaultTitle: project.title,
         });
       } catch {
+        if (firstValidation.valid) {
+          return preserveValidPreRepairResult(repairActualModel);
+        }
         return this.handleRepairFailure({
           slideId,
           projectId,
@@ -515,8 +658,7 @@ export class PresentationGenerationService {
       });
 
       if (repairValidation.valid) {
-        let authoritativeSpeaker = repairValidation.authoritativeContent ?? repairedSpeakerResult.speakerContent;
-        authoritativeSpeaker = ensureKeyPointsInSpeech(authoritativeSpeaker, lang);
+        const authoritativeSpeaker = repairValidation.authoritativeContent ?? repairedSpeakerResult.speakerContent;
 
         const authoritativeSlide: GeneratedPresentationSlide = {
           ...repairedSpeakerResult.slide,
@@ -549,7 +691,11 @@ export class PresentationGenerationService {
         };
       }
 
-      // Case 3: Repair also failed -> record needs_review
+      // Case 3: Repair failed citation validation
+      if (firstValidation.valid) {
+        return preserveValidPreRepairResult(repairActualModel);
+      }
+
       return this.handleRepairFailure({
         slideId,
         projectId,
@@ -611,6 +757,9 @@ export class PresentationGenerationService {
     try {
       const repairCompletion = await this.deps.gateway.complete({
         promptVersion: repairPromptData.promptVersion,
+        routeKey: "presentation",
+        model: actualModel,
+        disableModelFallback: true,
         messages: [
           { role: "system", content: repairPromptData.systemPrompt },
           { role: "user", content: repairPromptData.userPrompt },
@@ -642,10 +791,10 @@ export class PresentationGenerationService {
       });
     }
 
-    if (repairActualModel !== PRESENTATION_CANONICAL_MODEL) {
+    if (this.deps.gateway.provider !== "mock" && !isAllowedPresentationModel(repairActualModel)) {
       throw new DomainError(
         "service_unavailable",
-        `Presentation Assistant repair aborted: unexpected model "${repairActualModel}" returned by AI Gateway. Required: "${PRESENTATION_CANONICAL_MODEL}".`,
+        `Presentation Assistant repair aborted: unexpected model "${repairActualModel}" returned by AI Gateway.`,
       );
     }
 
@@ -859,6 +1008,7 @@ export class PresentationGenerationService {
         ...(previousSpeechContent ? { previousSpeechContent } : {}),
         repairAttempted,
         model,
+        pinnedModel: model,
         lastGeneratedAt: new Date().toISOString(),
       },
       expectedUpdatedAt,
@@ -896,6 +1046,7 @@ export class PresentationGenerationService {
       extractionMetadata: {
         ...existingExtractionMetadata,
         generationStatus: "needs_review",
+        pinnedModel: model,
         lastFailedGeneration: {
           generationRunId,
           attemptedSlide,

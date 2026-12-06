@@ -309,7 +309,7 @@ describe("AVANA Pocket Search UI Components", () => {
       );
 
       expect(screen.getByText("آتورواستاتین")).toBeInTheDocument();
-      expect(screen.getByText("(Atorvastatin)")).toBeInTheDocument();
+      expect(screen.getByText("Atorvastatin")).toBeInTheDocument();
       expect(screen.getByText("رده: استاتین")).toBeInTheDocument();
       expect(screen.getByText("پرفشاری خون")).toBeInTheDocument();
       expect(screen.getByText("منطبق با: فشار خون بالا")).toBeInTheDocument();
@@ -437,16 +437,16 @@ describe("AVANA Pocket Search UI Components", () => {
       );
 
       expect(screen.getByText("آتورواستاتین")).toBeInTheDocument();
-      expect(screen.getByText("(Atorvastatin)")).toBeInTheDocument();
+      expect(screen.getByText("Atorvastatin")).toBeInTheDocument();
       expect(screen.getByText("مهارکننده HMG-CoA")).toBeInTheDocument();
-      expect(screen.getByText("نسخه 2")).toBeInTheDocument();
+      expect(screen.getByText("نسخه ۲")).toBeInTheDocument();
       expect(screen.getByText("کاهش کلسترول خون و پیشگیری اولیه از حوادث قلبی عروقی.")).toBeInTheDocument();
       expect(screen.getByText("تأییدشده بالینی")).toBeInTheDocument();
-      expect(screen.getByText("8 از 10 بیانیه")).toBeInTheDocument();
+      expect(screen.getByText("۸ از ۱۰ بیانیه")).toBeInTheDocument();
       expect(screen.getByText("آتورواستاتین ۲۰")).toBeInTheDocument();
       expect(screen.getByText("(نام تجاری / برند)")).toBeInTheDocument();
 
-      const link = screen.getByRole("link", { name: "مشاهده اسناد و بیانیه‌ها" });
+      const link = screen.getByRole("link", { name: "مشاهده اطلاعات و شواهد" });
       expect(link).toHaveAttribute("href", "/pocket/drug/drug-1");
     });
 
@@ -475,14 +475,14 @@ describe("AVANA Pocket Search UI Components", () => {
     it("renders default home view when no search query is active", () => {
       renderWithProviders(<PocketHomePage />);
 
-      expect(screen.getByText("AVANA Pocket")).toBeInTheDocument();
+      expect(screen.getByRole("heading", { level: 1, name: "آوان‌کیت" })).toBeInTheDocument();
       expect(screen.getByText("ارکان چهارگانه بالینی")).toBeInTheDocument();
       expect(screen.getByText("داروها")).toBeInTheDocument();
       expect(screen.getByText("بیماری‌ها")).toBeInTheDocument();
       expect(screen.getByText("درمان‌ها")).toBeInTheDocument();
       expect(screen.getByText("اورژانس‌ها")).toBeInTheDocument();
-      expect(screen.getByText("جستجو با شناسه یکتای مرجع (Direct Identifier Lookup)")).toBeInTheDocument();
-      expect(screen.getByText(/سیستم مصرف بالینی AVANA Pocket/)).toBeInTheDocument();
+      expect(screen.queryByText("دسترسی سریع")).not.toBeInTheDocument();
+      expect(screen.queryByText("جستجو با شناسه یکتای مرجع (Direct Identifier Lookup)")).not.toBeInTheDocument();
     });
 
     it("triggers debounced suggestions and handles keyboard arrow navigation and Escape", async () => {
@@ -575,8 +575,8 @@ describe("AVANA Pocket Search UI Components", () => {
 
       await waitFor(() => {
         expect(screen.getByText("نتایج جستجو")).toBeInTheDocument();
-        expect(screen.getByText(/برای/)).toBeInTheDocument();
-        expect(screen.getByText(/1 موجودیت یافت شد/)).toBeInTheDocument();
+        expect(screen.getByText(/برای «/)).toBeInTheDocument();
+        expect(screen.getByText(/۱ موجودیت یافت شد/)).toBeInTheDocument();
         expect(screen.getByText("کاهش کلسترول خون و پیشگیری از حوادث قلبی عروقی.")).toBeInTheDocument();
       });
 
@@ -645,6 +645,125 @@ describe("AVANA Pocket Search UI Components", () => {
         expect(screen.getByText("ارکان چهارگانه بالینی")).toBeInTheDocument();
         expect(screen.queryByText("نتایج جستجو")).not.toBeInTheDocument();
       });
+    });
+
+    it("aborted suggestion requests do not display the autocomplete error message", async () => {
+      mockPocketApi.getSuggestions.mockImplementationOnce(async (params, signal) => {
+        return new Promise((_resolve, reject) => {
+          if (signal?.aborted) {
+            reject(new DOMException("Aborted", "AbortError"));
+            return;
+          }
+          signal?.addEventListener("abort", () => {
+            reject(new DOMException("Aborted", "AbortError"));
+          });
+          void params;
+        });
+      });
+
+      mockPocketApi.getSuggestions.mockResolvedValueOnce({
+        query: "آموکسی",
+        suggestions: [
+          {
+            id: "drug-10",
+            type: "drug",
+            slug: "amoxicillin",
+            titleEn: "Amoxicillin",
+            titleFa: "آموکسی‌سیلین",
+            classification: "آنتی‌بیوتیک",
+            matchSource: "name_fa",
+            matchedText: "آموکسی‌سیلین",
+          },
+        ],
+      });
+
+      renderWithProviders(<PocketHomePage />);
+
+      const searchInput = screen.getByRole("combobox", { name: "جستجوی جامع بالینی" });
+
+      // 1. Type initial query and let debounce fire (starts in-flight request 1)
+      fireEvent.change(searchInput, { target: { value: "آمو" } });
+      await act(async () => {
+        await new Promise((r) => setTimeout(r, 350));
+      });
+
+      // 2. Continue typing while request 1 is still pending (aborts request 1, starts request 2)
+      fireEvent.change(searchInput, { target: { value: "آموکسی" } });
+      await act(async () => {
+        await new Promise((r) => setTimeout(r, 350));
+      });
+
+      await waitFor(() => {
+        expect(screen.getByText("آموکسی‌سیلین")).toBeInTheDocument();
+      });
+      expect(screen.queryByText(/خطا در دریافت پیشنهادهای لحظه‌ای/)).not.toBeInTheDocument();
+    });
+
+    it("rapid typing does not cause stale suggestions to overwrite newer results", async () => {
+      let resolveFirst!: (val: PocketSuggestionsResponse) => void;
+      const firstPromise = new Promise<PocketSuggestionsResponse>((resolve) => {
+        resolveFirst = resolve;
+      });
+
+      mockPocketApi.getSuggestions
+        .mockImplementationOnce(() => firstPromise)
+        .mockResolvedValueOnce({
+          query: "amox",
+          suggestions: [
+            {
+              id: "drug-new",
+              type: "drug",
+              slug: "amoxicillin",
+              titleEn: "Amoxicillin",
+              titleFa: "آموکسی‌سیلین",
+              classification: "آنتی‌بیوتیک",
+              matchSource: "name_en",
+              matchedText: "Amoxicillin",
+            },
+          ],
+        });
+
+      renderWithProviders(<PocketHomePage />);
+
+      const searchInput = screen.getByRole("combobox", { name: "جستجوی جامع بالینی" });
+
+      // Type "am" and trigger debounce
+      fireEvent.change(searchInput, { target: { value: "am" } });
+      await act(async () => {
+        await new Promise((r) => setTimeout(r, 350));
+      });
+
+      // Type "amox" and trigger debounce (resolves immediately with Amoxicillin)
+      fireEvent.change(searchInput, { target: { value: "amox" } });
+      await act(async () => {
+        await new Promise((r) => setTimeout(r, 350));
+      });
+
+      await waitFor(() => {
+        expect(screen.getByText("آموکسی‌سیلین")).toBeInTheDocument();
+      });
+
+      // Now resolve the stale "am" request with Amikacin
+      await act(async () => {
+        resolveFirst({
+          query: "am",
+          suggestions: [
+            {
+              id: "drug-stale",
+              type: "drug",
+              slug: "amikacin",
+              titleEn: "Amikacin",
+              titleFa: "آمیکاسین",
+              classification: "آمینوگلیکوزید",
+              matchSource: "name_en",
+              matchedText: "Amikacin",
+            },
+          ],
+        });
+      });
+
+      expect(screen.getByText("آموکسی‌سیلین")).toBeInTheDocument();
+      expect(screen.queryByText("آمیکاسین")).not.toBeInTheDocument();
     });
   });
 });

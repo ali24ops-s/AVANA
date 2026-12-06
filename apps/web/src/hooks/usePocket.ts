@@ -12,6 +12,7 @@ export * from "./usePocketConsumption.js";
 export * from "./usePocketPermissions.js";
 export * from "./usePocketAssertion.js";
 export * from "./usePocketAggregateMetadata.js";
+export * from "./usePocketClinicalProfile.js";
 export * from "./usePocketSearch.js";
 export * from "./usePocketSuggestions.js";
 export * from "./usePocketDiscovery.js";

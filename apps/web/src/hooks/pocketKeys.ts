@@ -42,6 +42,8 @@ export const pocketKeys = {
     [...pocketKeys.all, "consumption", type, id] as const,
   metadata: (type: ClinicalAggregateType, id: string) =>
     [...pocketKeys.consumption(type, id), "metadata"] as const,
+  clinicalProfile: (type: ClinicalAggregateType, id: string) =>
+    [...pocketKeys.consumption(type, id), "clinical-profile"] as const,
   version: (type: ClinicalAggregateType, id: string) =>
     [...pocketKeys.all, "version", type, id] as const,
 

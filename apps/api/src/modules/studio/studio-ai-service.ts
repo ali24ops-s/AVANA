@@ -111,6 +111,7 @@ export class StudioAiService {
     try {
       const response = await this.modelGateway.complete({
         promptVersion: "2.0",
+        routeKey: "studio_exam",
         messages: [
           { role: "system", content: systemPrompt },
           { role: "user", content: userPrompt },

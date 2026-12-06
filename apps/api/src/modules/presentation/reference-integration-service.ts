@@ -218,6 +218,11 @@ export class PresentationReferenceIntegrationService {
         }
       } else {
         // Path B: External/direct reference -> Deterministic chunking on demand
+        // Never treat metadata_only references as having citable scientific content
+        if (ref.accessStatus === "metadata_only") {
+          continue;
+        }
+
         const content =
           ref.extractedContent ??
           (typeof ref.bibliographicMetadata?.abstract === "string"

@@ -226,7 +226,18 @@ export function createApiClient(options: ApiClientOptions) {
         signal,
       });
     } catch (err: unknown) {
-      if (err instanceof DOMException && err.name === "AbortError") {
+      const isAbortError =
+        (err instanceof DOMException || err instanceof Error) &&
+        err.name === "AbortError";
+
+      if (isAbortError && signal?.aborted) {
+        throw err;
+      }
+
+      if (
+        isAbortError ||
+        (err instanceof DOMException && err.name === "TimeoutError")
+      ) {
         throw new ApiError({
           request_id: generateUUID(),
           error: {

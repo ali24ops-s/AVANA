@@ -59,7 +59,7 @@ describe("Content Generation Onboarding Guide", () => {
   });
 
   describe("ContentGenerationGuideModal Component", () => {
-    it("renders dialog with 5 core tips, encouragement message, and RTL layout", () => {
+    it("renders dialog with 5 collapsed accordion tips initially, encouragement message, and RTL layout", () => {
       const handleClose = vi.fn();
       const handleStartLearning = vi.fn();
 
@@ -79,35 +79,49 @@ describe("Content Generation Onboarding Guide", () => {
         screen.getByText(/۵ نکته کلیدی برای تولید دقیق‌ترین درسنامه‌ها/),
       ).toBeInTheDocument();
 
-      // Tip 1: Readability score (> 90%)
-      const tip1 = screen.getByTestId("guide-tip-readability");
-      expect(tip1).toBeInTheDocument();
-      expect(tip1).toHaveTextContent(/کیفیت خوانش فایل/);
-      expect(tip1).toHaveTextContent(/۹۰٪/);
+      // All 5 tip titles are visible and collapsed initially
+      const tipChecks = [
+        {
+          testId: "guide-tip-readability",
+          title: /کیفیت خوانش فایل/,
+          desc: /بالاتر از ۹۰٪ انتخاب کنید/,
+        },
+        {
+          testId: "guide-tip-low-quality",
+          title: /فایل‌های کم‌کیفیت یا اسکن‌شده/,
+          desc: /Word/,
+        },
+        {
+          testId: "guide-tip-large-files",
+          title: /فایل‌های حجیم و منابع بزرگ/,
+          desc: /فصل‌ها یا بخش‌های کوچک‌تر/,
+        },
+        {
+          testId: "guide-tip-library",
+          title: /بررسی کتابخونه آوانا پیش از تولید/,
+          desc: /پرداخت هزینه غیرضروری/,
+        },
+        {
+          testId: "guide-tip-reproduction",
+          title: /خروجی غیرعادی ضعیف و بازتولید/,
+          desc: /هزینه اضافی بدون تغییر نتیجه/,
+        },
+      ];
 
-      // Tip 2: Low-quality files -> copy to Word
-      const tip2 = screen.getByTestId("guide-tip-low-quality");
-      expect(tip2).toBeInTheDocument();
-      expect(tip2).toHaveTextContent(/فایل‌های کم‌کیفیت یا اسکن‌شده/);
-      expect(tip2).toHaveTextContent(/Word/);
+      for (const tip of tipChecks) {
+        const container = screen.getByTestId(tip.testId);
+        expect(container).toBeInTheDocument();
+        const trigger = screen.getByRole("button", { name: tip.title });
+        expect(trigger).toBeVisible();
+        expect(trigger).toHaveAttribute("aria-expanded", "false");
 
-      // Tip 3: Large files -> split into chapters
-      const tip3 = screen.getByTestId("guide-tip-large-files");
-      expect(tip3).toBeInTheDocument();
-      expect(tip3).toHaveTextContent(/فایل‌های حجیم و منابع بزرگ/);
-      expect(tip3).toHaveTextContent(/فصل‌ها یا بخش‌های کوچک‌تر/);
-
-      // Tip 4: Check Library first
-      const tip4 = screen.getByTestId("guide-tip-library");
-      expect(tip4).toBeInTheDocument();
-      expect(tip4).toHaveTextContent(/بررسی کتابخونه آوانا پیش از تولید/);
-      expect(tip4).toHaveTextContent(/پرداخت هزینه غیرضروری/);
-
-      // Tip 5: Poor output & reproduction check
-      const tip5 = screen.getByTestId("guide-tip-reproduction");
-      expect(tip5).toBeInTheDocument();
-      expect(tip5).toHaveTextContent(/خروجی غیرعادی ضعیف و بازتولید/);
-      expect(tip5).toHaveTextContent(/هزینه اضافی بدون تغییر نتیجه/);
+        const panelId = trigger.getAttribute("aria-controls");
+        expect(panelId).toBeTruthy();
+        const panel = document.getElementById(panelId!);
+        expect(panel).toHaveAttribute("aria-hidden", "true");
+        expect(panel).toHaveClass("grid-rows-[0fr]", "invisible");
+        expect(screen.getByText(tip.desc)).toBeInTheDocument();
+      }
 
       // Encouraging closing message
       const closing = screen.getByTestId("guide-closing-encouragement");
@@ -124,6 +138,70 @@ describe("Content Generation Onboarding Guide", () => {
 
       expect(handleClose).toHaveBeenCalledTimes(1);
       expect(handleStartLearning).toHaveBeenCalledTimes(1);
+    });
+
+    it("toggles accordion items on click and allows at most one open item at a time", () => {
+      render(<ContentGenerationGuideModal isOpen={true} onClose={vi.fn()} />);
+
+      const trigger1 = screen.getByRole("button", { name: /کیفیت خوانش فایل/ });
+      const trigger2 = screen.getByRole("button", {
+        name: /فایل‌های کم‌کیفیت یا اسکن‌شده/,
+      });
+      const panel1 = document.getElementById(
+        trigger1.getAttribute("aria-controls")!,
+      )!;
+      const panel2 = document.getElementById(
+        trigger2.getAttribute("aria-controls")!,
+      )!;
+
+      // Initially both collapsed
+      expect(trigger1).toHaveAttribute("aria-expanded", "false");
+      expect(trigger2).toHaveAttribute("aria-expanded", "false");
+      expect(panel1).toHaveAttribute("aria-hidden", "true");
+      expect(panel2).toHaveAttribute("aria-hidden", "true");
+
+      // Click item 1 -> opens item 1
+      fireEvent.click(trigger1);
+      expect(trigger1).toHaveAttribute("aria-expanded", "true");
+      expect(panel1).toHaveAttribute("aria-hidden", "false");
+      expect(panel1).toHaveClass("grid-rows-[1fr]", "visible");
+      expect(trigger2).toHaveAttribute("aria-expanded", "false");
+      expect(panel2).toHaveAttribute("aria-hidden", "true");
+
+      // Click item 2 -> opens item 2 and closes item 1
+      fireEvent.click(trigger2);
+      expect(trigger2).toHaveAttribute("aria-expanded", "true");
+      expect(panel2).toHaveAttribute("aria-hidden", "false");
+      expect(panel2).toHaveClass("grid-rows-[1fr]", "visible");
+      expect(trigger1).toHaveAttribute("aria-expanded", "false");
+      expect(panel1).toHaveAttribute("aria-hidden", "true");
+      expect(panel1).toHaveClass("grid-rows-[0fr]", "invisible");
+
+      // Click item 2 again -> closes item 2
+      fireEvent.click(trigger2);
+      expect(trigger2).toHaveAttribute("aria-expanded", "false");
+      expect(panel2).toHaveAttribute("aria-hidden", "true");
+      expect(panel2).toHaveClass("grid-rows-[0fr]", "invisible");
+    });
+
+    it("resets open accordion item when modal closes and reopens", () => {
+      const { rerender } = render(
+        <ContentGenerationGuideModal isOpen={true} onClose={vi.fn()} />,
+      );
+
+      const trigger1 = screen.getByRole("button", { name: /کیفیت خوانش فایل/ });
+      fireEvent.click(trigger1);
+      expect(trigger1).toHaveAttribute("aria-expanded", "true");
+
+      // Close modal
+      rerender(<ContentGenerationGuideModal isOpen={false} onClose={vi.fn()} />);
+      // Reopen modal
+      rerender(<ContentGenerationGuideModal isOpen={true} onClose={vi.fn()} />);
+
+      const reopenedTrigger1 = screen.getByRole("button", {
+        name: /کیفیت خوانش فایل/,
+      });
+      expect(reopenedTrigger1).toHaveAttribute("aria-expanded", "false");
     });
 
     it("triggers onClose when clicking header close button", () => {

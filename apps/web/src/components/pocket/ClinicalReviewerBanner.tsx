@@ -1,17 +1,27 @@
 import React from "react";
 import { ShieldCheck, UserCheck, Award } from "lucide-react";
 import { usePocketReviewer } from "../../hooks/usePocketReviewer.js";
+import type { ClinicalReviewerCredential } from "../../lib/api/pocket.js";
+import { isCredentialValid } from "../../utils/pocketPermissions.js";
 
 export interface ClinicalReviewerBannerProps {
   className?: string;
   showWhenNonReviewer?: boolean;
+  /** Optional pre-resolved active credential (e.g. from usePocketPermissions) */
+  credential?: ClinicalReviewerCredential | null;
+  /** Optional loading override when credential prop is provided */
+  isLoading?: boolean;
 }
 
 export const ClinicalReviewerBanner: React.FC<ClinicalReviewerBannerProps> = ({
   className = "",
   showWhenNonReviewer = false,
+  credential: credentialProp,
+  isLoading: isLoadingProp,
 }) => {
-  const { data: reviewerData, isLoading } = usePocketReviewer();
+  const hasExplicitCredentialProp = credentialProp !== undefined;
+  const { data: reviewerData, isLoading: isQueryLoading } = usePocketReviewer();
+  const isLoading = isLoadingProp ?? (hasExplicitCredentialProp ? false : isQueryLoading);
 
   if (isLoading) {
     return (
@@ -22,8 +32,10 @@ export const ClinicalReviewerBanner: React.FC<ClinicalReviewerBannerProps> = ({
     );
   }
 
-  const isReviewer = Boolean(reviewerData?.isReviewer && reviewerData?.credential?.isActive);
-  const cred = reviewerData?.credential;
+  const cred = hasExplicitCredentialProp ? credentialProp : reviewerData?.credential ?? null;
+  const isReviewer = hasExplicitCredentialProp
+    ? isCredentialValid(cred)
+    : Boolean(reviewerData?.isReviewer && isCredentialValid(cred));
 
   if (isReviewer && cred) {
     const formattedExpiry = cred.licenseExpiresAt

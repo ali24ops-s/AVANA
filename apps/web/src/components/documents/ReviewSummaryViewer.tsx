@@ -27,6 +27,16 @@ import {
 } from "@avana/domain";
 import { RichContent } from "../markdown/MarkdownRenderer.js";
 
+function stripRedundantPrefix(content: string, prefixes: string[]): string {
+  let result = content.trim();
+  for (const prefix of prefixes) {
+    if (result.startsWith(prefix)) {
+      result = result.slice(prefix.length).trim();
+    }
+  }
+  return result;
+}
+
 function renderInlineLabeledItem(
   label: string,
   content: string,
@@ -34,20 +44,6 @@ function renderInlineLabeledItem(
 ) {
   const trimmed = content.trim();
   const cleanLabel = label.replace(":", "").trim();
-  const startsWithLabel =
-    trimmed.startsWith(label) ||
-    trimmed.startsWith(cleanLabel) ||
-    (cleanLabel === "نکته آزمونی" &&
-      (trimmed.startsWith("نکته تست") || trimmed.startsWith("تست:"))) ||
-    (cleanLabel === "نکته حفظی" &&
-      (trimmed.startsWith("حفظی:") ||
-        trimmed.startsWith("نکته:") ||
-        trimmed.startsWith("کنترااندیکاسیون"))) ||
-    (cleanLabel === "طبقه‌بندی" && trimmed.startsWith("دسته")) ||
-    (cleanLabel === "اشتباه رایج" &&
-      (trimmed.startsWith("اشتباه:") || trimmed.startsWith("سوءبرداشت:"))) ||
-    (cleanLabel === "کاربرد بالینی" &&
-      (trimmed.startsWith("کاربرد:") || trimmed.startsWith("اندیکاسیون:")));
 
   if (trimmed.includes("|") && trimmed.includes("\n")) {
     return (
@@ -57,14 +53,23 @@ function renderInlineLabeledItem(
     );
   }
 
-  if (startsWithLabel) {
-    return <RichContent inline content={trimmed} />;
-  }
+  const redundantPrefixesByLabel: Record<string, string[]> = {
+    "نکته آزمونی": ["نکته طلایی امتحانی:", "نکته آزمونی:", "نکته تستی:", "نکته تست:", "تست:"],
+    "نکته حفظی": ["نکته حفظی:", "حفظی:", "نکته:"],
+    "مکانیسم": ["مکانیسم:"],
+    "طبقه‌بندی": ["طبقه‌بندی:", "دسته‌بندی:"],
+    "مقایسه": ["مقایسه:"],
+    "اشتباه رایج": ["اشتباه رایج:", "اشتباه:", "سوءبرداشت:"],
+    "کاربرد بالینی": ["کاربرد بالینی:", "کاربرد:", "اندیکاسیون:"],
+  };
+
+  const candidates = redundantPrefixesByLabel[cleanLabel] ?? [label];
+  const body = stripRedundantPrefix(trimmed, candidates);
 
   return (
     <>
       <span className={`font-bold ${labelClassName}`}>{label} </span>
-      <RichContent inline content={trimmed} />
+      <RichContent inline content={body} />
     </>
   );
 }
@@ -476,7 +481,7 @@ export function ReviewSummaryViewer({
             <p className="text-xs sm:text-sm text-[var(--color-text-muted)]">
               {isPersonalSummary
                 ? "برگه مرور اختصاصی تدوین‌شده با هوش مصنوعی بر مبنای هایلایت‌ها و یادداشت‌های شخصی شما"
-                : "برگه مرور یکپارچه (Review Sheet) جهت یادآوری سریع و فعال‌سازی اطلاعات کلیدی"}
+                : "برگه مرور یکپارچه جهت یادآوری سریع و فعال‌سازی اطلاعات کلیدی"}
             </p>
           </div>
 
@@ -485,14 +490,44 @@ export function ReviewSummaryViewer({
             <div className="p-4 sm:p-5 rounded-xl bg-[var(--color-surface-warm)] border border-[var(--color-border)] text-xs sm:text-sm leading-relaxed mt-4">
               <div className="flex items-center gap-2 mb-2 text-[var(--color-primary)] font-black">
                 <Sparkles className="w-4 h-4 shrink-0" />
-                <span className="text-xs sm:text-sm font-bold uppercase tracking-wider">
-                  خلاصه یک‌دقیقه‌ای (Quick Core Overview)
+                <span className="text-xs sm:text-sm font-bold tracking-tight">
+                  خلاصه یک‌دقیقه‌ای
                 </span>
               </div>
               <div className="text-[var(--color-text)] font-medium">
                 <RichContent content={payload.overview} />
               </div>
             </div>
+          )}
+
+          {/* Quick Section Jump Navigation */}
+          {payload.sections.length >= 3 && (
+            <nav
+              aria-label="فهرست سریع بخش‌های خلاصه"
+              className="flex flex-wrap items-center gap-1.5 pt-2"
+            >
+              {payload.sections.map((sec, idx) => (
+                <a
+                  key={`jump-${idx}`}
+                  href={`#summary-section-${idx}`}
+                  className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-[11px] font-semibold bg-[var(--color-surface-warm)] hover:bg-[var(--color-primary-soft)] text-[var(--color-text-muted)] hover:text-[var(--color-primary-dark)] dark:hover:text-[var(--color-primary-light)] border border-[var(--color-border)] transition-colors"
+                >
+                  <span className="text-[10px] font-bold text-[var(--color-primary)]">
+                    {toPersianDigits(idx + 1)}
+                  </span>
+                  <span className="truncate max-w-[200px]">{sec.title}</span>
+                </a>
+              ))}
+              {allExamPoints.length > 0 && (
+                <a
+                  href="#summary-golden-exam"
+                  className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-[11px] font-bold bg-amber-500/10 hover:bg-amber-500/20 text-amber-700 dark:text-amber-400 border border-amber-500/25 transition-colors"
+                >
+                  <Zap className="w-3 h-3 shrink-0" />
+                  <span>نکات طلایی امتحانی</span>
+                </a>
+              )}
+            </nav>
           )}
         </header>
 
@@ -530,21 +565,35 @@ export function ReviewSummaryViewer({
             const hasFlowItems =
               keyPoints.length > 0 ||
               mechanisms.length > 0 ||
-              classifications.length > 0 ||
-              stringComparisons.length > 0 ||
-              memorizationPoints.length > 0;
+              stringComparisons.length > 0;
 
             return (
               <section
                 key={sIdx}
-                className={`space-y-4 ${sIdx > 0 ? "pt-7 sm:pt-9" : "pt-0"} ${!isLastSection ? "pb-7 sm:pb-9" : "pb-2"}`}
+                id={`summary-section-${sIdx}`}
+                className={`space-y-4 scroll-mt-20 ${sIdx > 0 ? "pt-7 sm:pt-9" : "pt-0"} ${!isLastSection ? "pb-7 sm:pb-9" : "pb-2"}`}
               >
-                {/* Topic Heading */}
-                <div>
+                {/* Topic Heading & Classification Chips */}
+                <div className="space-y-2">
                   <h2 className="text-base sm:text-lg md:text-xl font-black text-[var(--color-text)] tracking-tight flex items-center gap-2">
                     <span className="w-2 h-2 rounded-full bg-[var(--color-primary)] shrink-0" />
                     <span>{section.title}</span>
                   </h2>
+                  {classifications.length > 0 && (
+                    <div className="flex flex-wrap items-center gap-1.5 ps-4">
+                      {classifications.map((c, cIdx) => (
+                        <span
+                          key={`cls-${cIdx}`}
+                          className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[11px] font-semibold bg-[var(--color-surface-warm)] text-[var(--color-text-muted)] border border-[var(--color-border)]"
+                        >
+                          <RichContent
+                            inline
+                            content={stripRedundantPrefix(c, ["طبقه‌بندی:", "دسته‌بندی:"])}
+                          />
+                        </span>
+                      ))}
+                    </div>
+                  )}
                 </div>
 
                 {/* Natural Continuous Reading Stream */}
@@ -624,24 +673,7 @@ export function ReviewSummaryViewer({
                       </li>
                     ))}
 
-                    {/* 3. Classifications */}
-                    {classifications.map((c, cIdx) => (
-                      <li
-                        key={`c-${cIdx}`}
-                        className="flex items-start gap-2.5 text-xs sm:text-sm text-[var(--color-text)]"
-                      >
-                        <span className="w-1.5 h-1.5 rounded-full bg-[var(--color-text-muted)] shrink-0 mt-2" />
-                        <span className="leading-relaxed font-medium flex-1">
-                          {renderInlineLabeledItem(
-                            "طبقه‌بندی:",
-                            c,
-                            "text-[var(--color-text-muted)] font-bold",
-                          )}
-                        </span>
-                      </li>
-                    ))}
-
-                    {/* 4. Simple String Comparisons */}
+                    {/* 3. Simple String Comparisons */}
                     {stringComparisons.map((sc, scIdx) => {
                       const trimmedSc = sc.trim();
                       const isTable = trimmedSc.includes("|") && trimmedSc.includes("\n");
@@ -671,46 +703,98 @@ export function ReviewSummaryViewer({
                       );
                     })}
 
-                    {/* 5. Memorization Points */}
-                    {memorizationPoints.map((mem, memIdx) => (
-                      <li
-                        key={`mem-${memIdx}`}
-                        className="flex items-start gap-2.5 text-xs sm:text-sm text-[var(--color-text)]"
-                      >
-                        <span className="w-1.5 h-1.5 rounded-full bg-amber-500 shrink-0 mt-2" />
-                        <span className="leading-relaxed font-medium flex-1">
-                          {renderInlineLabeledItem(
-                            "نکته حفظی:",
-                            mem,
-                            "text-amber-700 dark:text-amber-400 font-bold",
-                          )}
-                        </span>
-                      </li>
-                    ))}
                   </ul>
+                )}
+
+                {/* Memorization Points (Scannable Callout Strip) */}
+                {memorizationPoints.length > 0 && (
+                  <div className="rounded-xl bg-amber-500/5 dark:bg-amber-500/10 border border-amber-500/20 px-4 py-3 space-y-2">
+                    <ul className="space-y-1.5">
+                      {memorizationPoints.map((mem, memIdx) => (
+                        <li
+                          key={`mem-${memIdx}`}
+                          className="flex items-start gap-2.5 text-xs sm:text-sm text-[var(--color-text)]"
+                        >
+                          <span className="w-1.5 h-1.5 rounded-full bg-amber-500 shrink-0 mt-2" />
+                          <span className="leading-relaxed font-medium flex-1">
+                            {renderInlineLabeledItem(
+                              "نکته حفظی:",
+                              mem,
+                              "text-amber-700 dark:text-amber-400 font-bold",
+                            )}
+                          </span>
+                        </li>
+                      ))}
+                    </ul>
+                  </div>
                 )}
 
                 {/* Structured Concept Comparisons (conceptA vs conceptB) */}
                 {structuredComparisons.length > 0 && (
-                  <div className="pt-2 grid grid-cols-1 md:grid-cols-2 gap-3">
-                    {structuredComparisons.map((comp, compIdx) => (
-                      <div
-                        key={compIdx}
-                        className="p-3.5 rounded-xl bg-[var(--color-surface-warm)] border border-[var(--color-border)] text-xs space-y-1.5"
-                      >
-                        <div className="flex items-center gap-2 font-bold text-[var(--color-text)] text-xs sm:text-sm">
-                          <RichContent inline content={comp.conceptA} />
-                          <span className="text-[var(--color-primary-dark)] dark:text-[var(--color-primary-light)] font-black px-1.5 py-0.5 rounded-sm bg-[var(--color-primary-soft)] text-[11px]">
-                            vs
-                          </span>
-                          <RichContent inline content={comp.conceptB} />
+                  <div
+                    className={`pt-2 grid gap-3 ${
+                      structuredComparisons.length === 1
+                        ? "grid-cols-1"
+                        : "grid-cols-1 md:grid-cols-2"
+                    }`}
+                  >
+                    {structuredComparisons.map((comp, compIdx) => {
+                      const axes = Array.isArray(comp.axes)
+                        ? comp.axes.filter(
+                            (ax) => ax && (ax.criterion || ax.valueA || ax.valueB),
+                          )
+                        : [];
+
+                      return (
+                        <div
+                          key={compIdx}
+                          className="rounded-xl bg-[var(--color-surface-warm)]/80 border border-[var(--color-border)] border-r-2 border-r-[var(--color-primary)]/50 overflow-hidden shadow-2xs"
+                        >
+                          <div className="px-4 py-2.5 bg-[var(--color-surface)]/70 border-b border-[var(--color-border)]/70 flex items-center flex-wrap gap-2 font-extrabold text-[var(--color-text)] text-xs sm:text-sm">
+                            <RichContent inline content={comp.conceptA} />
+                            <span className="inline-flex items-center justify-center px-2 py-0.5 rounded-full bg-[var(--color-primary-soft)] text-[var(--color-primary-dark)] dark:text-[var(--color-primary-light)] font-black text-[10px] tracking-wider uppercase">
+                              vs
+                            </span>
+                            <RichContent inline content={comp.conceptB} />
+                          </div>
+                          {axes.length > 0 && (
+                            <div className="overflow-x-auto border-b border-[var(--color-border)]/60">
+                              <table className="w-full text-right text-xs border-collapse">
+                                <thead>
+                                  <tr className="bg-[var(--color-surface)]/40 text-[var(--color-text-muted)] border-b border-[var(--color-border)]/60">
+                                    <th className="py-1.5 px-3 font-bold">معیار</th>
+                                    <th className="py-1.5 px-3 font-bold">
+                                      <RichContent inline content={comp.conceptA} />
+                                    </th>
+                                    <th className="py-1.5 px-3 font-bold">
+                                      <RichContent inline content={comp.conceptB} />
+                                    </th>
+                                  </tr>
+                                </thead>
+                                <tbody className="divide-y divide-[var(--color-border)]/50">
+                                  {axes.map((ax, axIdx) => (
+                                    <tr key={axIdx}>
+                                      <td className="py-1.5 px-3 font-semibold text-[var(--color-text)]">
+                                        <RichContent inline content={ax.criterion} />
+                                      </td>
+                                      <td className="py-1.5 px-3 text-[var(--color-text-muted)]">
+                                        <RichContent inline content={ax.valueA} />
+                                      </td>
+                                      <td className="py-1.5 px-3 text-[var(--color-text-muted)]">
+                                        <RichContent inline content={ax.valueB} />
+                                      </td>
+                                    </tr>
+                                  ))}
+                                </tbody>
+                              </table>
+                            </div>
+                          )}
+                          <div className="px-4 py-3 text-xs sm:text-[13px] text-[var(--color-text-muted)] leading-relaxed font-medium">
+                            <RichContent inline content={comp.keyDifferences} />
+                          </div>
                         </div>
-                        <div className="text-[var(--color-text-muted)] leading-relaxed font-medium">
-                          <span className="font-bold text-[var(--color-text)]">وجه تمایز: </span>
-                          <RichContent inline content={comp.keyDifferences} />
-                        </div>
-                      </div>
-                    ))}
+                      );
+                    })}
                   </div>
                 )}
               </section>
@@ -723,7 +807,10 @@ export function ReviewSummaryViewer({
         {/* Part of the main document flow at the end, not a separate card           */}
         {/* ========================================================================= */}
         {allExamPoints.length > 0 && (
-          <section className="rounded-xl bg-amber-500/5 dark:bg-amber-500/10 border border-amber-500/20 p-5 sm:p-6 space-y-3.5 mt-8 sm:mt-10">
+          <section
+            id="summary-golden-exam"
+            className="rounded-xl bg-amber-500/5 dark:bg-amber-500/10 border border-amber-500/20 p-5 sm:p-6 space-y-3.5 mt-8 sm:mt-10 scroll-mt-20"
+          >
             <div className="flex items-center gap-2 text-amber-700 dark:text-amber-400">
               <Zap className="w-5 h-5 shrink-0" />
               <h2 className="text-base sm:text-lg font-black tracking-tight">
@@ -757,8 +844,8 @@ export function ReviewSummaryViewer({
           <section className="rounded-xl bg-[var(--color-surface-warm)] border border-[var(--color-border)] p-5 sm:p-6 space-y-3.5 mt-6 sm:mt-8">
             <div className="flex items-center gap-2 text-[var(--color-primary)]">
               <Bookmark className="w-4 h-4 shrink-0" />
-              <h2 className="text-sm sm:text-base font-black uppercase tracking-wider">
-                جمع‌بندی نهایی و نکات کلیدی (Final Takeaways)
+              <h2 className="text-sm sm:text-base font-black tracking-tight">
+                جمع‌بندی نهایی و نکات کلیدی
               </h2>
             </div>
             <ul className="space-y-2 text-xs sm:text-sm text-[var(--color-text)] ps-1">

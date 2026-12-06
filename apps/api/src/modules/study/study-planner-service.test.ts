@@ -38,6 +38,10 @@ import type { EntitlementService } from "../commerce/entitlement-service.js";
 class InMemoryDailyStudyPlanStore implements DailyStudyPlanStore {
   public plans = new Map<string, DailyStudyPlan>();
   public tasks = new Map<string, StudyTask>();
+  public preferences = new Map<
+    string,
+    { dailyTargetMinutes: number; restDays: number[] }
+  >();
 
   async findByUserAndDate(
     userId: UserId,
@@ -156,9 +160,9 @@ class InMemoryDailyStudyPlanStore implements DailyStudyPlanStore {
     planId: string,
     tasks: Array<Omit<StudyTask, "createdAt" | "updatedAt">>,
   ): Promise<StudyTask[]> {
-    // Delete non-completed tasks
+    // Delete non-completed, non-skipped tasks
     for (const [id, t] of this.tasks.entries()) {
-      if (t.planId === planId && t.status !== "completed") {
+      if (t.planId === planId && t.status !== "completed" && t.status !== "skipped") {
         this.tasks.delete(id);
       }
     }
@@ -184,6 +188,61 @@ class InMemoryDailyStudyPlanStore implements DailyStudyPlanStore {
         this.tasks.delete(taskId);
       }
     }
+  }
+
+  async getUserTargetMinutes(userId: UserId): Promise<number | undefined> {
+    return this.preferences.get(userId)?.dailyTargetMinutes;
+  }
+
+  async upsertUserTargetMinutes(
+    userId: UserId,
+    targetMinutes: number,
+  ): Promise<number> {
+    const prefs = await this.upsertUserPreferences(userId, {
+      dailyTargetMinutes: targetMinutes,
+    });
+    return prefs.dailyTargetMinutes;
+  }
+
+  async listPlansByUser(userId: UserId): Promise<DailyStudyPlan[]> {
+    const res: DailyStudyPlan[] = [];
+    for (const p of this.plans.values()) {
+      if (p.userId === userId) {
+        res.push({ ...p });
+      }
+    }
+    return res.sort((a, b) => b.planDate.localeCompare(a.planDate));
+  }
+
+  async listTasksByPlanIds(planIds: string[]): Promise<StudyTask[]> {
+    const set = new Set(planIds);
+    const res: StudyTask[] = [];
+    for (const t of this.tasks.values()) {
+      if (set.has(t.planId)) {
+        res.push({ ...t });
+      }
+    }
+    return res.sort((a, b) => a.priority - b.priority);
+  }
+
+  async getUserPreferences(
+    userId: UserId,
+  ): Promise<{ dailyTargetMinutes: number; restDays: number[] } | undefined> {
+    const p = this.preferences.get(userId);
+    return p ? { dailyTargetMinutes: p.dailyTargetMinutes, restDays: [...p.restDays] } : undefined;
+  }
+
+  async upsertUserPreferences(
+    userId: UserId,
+    prefs: { dailyTargetMinutes?: number; restDays?: number[] },
+  ): Promise<{ dailyTargetMinutes: number; restDays: number[] }> {
+    const existing = this.preferences.get(userId);
+    const next = {
+      dailyTargetMinutes: prefs.dailyTargetMinutes ?? existing?.dailyTargetMinutes ?? 75,
+      restDays: prefs.restDays ?? existing?.restDays ?? [],
+    };
+    this.preferences.set(userId, next);
+    return { dailyTargetMinutes: next.dailyTargetMinutes, restDays: [...next.restDays] };
   }
 }
 
@@ -302,7 +361,7 @@ describe("StudyPlannerService (Phase 2)", () => {
     expect(plan.planDate).toBe("2026-09-18");
     expect(plan.userId).toBe(actor.userId);
     expect(plan.status).toBe("pending");
-    expect(plan.targetDurationMinutes).toBe(120);
+    expect(plan.targetDurationMinutes).toBe(75);
     expect(tasks).toHaveLength(0);
   });
 
@@ -863,7 +922,7 @@ describe("StudyPlannerService Phase 5: Exam-Aware Daily Study Planning", () => {
 
     const { plan, tasks } = await service.getOrCreateDailyPlan(actor, "2026-09-18");
 
-    expect(plan.targetDurationMinutes).toBe(360); // Critical exam budget
+    expect(plan.targetDurationMinutes).toBe(105); // Gradual +40% boost (75 + 30) with 100% remaining content
     expect(tasks).toHaveLength(1);
     expect(tasks[0].priority).toBe(1);
     expect(tasks[0].metadata?.isExamRelated).toBe(true);
@@ -902,7 +961,7 @@ describe("StudyPlannerService Phase 5: Exam-Aware Daily Study Planning", () => {
 
     const { plan, tasks } = await service.getOrCreateDailyPlan(actor, "2026-09-18");
 
-    expect(plan.targetDurationMinutes).toBe(240); // Near exam budget
+    expect(plan.targetDurationMinutes).toBe(94); // Gradual +25% boost (75 + 19) with 100% remaining content
     expect(tasks).toHaveLength(1);
     expect(tasks[0].priority).toBe(1);
     expect(tasks[0].metadata?.isExamRelated).toBe(true);
@@ -940,7 +999,7 @@ describe("StudyPlannerService Phase 5: Exam-Aware Daily Study Planning", () => {
 
     const { plan, tasks } = await service.getOrCreateDailyPlan(actor, "2026-09-18");
 
-    expect(plan.targetDurationMinutes).toBe(120); // Normal budget
+    expect(plan.targetDurationMinutes).toBe(75); // Normal default budget
     expect(tasks).toHaveLength(1);
     expect(tasks[0].priority).toBe(1);
     expect(tasks[0].metadata?.isExamRelated).toBe(true);
@@ -996,8 +1055,8 @@ describe("StudyPlannerService Phase 5: Exam-Aware Daily Study Planning", () => {
 
     const { plan, tasks } = await service.getOrCreateDailyPlan(actor, "2026-09-18");
 
-    // Nearest exam is 2 days -> budget is 360m
-    expect(plan.targetDurationMinutes).toBe(360);
+    // Nearest exam is 2 days with 100% remaining -> gradual +40% boost (75 + 30 = 105m)
+    expect(plan.targetDurationMinutes).toBe(105);
     expect(tasks).toHaveLength(2);
 
     // Task 1 from Course 1 gets +800 (critical boost) -> ranked first (priority 1)
@@ -1098,8 +1157,8 @@ describe("StudyPlannerService Phase 5: Exam-Aware Daily Study Planning", () => {
 
     const { plan, tasks } = await service.getOrCreateDailyPlan(actor, "2026-09-18");
 
-    // Falls back to standard budget (120m)
-    expect(plan.targetDurationMinutes).toBe(120);
+    // Falls back to standard budget (75m)
+    expect(plan.targetDurationMinutes).toBe(75);
     expect(tasks).toHaveLength(1);
     expect(tasks[0].priority).toBe(1);
     expect(tasks[0].metadata?.isExamRelated).toBe(false);
@@ -1140,10 +1199,10 @@ describe("StudyPlannerService Phase 5: Exam-Aware Daily Study Planning", () => {
     expect(tasks[0].metadata?.isExamRelated).toBe(false);
   });
 
-  it("8. targetMinutes floor: passing a lower targetMinutes (e.g. 45m) does not reduce active exam budget", async () => {
+  it("8. targetMinutes respected: passing a lower targetMinutes (e.g. 30m) is preserved even near critical exam", async () => {
     const { service, courseStore, moduleStore, lessonStore } = createMockService();
 
-    const dateExamCourse1 = getFutureDateString(1); // 1 day -> critical (360 min)
+    const dateExamCourse1 = getFutureDateString(1); // 1 day
 
     vi.mocked(courseStore.listUserCourses).mockResolvedValue([
       {
@@ -1168,13 +1227,13 @@ describe("StudyPlannerService Phase 5: Exam-Aware Daily Study Planning", () => {
       { id: mockLesson1Id, moduleId: mockModule1Id, title: "درس ۱", contentType: "markdown", contentMarkdown: "", sortOrder: 1, estimatedMinutes: 20, publicationStatus: "published", createdAt: "", updatedAt: "", deletedAt: null },
     ]);
 
-    // Request 45 minutes explicitly
+    // Request 30 minutes explicitly
     const { plan } = await service.getOrCreateDailyPlan(actor, "2026-09-18", {
-      targetMinutes: 45,
+      targetMinutes: 30,
     });
 
-    // Enforces exam budget of 360 min
-    expect(plan.targetDurationMinutes).toBe(360);
+    // Respects user's chosen 30 min instead of forcing 360 min
+    expect(plan.targetDurationMinutes).toBe(30);
   });
 
   it("9. Flashcards chapter extraction: generates chapter-based titles on line 1 with full courseName metadata", async () => {
@@ -1331,7 +1390,7 @@ describe("StudyPlannerService Adaptive Learning Loop (12 Scenarios)", () => {
 
     const { tasks } = await service.getOrCreateDailyPlan(actor, "2026-09-18", { targetMinutes: 120 });
 
-    expect(tasks).toHaveLength(6);
+    expect(tasks).toHaveLength(5);
     expect(tasks.every((t) => t.taskType === "read_lesson")).toBe(true);
     expect(tasks.map((t) => t.lessonId)).toEqual([
       "les-1",
@@ -1339,7 +1398,6 @@ describe("StudyPlannerService Adaptive Learning Loop (12 Scenarios)", () => {
       "les-3",
       "les-4",
       "les-5",
-      "les-6",
     ]);
     expect(tasks.every((t) => t.metadata?.learningStage === "UNSEEN")).toBe(true);
     // Quizzes are strictly locked and not selected
@@ -1864,6 +1922,959 @@ describe("StudyPlannerService Adaptive Learning Loop (12 Scenarios)", () => {
     expect(targetedTasks[0].lessonId).toBe(les4Id);
     expect(targetedTasks[0].title).toBe("مرور نقاط ضعف: درس ۴: پتانسیل عمل بطنی");
     expect(targetedTasks[0].metadata?.lastScore).toBe(50);
+  });
+
+  // -------------------------------------------------------------------------
+  // Phase 1 Correctness & Stability Regression Tests
+  // -------------------------------------------------------------------------
+
+  it("Regression: STUDIED_FLASHCARDS does not auto-complete on creation and completes only after review", async () => {
+    const {
+      service,
+      courseStore,
+      moduleStore,
+      lessonStore,
+      progressStore,
+      flashcardStore,
+      userFlashcardScheduleStore,
+    } = createMockService();
+
+    vi.mocked(courseStore.listUserCourses).mockResolvedValue([
+      {
+        id: mockCourse1Id,
+        organizationId: mockOrgId,
+        name: "بیوشیمی",
+        slug: "biochem",
+        status: "published",
+        enrollmentType: "open",
+        createdAt: "",
+        updatedAt: "",
+        deletedAt: null,
+      },
+    ]);
+    vi.mocked(moduleStore.listByCourse).mockResolvedValue([
+      {
+        id: mockModule1Id,
+        courseId: mockCourse1Id,
+        title: "فصل ۱",
+        sortOrder: 1,
+        createdAt: "",
+        updatedAt: "",
+        deletedAt: null,
+      },
+    ]);
+    vi.mocked(lessonStore.listByModules).mockResolvedValue([
+      {
+        id: mockLesson1Id,
+        moduleId: mockModule1Id,
+        title: "درس ۱",
+        contentMarkdown: "...",
+        sortOrder: 1,
+        publicationStatus: "published",
+        estimatedMinutes: 20,
+        createdAt: "",
+        updatedAt: "",
+        deletedAt: null,
+      },
+    ]);
+    vi.mocked(progressStore.listByUserAndCourse).mockResolvedValue([
+      {
+        id: "prog-1",
+        userId: mockUserId,
+        courseId: mockCourse1Id,
+        lessonId: mockLesson1Id,
+        completed: true,
+        completedAt: "2026-09-18T08:00:00Z",
+        updatedAt: "2026-09-18T08:00:00Z",
+      },
+    ]);
+    vi.mocked(flashcardStore.listByCourse).mockResolvedValue([
+      {
+        id: "fc-new-1" as FlashcardId,
+        organizationId: mockOrgId,
+        courseId: mockCourse1Id,
+        lessonId: mockLesson1Id,
+        front: "Q1",
+        back: "A1",
+        createdAt: "",
+        updatedAt: "",
+        deletedAt: null,
+      },
+    ]);
+    vi.mocked(userFlashcardScheduleStore.listByUser).mockResolvedValue([]);
+
+    // 1. Create plan: STUDIED_FLASHCARDS task must remain pending!
+    const created = await service.getOrCreateDailyPlan(actor, "2026-09-18");
+    const studiedFcTask = created.tasks.find(
+      (t) => t.taskType === "review_flashcards" && t.metadata?.learningStage === "STUDIED_FLASHCARDS",
+    );
+    expect(studiedFcTask).toBeDefined();
+    expect(studiedFcTask!.status).toBe("pending");
+
+    // 2. Now user reviews the flashcard (reviewCount: 1) -> subsequent sync completes it
+    vi.mocked(userFlashcardScheduleStore.listByUser).mockResolvedValue([
+      {
+        id: "sched-new-1",
+        userId: mockUserId,
+        flashcardId: "fc-new-1" as FlashcardId,
+        dueAt: "2026-09-20T00:00:00Z",
+        intervalDays: 2,
+        easeFactor: 2.5,
+        lastReviewedAt: new Date().toISOString(),
+        reviewCount: 1,
+        createdAt: "",
+        updatedAt: "",
+      },
+    ]);
+
+    const synced = await service.getOrCreateDailyPlan(actor, "2026-09-18");
+    const syncedTask = synced.tasks.find((t) => t.id === studiedFcTask!.id);
+    expect(syncedTask?.status).toBe("completed");
+  });
+
+  it("Regression: TARGETED_FLASHCARDS ignores pre-task reviews and completes only when reviewed after task creation", async () => {
+    const {
+      service,
+      dailyPlanStore,
+      flashcardStore,
+      userFlashcardScheduleStore,
+    } = createMockService();
+
+    const taskCreatedAt = new Date("2026-09-18T10:00:00Z").toISOString();
+    const oldReviewAt = new Date("2026-09-10T10:00:00Z").toISOString();
+    const newReviewAt = new Date("2026-09-18T11:00:00Z").toISOString();
+
+    await dailyPlanStore.createPlanWithTasks(
+      {
+        id: "plan-targeted-fc",
+        userId: mockUserId,
+        planDate: "2026-09-18",
+        status: "in_progress",
+        targetDurationMinutes: 60,
+        completedDurationMinutes: 0,
+      },
+      [
+        {
+          id: "task-targeted-fc",
+          planId: "plan-targeted-fc",
+          userId: mockUserId,
+          taskType: "review_flashcards",
+          status: "pending",
+          title: "مرور فلش‌کارت‌های نقاط ضعف: درس ۱",
+          description: null,
+          courseId: mockCourse1Id,
+          moduleId: mockModule1Id,
+          lessonId: mockLesson1Id,
+          quizId: null,
+          priority: 1,
+          estimatedMinutes: 15,
+          completedAt: null,
+          metadata: { learningStage: "TARGETED_FLASHCARDS", isTargetedReview: true },
+        },
+      ],
+    );
+    // Force createdAt to taskCreatedAt
+    const storedTask = await dailyPlanStore.findTaskById("task-targeted-fc");
+    await dailyPlanStore.updateTask({ ...storedTask!, createdAt: taskCreatedAt });
+
+    vi.mocked(flashcardStore.listByCourse).mockResolvedValue([
+      {
+        id: "fc-weak-1" as FlashcardId,
+        organizationId: mockOrgId,
+        courseId: mockCourse1Id,
+        lessonId: mockLesson1Id,
+        front: "Q",
+        back: "A",
+        createdAt: "",
+        updatedAt: "",
+        deletedAt: null,
+      },
+    ]);
+
+    // Pre-task review must NOT complete the task
+    vi.mocked(userFlashcardScheduleStore.listByUser).mockResolvedValue([
+      {
+        id: "sched-weak-1",
+        userId: mockUserId,
+        flashcardId: "fc-weak-1" as FlashcardId,
+        dueAt: "2026-09-25T00:00:00Z",
+        intervalDays: 7,
+        easeFactor: 2.5,
+        lastReviewedAt: oldReviewAt,
+        reviewCount: 3,
+        createdAt: oldReviewAt,
+        updatedAt: oldReviewAt,
+      },
+    ]);
+
+    const resBefore = await service.getOrCreateDailyPlan(actor, "2026-09-18");
+    expect(resBefore.tasks[0].status).toBe("pending");
+
+    // Post-task review MUST complete the task
+    vi.mocked(userFlashcardScheduleStore.listByUser).mockResolvedValue([
+      {
+        id: "sched-weak-1",
+        userId: mockUserId,
+        flashcardId: "fc-weak-1" as FlashcardId,
+        dueAt: "2026-09-26T00:00:00Z",
+        intervalDays: 8,
+        easeFactor: 2.5,
+        lastReviewedAt: newReviewAt,
+        reviewCount: 4,
+        createdAt: oldReviewAt,
+        updatedAt: newReviewAt,
+      },
+    ]);
+
+    const resAfter = await service.getOrCreateDailyPlan(actor, "2026-09-18");
+    expect(resAfter.tasks[0].status).toBe("completed");
+  });
+
+  it("Regression: review_wrong_answers picks latest quiz attempt even when store returns DESC order", async () => {
+    const { service, dailyPlanStore, quizAttemptStore } = createMockService();
+
+    const taskCreatedAt = new Date("2026-09-18T10:00:00Z").toISOString();
+    await dailyPlanStore.createPlanWithTasks(
+      {
+        id: "plan-quiz-desc",
+        userId: mockUserId,
+        planDate: "2026-09-18",
+        status: "in_progress",
+        targetDurationMinutes: 60,
+        completedDurationMinutes: 0,
+      },
+      [
+        {
+          id: "task-quiz-desc",
+          planId: "plan-quiz-desc",
+          userId: mockUserId,
+          taskType: "review_wrong_answers",
+          status: "pending",
+          title: "مرور و آزمون مجدد",
+          description: null,
+          courseId: mockCourse1Id,
+          moduleId: null,
+          lessonId: null,
+          quizId: mockQuiz1Id,
+          priority: 1,
+          estimatedMinutes: 15,
+          completedAt: null,
+          metadata: {},
+        },
+      ],
+    );
+    const storedTask = await dailyPlanStore.findTaskById("task-quiz-desc");
+    await dailyPlanStore.updateTask({ ...storedTask!, createdAt: taskCreatedAt });
+
+    // Store returns newest first (DESC): 85% at 12:00, then 50% at 11:00
+    vi.mocked(quizAttemptStore.listByUser).mockResolvedValue([
+      {
+        id: "att-2",
+        quizId: mockQuiz1Id,
+        userId: mockUserId,
+        score: 85,
+        answers: {},
+        status: "completed",
+        startedAt: "2026-09-18T11:50:00Z",
+        completedAt: "2026-09-18T12:00:00Z",
+      },
+      {
+        id: "att-1",
+        quizId: mockQuiz1Id,
+        userId: mockUserId,
+        score: 50,
+        answers: {},
+        status: "completed",
+        startedAt: "2026-09-18T10:50:00Z",
+        completedAt: "2026-09-18T11:00:00Z",
+      },
+    ]);
+
+    const res = await service.getOrCreateDailyPlan(actor, "2026-09-18");
+    expect(res.tasks[0].status).toBe("completed");
+  });
+
+  it("Regression: regenerateDailyPlan does not add new tasks when daily goal is already completed", async () => {
+    const { service, dailyPlanStore, courseStore, moduleStore, lessonStore } =
+      createMockService();
+
+    await dailyPlanStore.createPlanWithTasks(
+      {
+        id: "plan-full",
+        userId: mockUserId,
+        planDate: "2026-09-18",
+        status: "completed",
+        targetDurationMinutes: 60,
+        completedDurationMinutes: 60,
+      },
+      [
+        {
+          id: "task-done-1",
+          planId: "plan-full",
+          userId: mockUserId,
+          taskType: "read_lesson",
+          status: "completed",
+          title: "درس ۱",
+          description: null,
+          courseId: mockCourse1Id,
+          moduleId: mockModule1Id,
+          lessonId: mockLesson1Id,
+          quizId: null,
+          priority: 1,
+          estimatedMinutes: 60,
+          completedAt: "2026-09-18T09:00:00Z",
+          metadata: {},
+        },
+      ],
+    );
+
+    vi.mocked(courseStore.listUserCourses).mockResolvedValue([
+      {
+        id: mockCourse1Id,
+        organizationId: mockOrgId,
+        name: "دوره ۱",
+        slug: "c1",
+        status: "published",
+        enrollmentType: "open",
+        createdAt: "",
+        updatedAt: "",
+        deletedAt: null,
+      },
+    ]);
+    vi.mocked(moduleStore.listByCourse).mockResolvedValue([
+      {
+        id: mockModule1Id,
+        courseId: mockCourse1Id,
+        title: "فصل ۱",
+        sortOrder: 1,
+        createdAt: "",
+        updatedAt: "",
+        deletedAt: null,
+      },
+    ]);
+    vi.mocked(lessonStore.listByModules).mockResolvedValue([
+      {
+        id: mockLesson2Id,
+        moduleId: mockModule1Id,
+        title: "درس ۲",
+        contentMarkdown: "...",
+        sortOrder: 2,
+        publicationStatus: "published",
+        estimatedMinutes: 20,
+        createdAt: "",
+        updatedAt: "",
+        deletedAt: null,
+      },
+    ]);
+
+    const res = await service.regenerateDailyPlan(actor, "2026-09-18", {
+      targetMinutes: 60,
+    });
+    expect(res.tasks).toHaveLength(1);
+    expect(res.tasks[0].id).toBe("task-done-1");
+    expect(res.plan.status).toBe("completed");
+  });
+
+  it("Regression: skipped tasks are preserved across sync and regenerateDailyPlan", async () => {
+    const {
+      service,
+      dailyPlanStore,
+      courseStore,
+      moduleStore,
+      lessonStore,
+      progressStore,
+    } = createMockService();
+
+    await dailyPlanStore.createPlanWithTasks(
+      {
+        id: "plan-skip",
+        userId: mockUserId,
+        planDate: "2026-09-18",
+        status: "in_progress",
+        targetDurationMinutes: 60,
+        completedDurationMinutes: 0,
+      },
+      [
+        {
+          id: "task-skipped-1",
+          planId: "plan-skip",
+          userId: mockUserId,
+          taskType: "read_lesson",
+          status: "skipped",
+          title: "درس ۱",
+          description: null,
+          courseId: mockCourse1Id,
+          moduleId: mockModule1Id,
+          lessonId: mockLesson1Id,
+          quizId: null,
+          priority: 1,
+          estimatedMinutes: 20,
+          completedAt: null,
+          metadata: {},
+        },
+      ],
+    );
+
+    // Even if lesson 1 is marked completed externally, skipped task stays skipped
+    vi.mocked(progressStore.findByUserAndLesson).mockResolvedValue({
+      id: "prog-skip",
+      userId: mockUserId,
+      courseId: mockCourse1Id,
+      lessonId: mockLesson1Id,
+      completed: true,
+      completedAt: "2026-09-18T10:00:00Z",
+      updatedAt: "2026-09-18T10:00:00Z",
+    });
+
+    const synced = await service.getOrCreateDailyPlan(actor, "2026-09-18");
+    expect(synced.tasks[0].status).toBe("skipped");
+
+    // Regenerate must preserve skipped task and not re-propose lesson 1
+    vi.mocked(courseStore.listUserCourses).mockResolvedValue([
+      {
+        id: mockCourse1Id,
+        organizationId: mockOrgId,
+        name: "دوره ۱",
+        slug: "c1",
+        status: "published",
+        enrollmentType: "open",
+        createdAt: "",
+        updatedAt: "",
+        deletedAt: null,
+      },
+    ]);
+    vi.mocked(moduleStore.listByCourse).mockResolvedValue([
+      {
+        id: mockModule1Id,
+        courseId: mockCourse1Id,
+        title: "فصل ۱",
+        sortOrder: 1,
+        createdAt: "",
+        updatedAt: "",
+        deletedAt: null,
+      },
+    ]);
+    vi.mocked(lessonStore.listByModules).mockResolvedValue([
+      {
+        id: mockLesson1Id,
+        moduleId: mockModule1Id,
+        title: "درس ۱",
+        contentMarkdown: "...",
+        sortOrder: 1,
+        publicationStatus: "published",
+        estimatedMinutes: 20,
+        createdAt: "",
+        updatedAt: "",
+        deletedAt: null,
+      },
+    ]);
+
+    const regen = await service.regenerateDailyPlan(actor, "2026-09-18");
+    const matching = regen.tasks.filter((t) => t.lessonId === mockLesson1Id);
+    expect(matching).toHaveLength(1);
+    expect(matching[0].status).toBe("skipped");
+    expect(regen.plan.status).toBe("completed");
+  });
+
+  it("Regression: orphaned pending tasks (lessonId/courseId null after deletion) are marked skipped on sync", async () => {
+    const { service, dailyPlanStore } = createMockService();
+
+    await dailyPlanStore.createPlanWithTasks(
+      {
+        id: "plan-orphan",
+        userId: mockUserId,
+        planDate: "2026-09-18",
+        status: "in_progress",
+        targetDurationMinutes: 60,
+        completedDurationMinutes: 0,
+      },
+      [
+        {
+          id: "task-orphan-lesson",
+          planId: "plan-orphan",
+          userId: mockUserId,
+          taskType: "read_lesson",
+          status: "pending",
+          title: "درس حذف‌شده",
+          description: null,
+          courseId: mockCourse1Id,
+          moduleId: null,
+          lessonId: null,
+          quizId: null,
+          priority: 1,
+          estimatedMinutes: 20,
+          completedAt: null,
+          metadata: {},
+        },
+      ],
+    );
+
+    const res = await service.getOrCreateDailyPlan(actor, "2026-09-18");
+    expect(res.tasks[0].status).toBe("skipped");
+    expect(res.plan.status).toBe("completed");
+  });
+
+  // -------------------------------------------------------------------------
+  // Comprehensive Scenario Tests (12 Required Scenarios)
+  // -------------------------------------------------------------------------
+
+  it("Scenarios 1-3 & 7-12: task density (30/60/120m), flashcard aggregation, SRS deduplication, 150-question quiz selection, small bank, and rest day", async () => {
+    const {
+      service,
+      dailyPlanStore,
+      courseStore,
+      moduleStore,
+      lessonStore,
+      progressStore,
+      flashcardStore,
+      userFlashcardScheduleStore,
+      quizStore,
+      quizQuestionStore,
+      quizAttemptStore,
+    } = createMockService();
+
+    // Seed 1 course with 6 lessons (3 completed with unreviewed flashcards, 3 uncompleted)
+    vi.mocked(courseStore.listUserCourses).mockResolvedValue([
+      {
+        id: mockCourse1Id,
+        organizationId: mockOrgId,
+        name: "فارماکولوژی جامع",
+        slug: "pharma",
+        status: "published",
+        enrollmentType: "open",
+        createdAt: "",
+        updatedAt: "",
+        deletedAt: null,
+      },
+    ]);
+    vi.mocked(moduleStore.listByCourse).mockResolvedValue([
+      {
+        id: mockModule1Id,
+        courseId: mockCourse1Id,
+        title: "فصل ۱",
+        sortOrder: 1,
+        createdAt: "",
+        updatedAt: "",
+        deletedAt: null,
+      },
+    ]);
+    const lessons = Array.from({ length: 6 }, (_, i) => ({
+      id: `les-agg-${i + 1}` as LessonId,
+      moduleId: mockModule1Id,
+      title: `درس ${i + 1}`,
+      contentMarkdown: "...",
+      sortOrder: i + 1,
+      publicationStatus: "published" as const,
+      estimatedMinutes: 20,
+      createdAt: "",
+      updatedAt: "",
+      deletedAt: null,
+    }));
+    vi.mocked(lessonStore.listByModules).mockResolvedValue(lessons);
+    vi.mocked(progressStore.listByUserAndCourse).mockResolvedValue(
+      lessons.slice(0, 3).map((l, i) => ({
+        id: `prog-${i}`,
+        userId: mockUserId,
+        courseId: mockCourse1Id,
+        lessonId: l.id,
+        completed: true,
+        completedAt: "2026-09-17T10:00:00Z",
+        updatedAt: "2026-09-17T10:00:00Z",
+      })),
+    );
+
+    // 30 unreviewed flashcards across the 3 studied lessons -> MUST aggregate into 1 task (not 3)
+    const cards = lessons.slice(0, 3).flatMap((l, li) =>
+      Array.from({ length: 10 }, (_, ci) => ({
+        id: `fc-${li}-${ci}` as FlashcardId,
+        organizationId: mockOrgId,
+        courseId: mockCourse1Id,
+        lessonId: l.id,
+        front: "Q",
+        back: "A",
+        createdAt: "",
+        updatedAt: "",
+        deletedAt: null,
+      })),
+    );
+    vi.mocked(flashcardStore.listByCourse).mockResolvedValue(cards);
+
+    // Scenario 10: 150-question bank on a weak quiz
+    const bigQuestions = Array.from({ length: 150 }, (_, qi) => ({
+      id: `qq-${qi + 1}` as any,
+      quizId: mockQuiz1Id,
+      generatedContentId: null,
+      lessonId: qi < 30 ? lessons[0].id : lessons[1].id,
+      question: `سؤال ${qi + 1}`,
+      difficulty: "medium",
+      questionType: "multiple_choice",
+      choices: ["A", "B"],
+      correctAnswer: "A",
+      explanation: null,
+      sortOrder: qi + 1,
+      createdAt: "",
+      updatedAt: "",
+    }));
+    vi.mocked(quizStore.listByCourse).mockResolvedValue([
+      {
+        id: mockQuiz1Id,
+        organizationId: mockOrgId,
+        courseId: mockCourse1Id,
+        documentId: null,
+        title: "آزمون فصل ۱",
+        topic: "فصل ۱",
+        difficulty: "medium",
+        status: "published",
+        createdAt: "",
+        updatedAt: "",
+        deletedAt: null,
+      },
+    ]);
+    vi.mocked(quizQuestionStore.listByQuiz).mockResolvedValue(bigQuestions);
+    vi.mocked(quizAttemptStore.listByUser).mockResolvedValue([
+      {
+        id: "att-weak",
+        quizId: mockQuiz1Id,
+        userId: mockUserId,
+        score: 40,
+        answers: { "qq-1": "B" },
+        status: "completed",
+        startedAt: "2026-09-17T12:00:00Z",
+        completedAt: "2026-09-17T12:10:00Z",
+      },
+    ]);
+
+    // 30 min target -> <= 2 tasks
+    const res30 = await service.getOrCreateDailyPlan(actor, "2026-09-18", {
+      targetMinutes: 30,
+    });
+    expect(res30.tasks.length).toBeLessThanOrEqual(2);
+
+    // 60 min target -> <= 3 tasks, and aggregated flashcards <= 1 task
+    const res60 = await service.getOrCreateDailyPlan(actor, "2026-09-19", {
+      targetMinutes: 60,
+    });
+    expect(res60.tasks.length).toBeLessThanOrEqual(3);
+    const fcTasks60 = res60.tasks.filter(
+      (t) => t.taskType === "review_flashcards",
+    );
+    expect(fcTasks60.length).toBeLessThanOrEqual(1);
+
+    // 120 min target -> <= 5 tasks, quiz task has bounded questionCount (< 150)
+    const res120 = await service.getOrCreateDailyPlan(actor, "2026-09-20", {
+      targetMinutes: 120,
+    });
+    expect(res120.tasks.length).toBeLessThanOrEqual(5);
+    const quizTask = res120.tasks.find(
+      (t) =>
+        t.taskType === "review_wrong_answers" || t.taskType === "take_quiz",
+    );
+    expect(quizTask).toBeDefined();
+    expect(quizTask!.metadata?.questionCount).toBeGreaterThan(0);
+    expect(quizTask!.metadata?.questionCount).toBeLessThan(150);
+
+    // Scenario 9: Overlapping SRS due cards -> no duplicate flashcard tasks in same course
+    vi.mocked(userFlashcardScheduleStore.listByUser).mockResolvedValue(
+      cards.slice(0, 5).map((c) => ({
+        id: `sched-${c.id}`,
+        userId: mockUserId,
+        flashcardId: c.id,
+        dueAt: "2026-09-01T00:00:00Z",
+        intervalDays: 1,
+        easeFactor: 2.5,
+        lastReviewedAt: "2026-08-31T00:00:00Z",
+        reviewCount: 1,
+        createdAt: "",
+        updatedAt: "",
+      })),
+    );
+    const resSrs = await service.getOrCreateDailyPlan(actor, "2026-09-21", {
+      targetMinutes: 120,
+    });
+    const fcTasksSrs = resSrs.tasks.filter(
+      (t) => t.taskType === "review_flashcards",
+    );
+    expect(fcTasksSrs).toHaveLength(1);
+    expect(fcTasksSrs[0].metadata?.learningStage).toBe("SRS_DUE");
+
+    // Scenario 12: Rest day -> 0 tasks created
+    // 2026-09-25 is Friday (weekdayIndex = 6)
+    await dailyPlanStore.upsertUserPreferences(mockUserId, {
+      dailyTargetMinutes: 60,
+      restDays: [6],
+    });
+    const resRest = await service.getOrCreateDailyPlan(actor, "2026-09-25");
+    expect(resRest.plan.isRestDay).toBe(true);
+    expect(resRest.plan.targetDurationMinutes).toBe(0);
+    expect(resRest.tasks).toHaveLength(0);
+  });
+
+  it("Regression: re-aligns stale 360-minute unstarted plan to user preference (70m) and validates 30/70/120m + exam cases", async () => {
+    const {
+      service,
+      dailyPlanStore,
+      courseStore,
+      moduleStore,
+      lessonStore,
+      progressStore,
+      quizStore,
+      quizQuestionStore,
+    } = createMockService();
+
+    // Seed stale 360-minute unstarted plan for today while user preference is 70m
+    await dailyPlanStore.upsertUserPreferences(mockUserId, {
+      dailyTargetMinutes: 70,
+      restDays: [],
+    });
+    await dailyPlanStore.createPlanWithTasks(
+      {
+        id: "stale-360-plan",
+        userId: mockUserId,
+        planDate: "2026-09-18",
+        status: "in_progress",
+        targetDurationMinutes: 360,
+        completedDurationMinutes: 0,
+      },
+      [],
+    );
+
+    vi.mocked(courseStore.listUserCourses).mockResolvedValue([
+      {
+        id: mockCourse1Id,
+        organizationId: mockOrgId,
+        name: "بیوشیمی",
+        slug: "bio",
+        status: "published",
+        enrollmentType: "open",
+        createdAt: "",
+        updatedAt: "",
+        deletedAt: null,
+      },
+    ]);
+    vi.mocked(moduleStore.listByCourse).mockResolvedValue([
+      {
+        id: mockModule1Id,
+        courseId: mockCourse1Id,
+        title: "فصل ۱",
+        sortOrder: 1,
+        createdAt: "",
+        updatedAt: "",
+        deletedAt: null,
+      },
+    ]);
+    vi.mocked(lessonStore.listByModules).mockResolvedValue([
+      {
+        id: mockLesson1Id,
+        moduleId: mockModule1Id,
+        title: "درس ۱",
+        contentMarkdown: "...",
+        sortOrder: 1,
+        publicationStatus: "published",
+        estimatedMinutes: 20,
+        createdAt: "",
+        updatedAt: "",
+        deletedAt: null,
+      },
+      {
+        id: mockLesson2Id,
+        moduleId: mockModule1Id,
+        title: "درس ۲",
+        contentMarkdown: "...",
+        sortOrder: 2,
+        publicationStatus: "published",
+        estimatedMinutes: 20,
+        createdAt: "",
+        updatedAt: "",
+        deletedAt: null,
+      },
+    ]);
+    vi.mocked(progressStore.listByUserAndCourse).mockResolvedValue([
+      {
+        id: "p1",
+        userId: mockUserId,
+        courseId: mockCourse1Id,
+        lessonId: mockLesson1Id,
+        completed: true,
+        completedAt: "2026-09-17T10:00:00Z",
+        updatedAt: "2026-09-17T10:00:00Z",
+      },
+    ]);
+    vi.mocked(quizStore.listByCourse).mockResolvedValue([
+      {
+        id: mockQuiz1Id,
+        organizationId: mockOrgId,
+        courseId: mockCourse1Id,
+        documentId: null,
+        title: "آزمون تمرین فصل ۱",
+        topic: "فصل ۱",
+        difficulty: "medium",
+        status: "published",
+        createdAt: "",
+        updatedAt: "",
+        deletedAt: null,
+      },
+    ]);
+    vi.mocked(quizQuestionStore.listByQuiz).mockResolvedValue(
+      Array.from({ length: 15 }, (_, i) => ({
+        id: `q-extra-${i}` as any,
+        quizId: mockQuiz1Id,
+        generatedContentId: null,
+        // Mix of studied lesson1 and uncompleted lesson2 so chapter quiz is still locked,
+        // while lesson1 questions are available for extra_practice!
+        lessonId: i < 12 ? mockLesson1Id : mockLesson2Id,
+        question: `Q${i}`,
+        difficulty: "medium",
+        questionType: "multiple_choice",
+        choices: ["A", "B"],
+        correctAnswer: "A",
+        explanation: null,
+        sortOrder: i + 1,
+        createdAt: "",
+        updatedAt: "",
+      })),
+    );
+
+    // 70 min, no exam: stale 360 is re-aligned to 70, and extra_practice is included independently!
+    const res70 = await service.getOrCreateDailyPlan(actor, "2026-09-18");
+    expect(res70.plan.targetDurationMinutes).toBe(70);
+    const main70 = res70.tasks.filter(
+      (t) => t.metadata?.category !== "extra_practice",
+    );
+    expect(
+      main70.reduce((s, t) => s + t.estimatedMinutes, 0),
+    ).toBeLessThanOrEqual(70);
+    const extraTask70 = res70.tasks.find(
+      (t) => t.metadata?.category === "extra_practice",
+    );
+    expect(extraTask70).toBeDefined();
+    expect(extraTask70?.metadata?.isOptional).toBe(true);
+
+    // Scenario 8 & 9: Completing main plan marks plan completed even without extra_practice;
+    // completing extra_practice does NOT distort main completedDurationMinutes
+    for (const mt of main70) {
+      await service.updateTaskStatus(actor, mt.id, "completed");
+    }
+    const afterMainDone = await service.getOrCreateDailyPlan(actor, "2026-09-18");
+    expect(afterMainDone.plan.status).toBe("completed");
+    expect(afterMainDone.plan.completedDurationMinutes).toBe(
+      main70.reduce((s, t) => s + t.estimatedMinutes, 0),
+    );
+
+    await service.updateTaskStatus(actor, extraTask70!.id, "completed");
+    const afterExtraDone = await service.getOrCreateDailyPlan(actor, "2026-09-18");
+    expect(afterExtraDone.plan.status).toBe("completed");
+    expect(afterExtraDone.plan.completedDurationMinutes).toBe(
+      main70.reduce((s, t) => s + t.estimatedMinutes, 0),
+    );
+
+    // 30 min, no exam (main plan <= 30m; extra_practice is independent)
+    await dailyPlanStore.upsertUserPreferences(mockUserId, {
+      dailyTargetMinutes: 30,
+      restDays: [],
+    });
+    const res30 = await service.getOrCreateDailyPlan(actor, "2026-09-19");
+    expect(res30.plan.targetDurationMinutes).toBe(30);
+    const main30 = res30.tasks.filter(
+      (t) => t.metadata?.category !== "extra_practice",
+    );
+    expect(
+      main30.reduce((s, t) => s + t.estimatedMinutes, 0),
+    ).toBeLessThanOrEqual(30);
+
+    // 120 min, no exam
+    await dailyPlanStore.upsertUserPreferences(mockUserId, {
+      dailyTargetMinutes: 120,
+      restDays: [],
+    });
+    const res120 = await service.getOrCreateDailyPlan(actor, "2026-09-20");
+    expect(res120.plan.targetDurationMinutes).toBe(120);
+    const main120 = res120.tasks.filter(
+      (t) => t.metadata?.category !== "extra_practice",
+    );
+    expect(
+      main120.reduce((s, t) => s + t.estimatedMinutes, 0),
+    ).toBeLessThanOrEqual(120);
+
+    // Scenario 11: Stale 360-minute plan that ALREADY had a completed task preserves progress and updates target to 75m
+    await dailyPlanStore.upsertUserPreferences(mockUserId, {
+      dailyTargetMinutes: 75,
+      restDays: [],
+    });
+    await dailyPlanStore.createPlanWithTasks(
+      {
+        id: "stale-360-partial",
+        userId: mockUserId,
+        planDate: "2026-09-23",
+        status: "in_progress",
+        targetDurationMinutes: 360,
+        completedDurationMinutes: 20,
+      },
+      [
+        {
+          id: "partial-done-task",
+          planId: "stale-360-partial",
+          userId: mockUserId,
+          taskType: "read_lesson",
+          status: "completed",
+          title: "درس ۱",
+          description: null,
+          courseId: mockCourse1Id,
+          moduleId: mockModule1Id,
+          lessonId: mockLesson1Id,
+          quizId: null,
+          priority: 1,
+          estimatedMinutes: 20,
+          completedAt: "2026-09-23T08:00:00Z",
+          metadata: {},
+        },
+      ],
+    );
+    const resPartial = await service.getOrCreateDailyPlan(actor, "2026-09-23");
+    expect(resPartial.plan.targetDurationMinutes).toBe(75);
+    expect(resPartial.plan.completedDurationMinutes).toBe(20);
+    expect(resPartial.tasks.some((t) => t.id === "partial-done-task" && t.status === "completed")).toBe(true);
+
+    // 70 min with exam in 7 days (50% remaining -> 70 + round(70*0.25*0.5) = 79)
+    await dailyPlanStore.upsertUserPreferences(mockUserId, {
+      dailyTargetMinutes: 70,
+      restDays: [],
+    });
+    vi.mocked(courseStore.listUserCourses).mockResolvedValue([
+      {
+        id: mockCourse1Id,
+        organizationId: mockOrgId,
+        name: "بیوشیمی",
+        slug: "bio",
+        status: "published",
+        enrollmentType: "open",
+        examDate: getFutureDateString(7),
+        examScope: { moduleIds: [mockModule1Id] },
+        createdAt: "",
+        updatedAt: "",
+        deletedAt: null,
+      },
+    ]);
+    const resExam7 = await service.getOrCreateDailyPlan(actor, "2026-09-21");
+    expect(resExam7.plan.targetDurationMinutes).toBe(79);
+
+    // 70 min with exam in 2 days (50% remaining -> 70 + round(70*0.40*0.5) = 84)
+    vi.mocked(courseStore.listUserCourses).mockResolvedValue([
+      {
+        id: mockCourse1Id,
+        organizationId: mockOrgId,
+        name: "بیوشیمی",
+        slug: "bio",
+        status: "published",
+        enrollmentType: "open",
+        examDate: getFutureDateString(2),
+        examScope: { moduleIds: [mockModule1Id] },
+        createdAt: "",
+        updatedAt: "",
+        deletedAt: null,
+      },
+    ]);
+    const resExam2 = await service.getOrCreateDailyPlan(actor, "2026-09-22");
+    expect(resExam2.plan.targetDurationMinutes).toBe(84);
   });
 });
 

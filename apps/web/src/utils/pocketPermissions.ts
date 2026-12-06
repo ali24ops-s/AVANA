@@ -92,19 +92,19 @@ export function resolvePocketPermissions(
   const isPlatformAdmin =
     globalRole === "platform_admin" || role === "platform_admin";
 
-  // 2. Student check (mirrors Backend AssertionReviewService: (role === "student" || !role) && !globalRole && !teacherStatus)
-  const isStudent =
-    (role === "student" || !role) &&
-    !globalRole &&
-    !teacherStatus;
-
-  const canReview = !isStudent;
+  // 2. Approved Teacher check (mirrors Backend AssertionReviewService: explicit teacherStatus === "approved")
+  const hasTeacherRole = role === "teacher" || globalRole === "teacher";
+  const isApprovedTeacher = hasTeacherRole && teacherStatus === "approved";
 
   // 3. Clinical Verifier check: MUST possess valid active credential. platform_admin alone CANNOT verify!
   const credential = reviewerData?.credential ?? null;
   const hasValidCredential = Boolean(
     reviewerData?.isReviewer && isCredentialValid(credential, now),
   );
+
+  // Mirrors Backend AssertionReviewService.assertAuthorizedActor allowlist:
+  // platform_admin, approved teacher, or active clinical reviewer.
+  const canReview = isPlatformAdmin || isApprovedTeacher || hasValidCredential;
 
   const canVerify = hasValidCredential;
   const isClinicalReviewer = hasValidCredential;

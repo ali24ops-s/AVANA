@@ -27,38 +27,16 @@ export const PRESENTATION_SPEAKER_CONTENT_SCHEMA = {
     speechText: {
       type: "string",
       description:
-        "Complete, fluent, spoken Persian presentation text for this slide. Natural, conversational yet authoritative. Must be organized into 2 to 4 coherent, distinct paragraphs separated by blank lines (\\n\\n) reflecting natural semantic transitions between introduction/context, core scientific mechanisms/findings, and clinical relevance or wrap-up.",
-    },
-    supplementaryExplanation: {
-      type: "string",
-      description: "Deeper scientific explanation elaborating on mechanism, rationale, or context beyond the slide bullet points.",
+        "Single, unified, complete, fluent spoken presentation text for this slide. Must integrate introduction/context, scientific mechanisms, terminology explanations, relevant clinical/practical examples (only when pedagogically valuable), common pitfalls, and a natural transition to the next slide (when not final) into one seamless university-lecturer narrative without internal headings or formulaic section labels. Organized into 2 to 4 coherent paragraphs separated by blank lines (\\n\\n), or 1 to 2 concise paragraphs for brief title/intro slides.",
     },
     keyPoints: {
       type: "array",
       items: { type: "string" },
-      description: "3-5 crucial takeaway points that the speaker must emphasize.",
-    },
-    examPoints: {
-      type: "array",
-      items: { type: "string" },
-      description: "High-yield board/residency exam pearls or testable facts relevant to this slide. Empty array if not applicable.",
-    },
-    clinicalExample: {
-      type: "object",
-      properties: {
-        scenario: { type: "string" },
-        connectionToSlide: { type: "string" },
-      },
-      required: ["scenario", "connectionToSlide"],
-      description: "Real-world clinical case scenario or practical example illustrating the concept. Omit or null if purely theoretical.",
+      description: "Internal quality-control and continuity list of 3-5 crucial takeaway concepts that must all be naturally covered inside speechText (not displayed as a separate UI section).",
     },
     suggestedDurationSeconds: {
       type: "integer",
       description: "Estimated delivery duration in seconds (typically 60-180 seconds).",
-    },
-    transitionSentence: {
-      type: "string",
-      description: "Smooth verbal bridge linking this slide to the next topic or wrapping up.",
     },
     citations: {
       type: "array",
@@ -98,9 +76,7 @@ export const PRESENTATION_SPEAKER_CONTENT_SCHEMA = {
   },
   required: [
     "speechText",
-    "supplementaryExplanation",
     "keyPoints",
-    "examPoints",
     "suggestedDurationSeconds",
     "citations",
     "claims",

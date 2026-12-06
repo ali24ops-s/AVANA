@@ -55,6 +55,7 @@ export interface PocketAdminSummary {
 
 export interface PocketAdminAssertionsQuery {
   status?: string;
+  statuses?: readonly string[];
   aggregateType?: ClinicalAggregateType;
   q?: string;
   sortBy?: "createdAt" | "updatedAt";
@@ -426,6 +427,9 @@ export class InMemoryPocketAdminStore implements PocketAdminStore {
     const search = query.q?.trim().toLowerCase() ?? "";
     const filtered = this.assertions.filter((a) => {
       if (query.status && a.status !== query.status) return false;
+      if (query.statuses && query.statuses.length > 0 && !query.statuses.includes(a.status)) {
+        return false;
+      }
       if (query.aggregateType && a.aggregateType !== query.aggregateType) return false;
       if (search) {
         const key = (a.assertionKey ?? "").toLowerCase();

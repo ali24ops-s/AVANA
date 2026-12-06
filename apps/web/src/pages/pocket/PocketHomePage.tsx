@@ -7,11 +7,8 @@ import {
   AlertTriangle,
   Search,
   ArrowLeft,
-  Shield,
-  Layers,
 } from "lucide-react";
 import {
-  PocketPageHeader,
   ClinicalReviewerBanner,
   PocketSearchBar,
   PocketSearchDropdown,
@@ -19,9 +16,7 @@ import {
   PocketSearchResultCard,
 } from "../../components/pocket/index.js";
 import {
-  Card,
   Button,
-  Input,
   Alert,
   EmptyState,
   Skeleton,
@@ -35,11 +30,12 @@ import {
   usePocketSearch,
   usePocketSuggestions,
 } from "../../hooks/usePocket.js";
+import { usePocketPermissions } from "../../hooks/usePocketPermissions.js";
+import { toPersianDigits } from "@avana/domain";
 
 const PILLARS: Array<{
   type: ClinicalAggregateType;
   title: string;
-  enTitle: string;
   description: string;
   icon: React.ComponentType<{ className?: string }>;
   colorClass: string;
@@ -49,7 +45,6 @@ const PILLARS: Array<{
   {
     type: "drug",
     title: "داروها",
-    enTitle: "Drugs & Pharmacology",
     description: "اطلاعات استاندارد دارویی، دوزاژ بالینی، تداخلات و هشدارهای مصرف.",
     icon: Pill,
     colorClass: "text-[#008080]",
@@ -59,7 +54,6 @@ const PILLARS: Array<{
   {
     type: "disease",
     title: "بیماری‌ها",
-    enTitle: "Diseases & Pathophysiology",
     description: "تعاریف بالینی، کدهای ICD-10، اتیولوژی، پاتوفیزیولوژی و نکات مهم تشخیصی.",
     icon: Activity,
     colorClass: "text-amber-600",
@@ -69,7 +63,6 @@ const PILLARS: Array<{
   {
     type: "treatment",
     title: "درمان‌ها",
-    enTitle: "Treatments & Guidelines",
     description: "استراتژی‌های دارویی و غیردارویی، خطوط درمان و پایش اثربخشی و ایمنی.",
     icon: Stethoscope,
     colorClass: "text-[#2b6d8f]",
@@ -79,7 +72,6 @@ const PILLARS: Array<{
   {
     type: "emergency",
     title: "اورژانس‌ها",
-    enTitle: "Emergencies & Triage",
     description: "راهنماهای تریاژ فوری، معیارهای ارجاع و پروتکل‌های نجات‌بخش بالینی.",
     icon: AlertTriangle,
     colorClass: "text-rose-600",
@@ -90,6 +82,7 @@ const PILLARS: Array<{
 
 export function PocketHomePage() {
   const navigate = useNavigate();
+  const permissions = usePocketPermissions();
 
   // Search & Typeahead State
   const [searchInput, setSearchInput] = useState("");
@@ -99,11 +92,6 @@ export function PocketHomePage() {
   const [isDropdownOpen, setIsDropdownOpen] = useState(false);
   const [selectedIndex, setSelectedIndex] = useState(-1);
   const searchInputRef = useRef<HTMLInputElement>(null);
-
-  // Direct Identifier Lookup State (Preserved for doctors with exact UUID)
-  const [lookupType, setLookupType] = useState<ClinicalAggregateType>("drug");
-  const [lookupId, setLookupId] = useState("");
-  const [lookupError, setLookupError] = useState<string | null>(null);
 
   // Debounce searchInput (300ms) for Typeahead Suggestions
   useEffect(() => {
@@ -213,34 +201,43 @@ export function PocketHomePage() {
     }
   };
 
-  const handleDirectLookup = (e: React.FormEvent) => {
-    e.preventDefault();
-    const trimmed = lookupId.trim();
-    if (!trimmed) {
-      setLookupError("لطفاً شناسه یکتای موجودیت (UUID) را وارد کنید.");
-      return;
-    }
-    setLookupError(null);
-    navigate(`/pocket/${lookupType}/${trimmed}`);
-  };
-
   return (
     <div className="max-w-6xl mx-auto px-4 py-6" dir="rtl">
-      <PocketPageHeader
-        title="AVANA Pocket"
-        subtitle="مرجع سریع و بالینی بر بالین بیمار — مبتنی بر ادعاهای علمی تغییرناپذیر، داوری همتا و انتشار اتمیک شواهد پزشکی."
-        badge={
-          <span className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-[#e0f2f2] dark:bg-teal-950/60 text-[#008080] dark:text-teal-300 text-xs font-bold border border-[#b3d9d9] dark:border-teal-800">
-            <Shield className="w-3.5 h-3.5" />
-            نسخه بالینی مصوب
-          </span>
-        }
-      />
+      <header className="relative mb-6 overflow-hidden rounded-[20px] border border-teal-200/70 dark:border-teal-800/50 bg-gradient-to-l from-[#008080]/[0.07] via-teal-50/60 to-sky-50/70 dark:from-teal-950/45 dark:via-teal-950/25 dark:to-sky-950/35 px-6 py-5 shadow-xs">
+        <div
+          aria-hidden="true"
+          className="pointer-events-none absolute -top-12 -right-12 h-36 w-36 rounded-full bg-[#008080]/10 blur-2xl"
+        />
+        <div
+          aria-hidden="true"
+          className="pointer-events-none absolute -bottom-12 -left-12 h-36 w-36 rounded-full bg-sky-500/10 blur-2xl"
+        />
 
-      {/* Reviewer Status Banner */}
-      <section className="mb-6" aria-label="وضعیت داور بالینی">
-        <ClinicalReviewerBanner showWhenNonReviewer />
-      </section>
+        <div className="relative flex flex-col items-center justify-center text-center gap-2">
+          <h1 className="text-3xl sm:text-4xl md:text-5xl font-black tracking-tight text-[#008080] dark:text-teal-300">
+            آوان‌کیت
+          </h1>
+
+          {permissions.canVerify && (
+            <div className="mt-1">
+              <Link
+                to="/pocket/reviewer-workbench"
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-[10px] bg-white/80 dark:bg-teal-950/60 text-[#008080] dark:text-teal-300 border border-teal-200 dark:border-teal-800 text-xs font-semibold hover:bg-teal-100/70 transition-colors"
+              >
+                <span>میز کار داور بالینی</span>
+                <ArrowLeft className="w-3.5 h-3.5" />
+              </Link>
+            </div>
+          )}
+        </div>
+      </header>
+
+      {/* Reviewer Status Banner (visible only to active clinical reviewers) */}
+      {permissions.canVerify && (
+        <section className="mb-6" aria-label="وضعیت داور بالینی">
+          <ClinicalReviewerBanner />
+        </section>
+      )}
 
       {/* Prominent Unified Clinical Search Hub */}
       <section className="mb-8" aria-label="مرکز جستجوی بالینی">
@@ -248,7 +245,7 @@ export function PocketHomePage() {
           <div className="max-w-3xl mx-auto">
             <div className="text-center mb-6">
               <h2 className="text-xl md:text-2xl font-bold text-[var(--color-text-primary)] mb-2">
-                جستجوی جامع در پایگاه دانش بالینی AVANA
+                جستجوی جامع در پایگاه دانش بالینی آوانا
               </h2>
               <p className="text-xs md:text-sm text-[var(--color-text-secondary)] leading-relaxed">
                 دسترسی آنی به دوزاژ داروها، علائم و معیارهای بیماری‌ها، پروتکل‌های درمان و راهنماهای تریاژ اورژانس.
@@ -333,8 +330,8 @@ export function PocketHomePage() {
 
             <div className="flex items-center gap-3">
               {!isSearchLoading && !searchError && (
-                <span className="text-xs font-mono text-[var(--color-text-muted)]">
-                  {totalResults} موجودیت یافت شد
+                <span className="text-xs text-[var(--color-text-muted)]">
+                  {toPersianDigits(totalResults)} موجودیت یافت شد
                 </span>
               )}
               {activeSearchTerm && (
@@ -441,134 +438,31 @@ export function PocketHomePage() {
               </Link>
             </div>
 
-            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
+            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
               {PILLARS.map((pillar) => {
                 const Icon = pillar.icon;
                 return (
-                  <div
+                  <Link
                     key={pillar.type}
-                    className={`p-5 rounded-[16px] bg-[var(--color-surface)] border border-[var(--color-border)] ${pillar.borderClass} transition-all shadow-xs flex flex-col justify-between`}
+                    to={`/pocket/explorer?type=${pillar.type}`}
+                    className={`group p-3.5 rounded-[14px] bg-[var(--color-surface)] border border-[var(--color-border)] ${pillar.borderClass} transition-all shadow-xs hover:shadow-sm flex items-center gap-3`}
                   >
-                    <div>
-                      <div className={`w-12 h-12 rounded-[14px] ${pillar.bgClass} ${pillar.colorClass} flex items-center justify-center mb-4`}>
-                        <Icon className="w-6 h-6" />
-                      </div>
-                      <h3 className="text-base font-bold text-[var(--color-text-primary)]">
+                    <div className={`w-10 h-10 rounded-[11px] ${pillar.bgClass} ${pillar.colorClass} flex items-center justify-center shrink-0`}>
+                      <Icon className="w-5 h-5" />
+                    </div>
+                    <div className="min-w-0 flex-1">
+                      <h3 className="text-sm font-bold text-[var(--color-text-primary)] group-hover:text-[#008080] transition-colors">
                         {pillar.title}
                       </h3>
-                      <p className="text-xs font-mono text-[var(--color-text-muted)] mb-2">
-                        {pillar.enTitle}
-                      </p>
-                      <p className="text-xs text-[var(--color-text-secondary)] leading-relaxed">
+                      <p className="text-[11px] text-[var(--color-text-secondary)] truncate mt-0.5">
                         {pillar.description}
                       </p>
                     </div>
-
-                    <div className="mt-4 pt-3 border-t border-[var(--color-border)] flex items-center justify-between">
-                      <button
-                        type="button"
-                        onClick={() => {
-                          setSelectedType(pillar.type);
-                          searchInputRef.current?.focus();
-                        }}
-                        className="text-xs font-semibold text-[#008080] hover:underline inline-flex items-center gap-1"
-                      >
-                        <span>جستجو در {pillar.title}</span>
-                        <ArrowLeft className="w-3 h-3" />
-                      </button>
-
-                      <button
-                        type="button"
-                        onClick={() => {
-                          setLookupType(pillar.type);
-                          const inputEl = document.getElementById("lookup-id-input");
-                          inputEl?.focus();
-                        }}
-                        className="text-[11px] text-[var(--color-text-muted)] hover:text-[var(--color-text-primary)]"
-                        title="استعلام با UUID"
-                      >
-                        ورود شناسه
-                      </button>
-                    </div>
-                  </div>
+                    <ArrowLeft className="w-4 h-4 text-[var(--color-text-muted)] group-hover:text-[#008080] shrink-0 transition-transform group-hover:-translate-x-0.5" />
+                  </Link>
                 );
               })}
             </div>
-          </section>
-
-          {/* Direct Identifier Lookup Widget */}
-          <section className="mb-10" aria-label="استعلام مستقیم رفرنس بالینی">
-            <Card className="p-6 md:p-8 rounded-[20px] bg-gradient-to-br from-white to-slate-50 dark:from-slate-900 dark:to-slate-950 border border-[var(--color-border)] shadow-xs">
-              <div className="max-w-2xl">
-                <div className="flex items-center gap-2 mb-2 text-[#008080] font-bold text-xs">
-                  <Search className="w-4 h-4" />
-                  <span>استعلام مستقیم سند بالینی</span>
-                </div>
-                <h3 className="text-lg font-bold text-[var(--color-text-primary)] mb-2">
-                  جستجو با شناسه یکتای مرجع (Direct Identifier Lookup)
-                </h3>
-                <p className="text-xs text-[var(--color-text-secondary)] leading-relaxed mb-6">
-                  جهت فراخوانی ادعاهای علمی تاییدشده و پایش نسخه اگریگیت، شناسه یکتای موجودیت بالینی (UUID) را وارد نمایید.
-                </p>
-
-                <form onSubmit={handleDirectLookup} className="flex flex-col sm:flex-row items-stretch sm:items-center gap-3">
-                  <div className="w-full sm:w-44 shrink-0">
-                    <select
-                      value={lookupType}
-                      onChange={(e) => setLookupType(e.target.value as ClinicalAggregateType)}
-                      className="w-full h-11 px-3 py-2 rounded-[10px] bg-[var(--color-surface)] border border-[var(--color-border)] text-sm text-[var(--color-text-primary)] focus:outline-none focus:border-[#008080]"
-                      aria-label="نوع موجودیت بالینی"
-                    >
-                      <option value="drug">دارو (Drug)</option>
-                      <option value="disease">بیماری (Disease)</option>
-                      <option value="treatment">درمان (Treatment)</option>
-                      <option value="emergency">اورژانس (Emergency)</option>
-                    </select>
-                  </div>
-
-                  <div className="flex-1">
-                    <Input
-                      id="lookup-id-input"
-                      type="text"
-                      placeholder="مثال: c8b0a514-4fb9-4f80-b747-91f1a5ff6818"
-                      value={lookupId}
-                      onChange={(e) => {
-                        setLookupId(e.target.value);
-                        if (lookupError) setLookupError(null);
-                      }}
-                      className="font-mono text-xs h-11"
-                    />
-                  </div>
-
-                  <Button
-                    type="submit"
-                    variant="primary"
-                    className="h-11 px-6 font-semibold shrink-0"
-                  >
-                    مشاهده اطلاعات
-                  </Button>
-                </form>
-
-                {lookupError && (
-                  <p className="text-xs text-rose-600 dark:text-rose-400 mt-2 font-medium">
-                    {lookupError}
-                  </p>
-                )}
-              </div>
-            </Card>
-          </section>
-
-          {/* Governance & Architecture Notice */}
-          <section className="p-5 rounded-[16px] bg-slate-50 dark:bg-slate-900/40 border border-[var(--color-border)] text-xs text-[var(--color-text-muted)] leading-relaxed flex items-center justify-between gap-4 flex-wrap">
-            <div className="flex items-center gap-2">
-              <Layers className="w-4 h-4 text-[#008080] shrink-0" />
-              <span>
-                سیستم مصرف بالینی AVANA Pocket به پروتکل کش هوشمند ETag (RFC 7232) و یکپارچگی نسخه‌بندی یکنواخت (Monotonic Versioning) مجهز است.
-              </span>
-            </div>
-            <Link to="/pocket/explorer" className="text-[#008080] font-semibold hover:underline">
-              مشاهده کاوشگر بالینی &larr;
-            </Link>
           </section>
         </>
       )}

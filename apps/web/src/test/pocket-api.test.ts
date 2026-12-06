@@ -748,14 +748,28 @@ describe("AVANA Pocket Phase UI-2: API Client & Contracts", () => {
       expect(perms.canManageReviewers).toBe(false);
     });
 
-    it("teacher/editor: can review, but cannot verify without credential or publish", () => {
-      const teacherUser = { id: "t-1", role: "teacher" };
+    it("approved teacher: can review, but cannot verify without credential or publish", () => {
+      const teacherUser = { id: "t-1", role: "teacher", teacherStatus: "approved" as const };
       const perms = resolvePocketPermissions(teacherUser, null, fixedNow);
 
       expect(perms.canReview).toBe(true);
       expect(perms.canVerify).toBe(false);
       expect(perms.canPublish).toBe(false);
       expect(perms.canManageReviewers).toBe(false);
+    });
+
+    it("unapproved teacher (pending/rejected) and student with globalRole=user: cannot review, verify, or publish", () => {
+      const pendingTeacher = { id: "t-2", role: "teacher", teacherStatus: "pending" as const };
+      const rejectedTeacher = { id: "t-3", role: "teacher", teacherStatus: "rejected" as const };
+      const studentWithUserGlobalRole = { id: "s-2", role: "student", globalRole: "user" };
+
+      for (const actor of [pendingTeacher, rejectedTeacher, studentWithUserGlobalRole]) {
+        const perms = resolvePocketPermissions(actor, null, fixedNow);
+        expect(perms.canReview).toBe(false);
+        expect(perms.canVerify).toBe(false);
+        expect(perms.canPublish).toBe(false);
+        expect(perms.canManageReviewers).toBe(false);
+      }
     });
 
     it("platform_admin WITHOUT clinical credential: canReview, canPublish, canManageReviewers, but CANNOT verify", () => {

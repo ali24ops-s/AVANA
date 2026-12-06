@@ -263,9 +263,9 @@ describe("ReviewSummaryViewer Component", () => {
     });
 
     // 1. All topic section titles MUST be rendered
-    const title1 = screen.getByText("بخش ۱: مسدودکننده‌های بتا");
-    const title2 = screen.getByText("بخش ۲: دیورتیک‌ها");
-    const title3 = screen.getByText("بخش ۳: مهارکننده‌های کانال کلسیم");
+    const title1 = screen.getByRole("heading", { name: "بخش ۱: مسدودکننده‌های بتا" });
+    const title2 = screen.getByRole("heading", { name: "بخش ۲: دیورتیک‌ها" });
+    const title3 = screen.getByRole("heading", { name: "بخش ۳: مهارکننده‌های کانال کلسیم" });
     expect(title1).toBeDefined();
     expect(title2).toBeDefined();
     expect(title3).toBeDefined();
@@ -278,7 +278,7 @@ describe("ReviewSummaryViewer Component", () => {
     expect(screen.getByText("مسدودسازی گیرنده‌های بتا-۱ و بتا-۲")).toBeDefined();
     expect(screen.getByText("لوپ، تیازید، نگهدارنده پتاسیم")).toBeDefined();
     expect(screen.getByText("وراپامیل در نارسایی قلبی ممنوع است")).toBeDefined();
-    expect(screen.getByText("نکته تست: وراپامیل و دیگوکسین تداخل دارند")).toBeDefined();
+    expect(screen.getByText(/وراپامیل و دیگوکسین تداخل دارند/)).toBeDefined();
 
     // 4. Structured comparison (conceptA vs conceptB) & string comparison both rendered
     expect(screen.getByText("Propranolol")).toBeDefined();

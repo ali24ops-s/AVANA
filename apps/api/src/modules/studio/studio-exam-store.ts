@@ -10,7 +10,7 @@
  * 6. Deterministic Task and Operation reconciliation serialized with row-level locks.
  */
 
-import { sql, eq, and, isNull, desc, inArray } from "drizzle-orm";
+import { sql, eq, and, isNull, desc, asc, inArray } from "drizzle-orm";
 import {
   DomainError,
   deriveTaskStatus,
@@ -30,6 +30,8 @@ import {
   studioExamGeneratedQuestions,
   marketingQuizQuestions,
   lessons,
+  documents,
+  documentChunks,
 } from "@avana/database/schema";
 import { STUDIO_EXAM_BATCH_JOB_NAME } from "./studio-exam-queue.js";
 import type { MarketingQuizQuestionSnapshot } from "./types.js";
@@ -84,8 +86,9 @@ export interface BatchExecutionDetails {
   task: {
     id: string;
     operationId: string;
-    courseId: string;
-    moduleId: string;
+    courseId: string | null;
+    moduleId: string | null;
+    documentId?: string | null;
     targetQuestionCount: number;
     generatedQuestionCount: number;
     status: StudioExamTaskStatus;
@@ -136,8 +139,9 @@ export interface CreateOperationBatchParams {
 }
 
 export interface CreateOperationTaskParams {
-  courseId: string;
-  moduleId: string;
+  courseId?: string | null;
+  moduleId?: string | null;
+  documentId?: string | null;
   targetQuestionCount: number;
   batches: CreateOperationBatchParams[];
 }
@@ -169,8 +173,9 @@ export interface CreatedOperationDetails {
   tasks: Array<{
     id: string;
     operationId: string;
-    courseId: string;
-    moduleId: string;
+    courseId: string | null;
+    moduleId: string | null;
+    documentId?: string | null;
     targetQuestionCount: number;
     generatedQuestionCount: number;
     status: StudioExamTaskStatus;
@@ -204,8 +209,9 @@ export interface ActiveOperationSummary {
 export interface OperationTaskDetail {
   id: string;
   operationId: string;
-  courseId: string;
-  moduleId: string;
+  courseId: string | null;
+  moduleId: string | null;
+  documentId?: string | null;
   targetQuestionCount: number;
   generatedQuestionCount: number;
   status: StudioExamTaskStatus;
@@ -257,8 +263,9 @@ export interface FullOperationDetails {
 
 export interface TaskProgressSummary {
   taskId: string;
-  moduleId: string;
-  courseId: string;
+  moduleId: string | null;
+  courseId: string | null;
+  documentId?: string | null;
   targetCount: number;
   generatedCount: number;
   status: StudioExamTaskStatus;
@@ -302,8 +309,9 @@ export interface StagingQuestionRecord {
   operationId: string;
   taskId: string;
   batchId: string;
-  courseId: string;
-  moduleId: string;
+  courseId: string | null;
+  moduleId: string | null;
+  documentId?: string | null;
   patternId?: string | null;
   patternVersion?: number | null;
   questionIndex: number;
@@ -600,6 +608,7 @@ export interface StudioExamStore {
   releaseLeaseOnTransientError(batchId: string, fencingToken: number, errorCode: string, errorMessage: string): Promise<boolean>;
   getBatchExecutionDetails(batchId: string): Promise<BatchExecutionDetails | null>;
   getModuleLessonContent(moduleId: string): Promise<ModuleLessonContent>;
+  getDocumentChunkContent(documentId: string): Promise<ModuleLessonContent>;
   saveBatchQuestionsAndFinalize(params: {
     batchId: string;
     fencingToken: number;
@@ -637,6 +646,25 @@ export interface StudioExamStore {
     operationId: string,
     patternSnapshots: StudioExamPatternSnapshot[],
   ): Promise<{ repairedBatchCount: number }>;
+  acquireOperationModelSlot?(
+    operationId: string,
+    batchId: string,
+    leaseSeconds?: number,
+  ): Promise<
+    | { role: "pinned"; model: string }
+    | { role: "leader"; fencingToken: string }
+    | { role: "wait" }
+  >;
+  pinOperationModel?(
+    operationId: string,
+    model: string,
+    lockOwner?: { batchId: string; fencingToken: string },
+  ): Promise<string>;
+  releaseOperationModelLock?(
+    operationId: string,
+    batchId: string,
+    fencingToken: string,
+  ): Promise<boolean | void>;
 }
 
 export class DrizzleStudioExamStore implements StudioExamStore {
@@ -801,8 +829,9 @@ export class DrizzleStudioExamStore implements StudioExamStore {
       task: {
         id: taskRow.id,
         operationId: taskRow.operationId,
-        courseId: taskRow.courseId,
-        moduleId: taskRow.moduleId,
+        courseId: taskRow.courseId ?? null,
+        moduleId: taskRow.moduleId ?? null,
+        documentId: taskRow.documentId ?? null,
         targetQuestionCount: taskRow.targetQuestionCount,
         generatedQuestionCount: taskRow.generatedQuestionCount,
         status: taskRow.status as StudioExamTaskStatus,
@@ -852,6 +881,67 @@ export class DrizzleStudioExamStore implements StudioExamStore {
     };
   }
 
+  async getDocumentChunkContent(documentId: string): Promise<ModuleLessonContent> {
+    const docRows = await this.db
+      .select({
+        id: documents.id,
+        originalName: documents.originalName,
+        status: documents.status,
+      })
+      .from(documents)
+      .where(and(eq(documents.id, documentId), isNull(documents.deletedAt)))
+      .limit(1);
+
+    const doc = docRows[0];
+    if (!doc || (doc.status !== "extracted" && doc.status !== "ready")) {
+      return { lessons: [], combinedMarkdown: "", totalLength: 0 };
+    }
+
+    const chunkRows = await this.db
+      .select({
+        id: documentChunks.id,
+        sequence: documentChunks.sequence,
+        heading: documentChunks.heading,
+        content: documentChunks.content,
+        startPage: documentChunks.startPage,
+        endPage: documentChunks.endPage,
+      })
+      .from(documentChunks)
+      .where(eq(documentChunks.documentId, documentId))
+      .orderBy(asc(documentChunks.sequence));
+
+    const validSections = chunkRows
+      .filter((c) => typeof c.content === "string" && c.content.trim().length > 0)
+      .map((c, idx) => {
+        const pageLabel =
+          c.startPage && c.endPage && c.startPage !== c.endPage
+            ? `صفحات ${c.startPage}-${c.endPage}`
+            : c.startPage
+              ? `صفحه ${c.startPage}`
+              : `بخش ${idx + 1}`;
+        const sectionTitle = c.heading?.trim()
+          ? `${doc.originalName} — ${c.heading.trim()} (${pageLabel})`
+          : `${doc.originalName} — ${pageLabel}`;
+        return {
+          id: c.id,
+          title: sectionTitle,
+          contentMarkdown: c.content.trim(),
+          sortOrder: c.sequence,
+        };
+      });
+
+    const combinedMarkdown = validSections
+      .map((s) => `## ${s.title}\n\n${s.contentMarkdown}`)
+      .join("\n\n---\n\n")
+      .trim();
+
+    return {
+      lessons: validSections,
+      combinedMarkdown,
+      totalLength: combinedMarkdown.length,
+    };
+  }
+
   async saveBatchQuestionsAndFinalize(params: {
     batchId: string;
     fencingToken: number;
@@ -892,12 +982,13 @@ export class DrizzleStudioExamStore implements StudioExamStore {
         target_count: number;
         task_id: string;
         operation_id: string;
-        course_id: string;
-        module_id: string;
+        course_id: string | null;
+        module_id: string | null;
+        document_id: string | null;
         is_lease_valid: boolean;
       }>(sql`
         SELECT b.retry_count, b.status, b.target_count, b.task_id,
-               t.operation_id, t.course_id, t.module_id,
+               t.operation_id, t.course_id, t.module_id, t.document_id,
                (b.updated_at >= NOW() - (${leaseDurationSeconds} || ' seconds')::interval) AS is_lease_valid
         FROM studio_exam_generation_batches b
         INNER JOIN studio_exam_generation_tasks t ON t.id = b.task_id
@@ -911,8 +1002,9 @@ export class DrizzleStudioExamStore implements StudioExamStore {
         target_count: number;
         task_id: string;
         operation_id: string;
-        course_id: string;
-        module_id: string;
+        course_id: string | null;
+        module_id: string | null;
+        document_id: string | null;
         is_lease_valid: boolean;
       }> }).rows ?? [];
 
@@ -969,6 +1061,7 @@ export class DrizzleStudioExamStore implements StudioExamStore {
             batch_id,
             course_id,
             module_id,
+            document_id,
             pattern_id,
             pattern_version,
             question_index,
@@ -984,8 +1077,9 @@ export class DrizzleStudioExamStore implements StudioExamStore {
             ${current.operation_id}::uuid,
             ${current.task_id}::uuid,
             ${batchId}::uuid,
-            ${current.course_id}::uuid,
-            ${current.module_id}::uuid,
+            ${current.course_id ? sql`${current.course_id}::uuid` : sql`NULL`},
+            ${current.module_id ? sql`${current.module_id}::uuid` : sql`NULL`},
+            ${current.document_id ? sql`${current.document_id}::uuid` : sql`NULL`},
             ${q.patternId && isUuid(q.patternId) ? sql`${q.patternId}::uuid` : sql`NULL`},
             ${q.patternVersion ?? sql`NULL`},
             ${q.questionIndex},
@@ -1572,6 +1666,143 @@ export class DrizzleStudioExamStore implements StudioExamStore {
     };
   }
 
+  async acquireOperationModelSlot(
+    operationId: string,
+    batchId: string,
+    leaseSeconds = 120,
+  ): Promise<
+    | { role: "pinned"; model: string }
+    | { role: "leader"; fencingToken: string }
+    | { role: "wait" }
+  > {
+    if (!isUuid(operationId)) return { role: "leader", fencingToken: crypto.randomUUID() };
+    const nowMs = Date.now();
+    return await this.db.transaction(async (tx) => {
+      const res = await tx.execute<{
+        pinned_model: string | null;
+        lock_owner: string | null;
+        lock_token: string | null;
+        lock_expires_at: string | null;
+      }>(sql`
+        SELECT
+          config->>'pinnedModel' AS pinned_model,
+          config->>'pin_owner' AS lock_owner,
+          config->>'pin_token' AS lock_token,
+          config->>'pin_exp' AS lock_expires_at
+        FROM studio_exam_generation_operations
+        WHERE id = ${operationId}::uuid
+        FOR UPDATE
+      `);
+      const row = res.rows[0];
+      const existing = row?.pinned_model?.trim();
+      if (existing) {
+        return { role: "pinned", model: existing };
+      }
+
+      const owner = row?.lock_owner?.trim();
+      const expiresAt = row?.lock_expires_at ? Number(row.lock_expires_at) : 0;
+      if (owner && owner !== batchId && Number.isFinite(expiresAt) && expiresAt > nowMs) {
+        return { role: "wait" };
+      }
+
+      const fencingToken = crypto.randomUUID();
+      const newExpiresAt = String(nowMs + leaseSeconds * 1000);
+      await tx.execute(sql`
+        UPDATE studio_exam_generation_operations
+        SET config = COALESCE(config, '{}'::jsonb)
+              || jsonb_build_object(
+                'pin_owner', ${batchId}::text,
+                'pin_token', ${fencingToken}::text,
+                'pin_exp', ${newExpiresAt}::text
+              ),
+            updated_at = NOW()
+        WHERE id = ${operationId}::uuid
+      `);
+      return { role: "leader", fencingToken };
+    });
+  }
+
+  async pinOperationModel(
+    operationId: string,
+    model: string,
+    lockOwner?: { batchId: string; fencingToken: string },
+  ): Promise<string> {
+    if (!isUuid(operationId) || !model.trim()) return model;
+    const trimmed = model.trim();
+    return await this.db.transaction(async (tx) => {
+      const res = await tx.execute<{
+        pinned_model: string | null;
+        lock_owner: string | null;
+        lock_token: string | null;
+      }>(sql`
+        SELECT
+          config->>'pinnedModel' AS pinned_model,
+          config->>'pin_owner' AS lock_owner,
+          config->>'pin_token' AS lock_token
+        FROM studio_exam_generation_operations
+        WHERE id = ${operationId}::uuid
+        FOR UPDATE
+      `);
+      const row = res.rows[0];
+      const existing = row?.pinned_model?.trim();
+      if (existing) {
+        return existing;
+      }
+      if (lockOwner) {
+        const currentOwner = row?.lock_owner?.trim();
+        const currentToken = row?.lock_token?.trim();
+        if (currentOwner !== lockOwner.batchId || currentToken !== lockOwner.fencingToken) {
+          throw new FencingTokenStaleError(
+            "قفل انتخاب مدل منقضی شده یا توسط تلاش دیگری تصاحب شده است.",
+          );
+        }
+      }
+      await tx.execute(sql`
+        UPDATE studio_exam_generation_operations
+        SET config = (COALESCE(config, '{}'::jsonb) - 'pin_owner' - 'pin_token' - 'pin_exp')
+              || jsonb_build_object('pinnedModel', ${trimmed}::text),
+            updated_at = NOW()
+        WHERE id = ${operationId}::uuid
+      `);
+      return trimmed;
+    });
+  }
+
+  async releaseOperationModelLock(
+    operationId: string,
+    batchId: string,
+    fencingToken: string,
+  ): Promise<boolean> {
+    if (!isUuid(operationId) || typeof fencingToken !== "string" || !fencingToken.trim()) {
+      return false;
+    }
+    const trimmedToken = fencingToken.trim();
+    return await this.db.transaction(async (tx) => {
+      const res = await tx.execute<{
+        lock_owner: string | null;
+        lock_token: string | null;
+      }>(sql`
+        SELECT
+          config->>'pin_owner' AS lock_owner,
+          config->>'pin_token' AS lock_token
+        FROM studio_exam_generation_operations
+        WHERE id = ${operationId}::uuid
+        FOR UPDATE
+      `);
+      const row = res.rows[0];
+      if (row?.lock_owner?.trim() === batchId && row?.lock_token?.trim() === trimmedToken) {
+        await tx.execute(sql`
+          UPDATE studio_exam_generation_operations
+          SET config = COALESCE(config, '{}'::jsonb) - 'pin_owner' - 'pin_token' - 'pin_exp',
+              updated_at = NOW()
+          WHERE id = ${operationId}::uuid
+        `);
+        return true;
+      }
+      return false;
+    });
+  }
+
   async repairPendingOperationPatterns(
     operationId: string,
     patternSnapshots: StudioExamPatternSnapshot[],
@@ -1763,8 +1994,9 @@ export class DrizzleStudioExamStore implements StudioExamStore {
         const taskRes = await tx.execute<{
           id: string;
           operation_id: string;
-          course_id: string;
-          module_id: string;
+          course_id: string | null;
+          module_id: string | null;
+          document_id: string | null;
           target_question_count: number;
           generated_question_count: number;
           status: StudioExamTaskStatus;
@@ -1774,25 +2006,28 @@ export class DrizzleStudioExamStore implements StudioExamStore {
             operation_id,
             course_id,
             module_id,
+            document_id,
             target_question_count,
             generated_question_count,
             status
           ) VALUES (
             ${opRow.id}::uuid,
-            ${task.courseId}::uuid,
-            ${task.moduleId}::uuid,
+            ${task.courseId ? sql`${task.courseId}::uuid` : sql`NULL`},
+            ${task.moduleId ? sql`${task.moduleId}::uuid` : sql`NULL`},
+            ${task.documentId ? sql`${task.documentId}::uuid` : sql`NULL`},
             ${task.targetQuestionCount},
             0,
             'pending'
           )
-          RETURNING id, operation_id, course_id, module_id, target_question_count,
+          RETURNING id, operation_id, course_id, module_id, document_id, target_question_count,
                     generated_question_count, status, created_at;
         `);
         const taskRows = (taskRes as { rows?: Array<{
           id: string;
           operation_id: string;
-          course_id: string;
-          module_id: string;
+          course_id: string | null;
+          module_id: string | null;
+          document_id: string | null;
           target_question_count: number;
           generated_question_count: number;
           status: StudioExamTaskStatus;
@@ -1804,6 +2039,7 @@ export class DrizzleStudioExamStore implements StudioExamStore {
           operationId: taskRow.operation_id,
           courseId: taskRow.course_id,
           moduleId: taskRow.module_id,
+          documentId: taskRow.document_id,
           targetQuestionCount: Number(taskRow.target_question_count),
           generatedQuestionCount: Number(taskRow.generated_question_count),
           status: taskRow.status,
@@ -2093,8 +2329,9 @@ export class DrizzleStudioExamStore implements StudioExamStore {
     const tasksRes = await this.db.execute<{
       id: string;
       operation_id: string;
-      course_id: string;
-      module_id: string;
+      course_id: string | null;
+      module_id: string | null;
+      document_id: string | null;
       target_question_count: number;
       generated_question_count: number;
       status: StudioExamTaskStatus;
@@ -2106,7 +2343,7 @@ export class DrizzleStudioExamStore implements StudioExamStore {
       created_at: Date | string;
       updated_at: Date | string;
     }>(sql`
-      SELECT id, operation_id, course_id, module_id, target_question_count, generated_question_count,
+      SELECT id, operation_id, course_id, module_id, document_id, target_question_count, generated_question_count,
              status, retry_count, error_code, error_message, started_at, completed_at, created_at, updated_at
       FROM studio_exam_generation_tasks
       WHERE operation_id = ${operationId}::uuid
@@ -2115,8 +2352,9 @@ export class DrizzleStudioExamStore implements StudioExamStore {
     const taskRows = (tasksRes as { rows?: Array<{
       id: string;
       operation_id: string;
-      course_id: string;
-      module_id: string;
+      course_id: string | null;
+      module_id: string | null;
+      document_id: string | null;
       target_question_count: number;
       generated_question_count: number;
       status: StudioExamTaskStatus;
@@ -2191,6 +2429,7 @@ export class DrizzleStudioExamStore implements StudioExamStore {
         operationId: t.operation_id,
         courseId: t.course_id,
         moduleId: t.module_id,
+        documentId: t.document_id,
         targetQuestionCount: Number(t.target_question_count),
         generatedQuestionCount: Number(t.generated_question_count),
         status: t.status,
@@ -2253,25 +2492,27 @@ export class DrizzleStudioExamStore implements StudioExamStore {
 
     const tasksRes = await this.db.execute<{
       id: string;
-      module_id: string;
-      course_id: string;
+      module_id: string | null;
+      course_id: string | null;
+      document_id: string | null;
       target_question_count: number;
       generated_question_count: number;
       status: StudioExamTaskStatus;
       physical_count: number;
     }>(sql`
-      SELECT t.id, t.module_id, t.course_id, t.target_question_count, t.generated_question_count, t.status,
+      SELECT t.id, t.module_id, t.course_id, t.document_id, t.target_question_count, t.generated_question_count, t.status,
              COUNT(q.id)::int AS physical_count
       FROM studio_exam_generation_tasks t
       LEFT JOIN studio_exam_generated_questions q ON q.task_id = t.id
       WHERE t.operation_id = ${operationId}::uuid
-      GROUP BY t.id, t.module_id, t.course_id, t.target_question_count, t.generated_question_count, t.status, t.created_at
+      GROUP BY t.id, t.module_id, t.course_id, t.document_id, t.target_question_count, t.generated_question_count, t.status, t.created_at
       ORDER BY t.created_at ASC;
     `);
     const taskRows = (tasksRes as { rows?: Array<{
       id: string;
-      module_id: string;
-      course_id: string;
+      module_id: string | null;
+      course_id: string | null;
+      document_id: string | null;
       target_question_count: number;
       generated_question_count: number;
       status: StudioExamTaskStatus;
@@ -2284,6 +2525,7 @@ export class DrizzleStudioExamStore implements StudioExamStore {
         taskId: t.id,
         moduleId: t.module_id,
         courseId: t.course_id,
+        documentId: t.document_id,
         targetCount: Number(t.target_question_count),
         generatedCount: gen,
         status: t.status,
@@ -2333,7 +2575,7 @@ export class DrizzleStudioExamStore implements StudioExamStore {
     const offsetClause = params.offset ? sql`OFFSET ${params.offset}` : sql``;
 
     const res = await this.db.execute<StagingQuestionDbRow>(sql`
-      SELECT id, operation_id, task_id, batch_id, course_id, module_id, pattern_id, pattern_version,
+      SELECT id, operation_id, task_id, batch_id, course_id, module_id, document_id, pattern_id, pattern_version,
              question_index, question, choices, correct_answer, explanation, difficulty, topic,
              question_type, metadata, is_accepted, review_status, transferred_question_id,
              transferred_at, created_at
@@ -2358,6 +2600,7 @@ export class DrizzleStudioExamStore implements StudioExamStore {
       batchId: r.batch_id,
       courseId: r.course_id,
       moduleId: r.module_id,
+      documentId: r.document_id ?? null,
       patternId: r.pattern_id,
       patternVersion: r.pattern_version ? Number(r.pattern_version) : null,
       questionIndex: Number(r.question_index),
@@ -2416,7 +2659,7 @@ export class DrizzleStudioExamStore implements StudioExamStore {
       );
 
       const lockedRes = await tx.execute<StagingQuestionDbRow>(sql`
-        SELECT id, operation_id, task_id, batch_id, course_id, module_id, pattern_id, pattern_version,
+        SELECT id, operation_id, task_id, batch_id, course_id, module_id, document_id, pattern_id, pattern_version,
                question_index, question, choices, correct_answer, explanation, difficulty, topic,
                question_type, metadata, is_accepted, review_status, transferred_question_id,
                transferred_at, created_at
@@ -2466,7 +2709,7 @@ export class DrizzleStudioExamStore implements StudioExamStore {
       }
 
       const updatedRes = await tx.execute<StagingQuestionDbRow>(sql`
-        SELECT id, operation_id, task_id, batch_id, course_id, module_id, pattern_id, pattern_version,
+        SELECT id, operation_id, task_id, batch_id, course_id, module_id, document_id, pattern_id, pattern_version,
                question_index, question, choices, correct_answer, explanation, difficulty, topic,
                question_type, metadata, is_accepted, review_status, transferred_question_id,
                transferred_at, created_at
@@ -2538,7 +2781,7 @@ export class DrizzleStudioExamStore implements StudioExamStore {
         sql`, `,
       );
       const lockedRes = await tx.execute<StagingQuestionDbRow>(sql`
-        SELECT id, operation_id, task_id, batch_id, course_id, module_id, pattern_id, pattern_version,
+        SELECT id, operation_id, task_id, batch_id, course_id, module_id, document_id, pattern_id, pattern_version,
                question_index, question, choices, correct_answer, explanation, difficulty, topic,
                question_type, metadata, is_accepted, review_status, transferred_question_id,
                transferred_at, created_at
@@ -2687,8 +2930,9 @@ type StagingQuestionDbRow = {
   operation_id: string;
   task_id: string;
   batch_id: string;
-  course_id: string;
-  module_id: string;
+  course_id: string | null;
+  module_id: string | null;
+  document_id?: string | null;
   pattern_id: string | null;
   pattern_version: number | null;
   question_index: number;
@@ -2733,6 +2977,7 @@ export class InMemoryStudioExamStore implements StudioExamStore {
     this.quizStore = quizStore;
   }
   public lessonContents = new Map<string, ModuleLessonContent>();
+  public documentContents = new Map<string, ModuleLessonContent>();
 
   async createOperationWithTasksAndBatches(
     params: CreateOperationWithTasksAndBatchesParams,
@@ -2772,8 +3017,9 @@ export class InMemoryStudioExamStore implements StudioExamStore {
       const taskDetail: OperationTaskDetail = {
         id: taskId,
         operationId: opId,
-        courseId: t.courseId,
-        moduleId: t.moduleId,
+        courseId: t.courseId ?? null,
+        moduleId: t.moduleId ?? null,
+        documentId: t.documentId ?? null,
         targetQuestionCount: t.targetQuestionCount,
         generatedQuestionCount: 0,
         status: "pending",
@@ -2785,8 +3031,9 @@ export class InMemoryStudioExamStore implements StudioExamStore {
       createdTasks.push({
         id: taskId,
         operationId: opId,
-        courseId: t.courseId,
-        moduleId: t.moduleId,
+        courseId: t.courseId ?? null,
+        moduleId: t.moduleId ?? null,
+        documentId: t.documentId ?? null,
         targetQuestionCount: t.targetQuestionCount,
         generatedQuestionCount: 0,
         status: "pending",
@@ -3024,6 +3271,7 @@ export class InMemoryStudioExamStore implements StudioExamStore {
         operationId: task.operationId,
         courseId: task.courseId,
         moduleId: task.moduleId,
+        documentId: task.documentId ?? null,
         targetQuestionCount: task.targetQuestionCount,
         generatedQuestionCount: task.generatedQuestionCount,
         status: task.status,
@@ -3044,6 +3292,16 @@ export class InMemoryStudioExamStore implements StudioExamStore {
 
   async getModuleLessonContent(moduleId: string): Promise<ModuleLessonContent> {
     const content = this.lessonContents.get(moduleId);
+    if (content) return content;
+    return {
+      lessons: [],
+      combinedMarkdown: "",
+      totalLength: 0,
+    };
+  }
+
+  async getDocumentChunkContent(documentId: string): Promise<ModuleLessonContent> {
+    const content = this.documentContents.get(documentId);
     if (content) return content;
     return {
       lessons: [],
@@ -3087,6 +3345,7 @@ export class InMemoryStudioExamStore implements StudioExamStore {
         batchId: batch.id,
         courseId: task.courseId,
         moduleId: task.moduleId,
+        documentId: task.documentId ?? null,
         patternId: q.patternId ?? null,
         patternVersion: q.patternVersion ?? null,
         questionIndex: q.questionIndex,
@@ -3381,6 +3640,102 @@ export class InMemoryStudioExamStore implements StudioExamStore {
       reenqueuedBatchesCount: reenqueuedBatchIds.length,
       reenqueuedBatchIds,
     };
+  }
+
+  async acquireOperationModelSlot(
+    operationId: string,
+    batchId: string,
+    leaseSeconds = 120,
+  ): Promise<
+    | { role: "pinned"; model: string }
+    | { role: "leader"; fencingToken: string }
+    | { role: "wait" }
+  > {
+    const op = this.operations.get(operationId);
+    if (!op) return { role: "leader", fencingToken: crypto.randomUUID() };
+    const cfg = op.config ?? {};
+    const existing =
+      typeof cfg.pinnedModel === "string" && cfg.pinnedModel.trim().length > 0
+        ? cfg.pinnedModel.trim()
+        : undefined;
+    if (existing) {
+      return { role: "pinned", model: existing };
+    }
+    const nowMs = Date.now();
+    const owner =
+      typeof cfg.pin_owner === "string" ? cfg.pin_owner.trim() : undefined;
+    const expiresAt =
+      typeof cfg.pin_exp === "string" || typeof cfg.pin_exp === "number"
+        ? Number(cfg.pin_exp)
+        : 0;
+    if (owner && owner !== batchId && Number.isFinite(expiresAt) && expiresAt > nowMs) {
+      return { role: "wait" };
+    }
+    const fencingToken = crypto.randomUUID();
+    op.config = {
+      ...cfg,
+      pin_owner: batchId,
+      pin_token: fencingToken,
+      pin_exp: String(nowMs + leaseSeconds * 1000),
+    };
+    return { role: "leader", fencingToken };
+  }
+
+  async pinOperationModel(
+    operationId: string,
+    model: string,
+    lockOwner?: { batchId: string; fencingToken: string },
+  ): Promise<string> {
+    const op = this.operations.get(operationId);
+    const trimmed = model.trim();
+    if (!op || !trimmed) return trimmed;
+    const existing =
+      typeof op.config?.pinnedModel === "string" && op.config.pinnedModel.trim().length > 0
+        ? op.config.pinnedModel.trim()
+        : undefined;
+    if (existing) {
+      return existing;
+    }
+    if (lockOwner) {
+      const currentOwner =
+        typeof op.config?.pin_owner === "string" ? op.config.pin_owner.trim() : undefined;
+      const currentToken =
+        typeof op.config?.pin_token === "string" ? op.config.pin_token.trim() : undefined;
+      if (currentOwner !== lockOwner.batchId || currentToken !== lockOwner.fencingToken) {
+        throw new FencingTokenStaleError(
+          "قفل انتخاب مدل منقضی شده یا توسط تلاش دیگری تصاحب شده است.",
+        );
+      }
+    }
+    const nextConfig: Record<string, unknown> = { ...(op.config ?? {}), pinnedModel: trimmed };
+    delete nextConfig.pin_owner;
+    delete nextConfig.pin_token;
+    delete nextConfig.pin_exp;
+    op.config = nextConfig;
+    return trimmed;
+  }
+
+  async releaseOperationModelLock(
+    operationId: string,
+    batchId: string,
+    fencingToken: string,
+  ): Promise<boolean> {
+    const op = this.operations.get(operationId);
+    if (!op || !op.config || typeof fencingToken !== "string" || !fencingToken.trim()) {
+      return false;
+    }
+    if (
+      op.config.pin_owner === batchId &&
+      op.config.pin_token === fencingToken.trim()
+    ) {
+      const nextConfig: Record<string, unknown> = { ...op.config };
+      delete nextConfig.pin_owner;
+      delete nextConfig.pin_token;
+      delete nextConfig.pin_exp;
+      op.config = nextConfig;
+      return true;
+    }
+    return false;
   }
 
   async repairPendingOperationPatterns(

@@ -203,28 +203,28 @@ describe("headerNavigation - getHeaderNavItems", () => {
     expect(items.map((i) => i.label)).toEqual([
       "خانه",
       "دوره‌ها",
-      "کلاس‌های من",
       "کتابخانه",
       "آزمون‌ها",
       "فلش‌کارت‌ها",
+      "دستیار ارائه",
     ]);
 
     expect(items.map((i) => i.to)).toEqual([
       "/home",
       "/courses",
-      "/classrooms",
       "/library",
       "/exams",
       "/flashcards",
+      "/presentations",
     ]);
 
     expect(items.map((i) => i.id)).toEqual([
       "home",
       "courses",
-      "classrooms",
       "library",
       "exams",
       "flashcards",
+      "presentations",
     ]);
   });
 
@@ -243,7 +243,6 @@ describe("headerNavigation - getHeaderNavItems", () => {
     const items = getHeaderNavItems(false);
     const home = items.find((i) => i.id === "home")!;
     const courses = items.find((i) => i.id === "courses")!;
-    const classrooms = items.find((i) => i.id === "classrooms")!;
     const library = items.find((i) => i.id === "library")!;
     const exams = items.find((i) => i.id === "exams")!;
     const flashcards = items.find((i) => i.id === "flashcards")!;
@@ -255,9 +254,6 @@ describe("headerNavigation - getHeaderNavItems", () => {
     expect(courses.isActive("/courses")).toBe(true);
     expect(courses.isActive("/courses/123")).toBe(true);
     expect(courses.isActive("/home")).toBe(false);
-
-    expect(classrooms.isActive("/classrooms")).toBe(true);
-    expect(classrooms.isActive("/classrooms/c1")).toBe(true);
 
     expect(library.isActive("/library")).toBe(true);
     expect(library.isActive("/library/all")).toBe(true);

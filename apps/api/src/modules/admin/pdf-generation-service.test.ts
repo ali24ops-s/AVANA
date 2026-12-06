@@ -12,11 +12,13 @@ import {
   toPersianDigits,
   stripDuplicateLeadingHeading,
   getEstedadFontBase64,
+  getInlinedKatexCss,
 } from "./pdf-template.js";
 import {
   renderSmilesToSvg,
   renderReactionSmilesToSvg,
 } from "./chemical-svg-renderer.js";
+import { extractPdfText } from "../documents/extraction/pdf-extractor.js";
 
 describe("PdfGenerationService", () => {
   it("successfully generates a valid non-empty A4 PDF buffer for a lesson", async () => {
@@ -856,7 +858,7 @@ onload="alert(2)"
         // 2. Subsequent list item is an independent sibling, completely outside KaTeX
         expect(listItems[1].querySelector(".katex-display")).toBeNull();
         expect(listItems[1].textContent?.trim()).toBe("آیتم بعدی در لیست اصلی");
-        expect(doc.querySelector("annotation")?.textContent).not.toContain("آیتم بعدی");
+        expect(doc.querySelector("annotation")?.textContent ?? "").not.toContain("آیتم بعدی");
       });
 
       it("2. correctly renders single-line display math inside nested lists while preserving hierarchy", () => {
@@ -897,8 +899,8 @@ onload="alert(2)"
         expect(topLevelLis[1].textContent?.trim()).toBe("سطح اول آیتم بعدی");
 
         // Ensure no subsequent Persian text is inside annotations
-        expect(doc.querySelector("annotation")?.textContent).not.toContain("توضیحات تکمیلی");
-        expect(doc.querySelector("annotation")?.textContent).not.toContain("سطح اول آیتم بعدی");
+        expect(doc.querySelector("annotation")?.textContent ?? "").not.toContain("توضیحات تکمیلی");
+        expect(doc.querySelector("annotation")?.textContent ?? "").not.toContain("سطح اول آیتم بعدی");
       });
 
       it("3. correctly renders single-line display math outside any list", () => {
@@ -918,7 +920,7 @@ $$E = mc^2$$
         const pElements = doc.querySelectorAll("p.content-p");
         expect(pElements.length).toBeGreaterThanOrEqual(2);
         expect(pElements[pElements.length - 1].textContent?.trim()).toBe("متن تشریحی پاراگراف بعد از فرمول.");
-        expect(doc.querySelector("annotation")?.textContent).not.toContain("متن تشریحی");
+        expect(doc.querySelector("annotation")?.textContent ?? "").not.toContain("متن تشریحی");
       });
 
       it("4. correctly renders multiline display math without interference", () => {
@@ -946,7 +948,7 @@ $$
         const nextP = pElements[pElements.length - 1];
         expect(nextP.textContent?.trim()).toBe("پاراگراف فارسی پس از فرمول چندخطی.");
         expect(katexEl!.contains(nextP)).toBe(false);
-        expect(doc.querySelector("annotation")?.textContent).not.toContain("پاراگراف فارسی");
+        expect(doc.querySelector("annotation")?.textContent ?? "").not.toContain("پاراگراف فارسی");
       });
 
       it("5. structurally verifies that formula in list item preserves DOM hierarchy and keeps Persian text and callouts outside KaTeX", () => {
@@ -1000,6 +1002,520 @@ $$
         expect(lessonHtml).toContain("box-sizing: border-box;");
         // Ensure no overflow-x: hidden is used for math display
         expect(lessonHtml).not.toContain("overflow-x: hidden !important;\n      page-break-inside: avoid;");
+      });
+    });
+
+    describe("Math, KaTeX, mhchem, and Unicode Mathematical Symbols Regression (PDF)", () => {
+      it("1. inlines KaTeX CSS and base64 woff2 fonts reliably without unreplaced font URLs", () => {
+        const css = getInlinedKatexCss();
+        expect(css.length).toBeGreaterThan(50000);
+        expect(css).toContain("data:font/woff2;base64,");
+        expect(css).not.toMatch(/url\((['"]?)fonts\//);
+      });
+
+      it("2. omits .katex-mathml and <math> so symbols like $M$ and $S$ never duplicate as (𝑀M) or (𝑆S)", () => {
+        const html = markdownToSafeHtml("مقدار ماده ای ($M$) که از واحد سطح مقطع ($S$) عبور می‌کند.");
+        const dom = new JSDOM(html);
+        const doc = dom.window.document;
+
+        expect(doc.querySelectorAll(".katex-mathml")).toHaveLength(0);
+        expect(doc.querySelectorAll("math")).toHaveLength(0);
+        expect(doc.querySelectorAll(".katex-html")).toHaveLength(2);
+        expect(doc.body.textContent).not.toContain("𝑀M");
+        expect(doc.body.textContent).not.toContain("𝑆S");
+      });
+
+      it("3. renders mhchem chemical formulas and reactions (\\ce{H2O}) without KaTeX error styling", () => {
+        const html = markdownToSafeHtml("آب با فرمول $\\ce{H2O}$ و واکنش $\\ce{2H2 + O2 -> 2H2O}$ تولید می‌شود.");
+        expect(html).not.toContain("#cc0000");
+        expect(html).not.toContain("\\ce");
+        expect(html).toContain("katex-html");
+      });
+
+      it("4. preserves direct Unicode Mathematical Alphanumeric Symbols (𝑀, 𝑆, 𝐹) and includes math font fallbacks", () => {
+        const html = renderLessonPdfHtml({
+          title: "نمادهای ریاضی یونیکد",
+          contentMarkdown: "نمادهای مستقیم 𝑀، 𝑆 و 𝐹 در کنار $F = m \\cdot a$ و $\\alpha, \\beta, \\mu, \\Delta$.",
+        });
+
+        expect(html).toContain("𝑀");
+        expect(html).toContain("𝑆");
+        expect(html).toContain("𝐹");
+        expect(html).toContain("Noto Sans Math");
+        expect(html).toContain("STIX Two Math");
+      });
+
+      it("5. generates a real PDF containing Persian text, inline/block formulas, fractions, powers, Greek symbols, mhchem, and Unicode math symbols", async () => {
+        const pdfBuffer = await defaultPdfGenerationService.generateLessonPdf({
+          title: "تست جامع فرمول‌های علمی و شیمیایی",
+          courseName: "شیمی و فیزیک پزشکی",
+          contentMarkdown: [
+            "مقدار ماده ای ($M$) که از واحد سطح مقطع ($S$) عبور می‌کند.",
+            "",
+            "قانون دوم نیوتن: $F = m \\cdot a$ و کسر و توان: $\\frac{x^2 + y^3}{\\sqrt{z}}$.",
+            "",
+            "نمادهای یونانی: $\\alpha$، $\\beta$، $\\mu$ و $\\Delta$ در یک پاراگراف فارسی.",
+            "",
+            "فرمول شیمیایی $\\ce{H2O}$ و واکنش شیمیایی $\\ce{2H2 + O2 -> 2H2O}$.",
+            "",
+            "نمادهای مستقیم یونیکد: 𝑀، 𝑆 و 𝐹.",
+            "",
+            "$$E = m c^2 + \\frac{1}{2} m v^2$$",
+          ].join("\n"),
+        });
+
+        expect(Buffer.isBuffer(pdfBuffer)).toBe(true);
+        expect(pdfBuffer.length).toBeGreaterThan(5000);
+        expect(pdfBuffer.subarray(0, 5).toString("utf-8")).toBe("%PDF-");
+      });
+    });
+
+    describe("Markdown Headings & Horizontal Rules Regression (HTML & PDF)", () => {
+      it("1. converts glued divider + heading (---### ۱. مقدمه‌ای) into a proper h3 without raw markers", () => {
+        const html = markdownToSafeHtml("---### ۱. مقدمه‌ای");
+        const dom = new JSDOM(html);
+        const h3 = dom.window.document.querySelector("h3.content-h3");
+
+        expect(h3).not.toBeNull();
+        expect(h3?.textContent).toBe("۱. مقدمه‌ای");
+        expect(html).not.toContain("---###");
+        expect(html).not.toContain("###");
+      });
+
+      it("2. renders standard heading (### ۱. مقدمه‌ای) as h3.content-h3", () => {
+        const html = markdownToSafeHtml("### ۱. مقدمه‌ای");
+        const dom = new JSDOM(html);
+        const h3 = dom.window.document.querySelector("h3.content-h3");
+
+        expect(h3).not.toBeNull();
+        expect(h3?.textContent).toBe("۱. مقدمه‌ای");
+      });
+
+      it("3. renders standalone ------- (including indented or with trailing ZWNJ) as hr.content-hr", () => {
+        const html = markdownToSafeHtml("پاراگراف اول\n\n-------\n\n    -------\n\n-------\u200c\n\nپاراگراف دوم");
+        const dom = new JSDOM(html);
+        const hrs = dom.window.document.querySelectorAll("hr.content-hr");
+
+        expect(hrs).toHaveLength(3);
+        expect(dom.window.document.body.textContent).not.toContain("-------");
+        expect(dom.window.document.querySelectorAll("pre")).toHaveLength(0);
+      });
+
+      it("4. renders valid --- between two paragraphs as hr.content-hr", () => {
+        const html = markdownToSafeHtml("پاراگراف اول\n\n---\n\nپاراگراف دوم");
+        const dom = new JSDOM(html);
+
+        expect(dom.window.document.querySelectorAll("hr.content-hr")).toHaveLength(1);
+        expect(dom.window.document.querySelectorAll("p.content-p")).toHaveLength(2);
+        expect(dom.window.document.body.textContent).not.toContain("---");
+      });
+
+      it("5. preserves hyphens and dashes inside normal prose without turning them into hr", () => {
+        const text = "این یک خط تیره - در متن عادی، بازه 10-20 و مکانیسم اثر دارو -- است.";
+        const html = markdownToSafeHtml(text);
+        const dom = new JSDOM(html);
+
+        expect(dom.window.document.querySelectorAll("hr")).toHaveLength(0);
+        expect(dom.window.document.querySelector("p.content-p")?.textContent).toBe(text);
+      });
+
+      it("6. strictly preserves ---### and ------- inside fenced and inline code blocks", () => {
+        const md = [
+          "```markdown",
+          "---### ۱. مقدمه‌ای",
+          "-------",
+          "---",
+          "```",
+          "",
+          "کد خطی `---### نمونه` و `-------` باید دست‌نخورده بماند.",
+        ].join("\n");
+
+        const html = markdownToSafeHtml(md);
+        const dom = new JSDOM(html);
+        const codeBlock = dom.window.document.querySelector("pre.content-code-block code");
+
+        expect(dom.window.document.querySelectorAll("hr")).toHaveLength(0);
+        expect(dom.window.document.querySelectorAll("h3")).toHaveLength(0);
+        expect(codeBlock?.textContent).toContain("---### ۱. مقدمه‌ای");
+        expect(codeBlock?.textContent).toContain("-------");
+        expect(html).toContain("---### نمونه");
+      });
+
+      it("7. renders Persian and English headings (including glued variants) properly", () => {
+        const md = [
+          "# عنوان اصلی فارسی",
+          "## English Subheading",
+          "---### بخش سوم فارسی",
+          "----## English Glued Section",
+        ].join("\n\n");
+
+        const html = markdownToSafeHtml(md);
+        const dom = new JSDOM(html);
+        const doc = dom.window.document;
+
+        expect(doc.querySelector("h1.content-h1")?.textContent).toBe("عنوان اصلی فارسی");
+        expect(Array.from(doc.querySelectorAll("h2.content-h2")).map((el) => el.textContent)).toEqual([
+          "English Subheading",
+          "English Glued Section",
+        ]);
+        expect(doc.querySelector("h3.content-h3")?.textContent).toBe("بخش سوم فارسی");
+        expect(doc.body.textContent).not.toContain("---###");
+        expect(doc.body.textContent).not.toContain("----##");
+      });
+
+      it("8. renders combined glued heading, GFM table, horizontal rule, and LaTeX math cleanly", () => {
+        const md = [
+          "---### ۱. جدول و فرمول دارویی",
+          "",
+          "| دارو | نیمه‌عمر |",
+          "|---|---|",
+          "| متفورمین | $t_{1/2} = 6.2\\text{ h}$ |",
+          "",
+          "-------",
+          "",
+          "$$CL = \\frac{0.693 \\cdot V_d}{t_{1/2}}$$",
+        ].join("\n");
+
+        const html = markdownToSafeHtml(md);
+        const dom = new JSDOM(html);
+        const doc = dom.window.document;
+
+        expect(doc.querySelector("h3.content-h3")?.textContent).toBe("۱. جدول و فرمول دارویی");
+        expect(doc.querySelectorAll("table.content-table")).toHaveLength(1);
+        expect(doc.querySelectorAll("hr.content-hr")).toHaveLength(1);
+        expect(doc.querySelectorAll(".katex-display")).toHaveLength(1);
+        expect(doc.body.textContent).not.toContain("---###");
+        expect(doc.body.textContent).not.toContain("-------");
+      });
+
+      it("9. generates a real PDF without raw ---### or ------- markdown markers in extracted PDF text", async () => {
+        const pdfBuffer = await defaultPdfGenerationService.generateLessonPdf({
+          title: "آزمون رگرسیون مارک‌داون در PDF",
+          courseName: "فارماکولوژی بالینی",
+          contentMarkdown: [
+            "---### ۱. مقدمه‌ای",
+            "",
+            "پاراگراف اول با خط تیره - و بازه 10-20.",
+            "",
+            "-------",
+            "",
+            "پاراگراف دوم پس از جداکننده.",
+            "",
+            "---",
+            "",
+            "### ۲. جدول و فرمول",
+            "",
+            "| شاخص | مقدار |",
+            "|---|---|",
+            "| غلظت | $C_{max}$ |",
+            "",
+            "$$E = mc^2$$",
+          ].join("\n"),
+        });
+
+        expect(Buffer.isBuffer(pdfBuffer)).toBe(true);
+        expect(pdfBuffer.subarray(0, 5).toString("utf-8")).toBe("%PDF-");
+
+        const extracted = extractPdfText(pdfBuffer);
+        const extractedText = extracted.pages.map((p) => p.rawText).join("\n");
+        expect(extractedText).not.toContain("---###");
+        expect(extractedText).not.toContain("-------");
+        expect(extractedText).not.toMatch(/(?:^|\s)###(?:\s|$)/);
+      });
+
+      it("10. converts n---, ---_---, and ---___--- to <hr> in HTML and omits raw markers in PDF while preserving code, math, and identifiers", async () => {
+        const md = [
+          "پاراگراف اول با n-hexane و var_name---value.",
+          "",
+          "n---",
+          "",
+          "پاراگراف دوم.",
+          "",
+          "---_---",
+          "",
+          "پاراگراف سوم.",
+          "",
+          "---___---",
+          "",
+          "پاراگراف چهارم با --- و ___ و *** استاندارد:",
+          "",
+          "---",
+          "",
+          "___",
+          "",
+          "***",
+          "",
+          "```text",
+          "n---",
+          "---_---",
+          "```",
+          "",
+          "کد خطی `n---` و `---_---` و فرمول $x_{n} - y$.",
+        ].join("\n");
+
+        const html = markdownToSafeHtml(md);
+        const dom = new JSDOM(html);
+        const doc = dom.window.document;
+
+        expect(doc.querySelectorAll("hr.content-hr")).toHaveLength(6);
+        expect(doc.querySelector("pre.content-code-block code")?.textContent).toContain("n---");
+        expect(doc.querySelector("pre.content-code-block code")?.textContent).toContain("---_---");
+        expect(html).toContain("n-hexane");
+        expect(html).toContain("var_name---value");
+
+        const pdfBuffer = await defaultPdfGenerationService.generateLessonPdf({
+          title: "آزمون رگرسیون جداکننده‌های معیوب در PDF",
+          courseName: "شیمی دارویی",
+          contentMarkdown: [
+            "پاراگراف اول با n-hexane و var_name---value.",
+            "",
+            "n---",
+            "",
+            "پاراگراف دوم.",
+            "",
+            "---_---",
+            "",
+            "پاراگراف سوم.",
+            "",
+            "---___---",
+            "",
+            "پاراگراف چهارم.",
+          ].join("\n"),
+        });
+
+        expect(Buffer.isBuffer(pdfBuffer)).toBe(true);
+        expect(pdfBuffer.subarray(0, 5).toString("utf-8")).toBe("%PDF-");
+        const extracted = extractPdfText(pdfBuffer);
+        const extractedText = extracted.pages.map((p) => p.rawText).join("\n");
+        expect(extractedText).not.toContain("n---");
+        expect(extractedText).not.toContain("---_---");
+        expect(extractedText).not.toContain("---___---");
+      });
+
+      it("11. maintains semantic parity between Web ReactMarkdown and PDF markdownToSafeHtml for horizontal rules, headings, tables, code, and math", async () => {
+        const React = await import("react");
+        const ReactDOMServer = await import("react-dom/server");
+        const { default: ReactMarkdown } = await import("react-markdown");
+        const { default: remarkGfm } = await import("remark-gfm");
+        const { default: remarkMath } = await import("remark-math");
+        const { default: rehypeKatex } = await import("rehype-katex");
+        const { normalizeRichContent, remarkLessonCallouts } = await import("@avana/domain");
+
+        const sample = [
+          "پاراگراف فارسی با English text",
+          "---",
+          "پاراگراف دوم",
+          "",
+          "---",
+          "## تیتر بخش",
+          "",
+          "    ***",
+          "",
+          "\u200C___\u200F",
+          "",
+          "---",
+          "---",
+          "",
+          "| دارو | دوز |",
+          "| --- | --- |",
+          "| Aspirin | 81 mg |",
+          "",
+          "```markdown",
+          "پاراگراف داخل کد",
+          "---",
+          "```",
+          "",
+          "$$E = mc^2$$",
+        ].join("\n");
+
+        const pdfHtml = markdownToSafeHtml(sample);
+        const webNormalized = normalizeRichContent(sample);
+        const webHtml = ReactDOMServer.renderToStaticMarkup(
+          React.createElement(ReactMarkdown as any, {
+            remarkPlugins: [remarkGfm, remarkMath, remarkLessonCallouts],
+            rehypePlugins: [[rehypeKatex, { throwOnError: false, strict: false }]],
+            children: webNormalized,
+          }),
+        );
+
+        const pdfDoc = new JSDOM(pdfHtml).window.document;
+        const webDoc = new JSDOM(webHtml).window.document;
+
+        expect(pdfDoc.querySelectorAll("hr")).toHaveLength(webDoc.querySelectorAll("hr").length);
+        expect(pdfDoc.querySelectorAll("hr")).toHaveLength(5);
+        expect(pdfDoc.querySelectorAll("h2")).toHaveLength(webDoc.querySelectorAll("h2").length);
+        expect(pdfDoc.querySelectorAll("h2")).toHaveLength(1);
+        expect(pdfDoc.querySelectorAll("table")).toHaveLength(webDoc.querySelectorAll("table").length);
+        expect(pdfDoc.querySelectorAll("pre")).toHaveLength(webDoc.querySelectorAll("pre").length);
+        expect(pdfDoc.querySelectorAll(".katex-display")).toHaveLength(
+          webDoc.querySelectorAll(".katex-display").length,
+        );
+      });
+
+      it("12. renders all 10 required KaTeX formula categories (fractions, nested, radicals, integral/sigma, sub+sup, mhchem, wide, inline Persian, display, table) in HTML & real PDF without errors", async () => {
+        const md = [
+          "$$\\frac{a}{b}$$",
+          "",
+          "$$\\frac{1}{1+\\frac{a}{b}}$$",
+          "",
+          "$$\\sqrt{x^2+y^2}$$",
+          "",
+          "$$\\int_0^\\infty e^{-x^2}\\,dx = \\sum_{n=0}^{\\infty} \\frac{(-1)^n}{n!(2n+1)}$$",
+          "",
+          "$$x_{i,j}^{n+1} + C_{\\max}^{2+}$$",
+          "",
+          "$$\\ce{H2O + CO2 <=> H2CO3}$$",
+          "",
+          "$$\\text{CL}_{\\text{total}} = \\frac{k_1 \\cdot V_1 + k_2 \\cdot V_2 + k_3 \\cdot V_3 + k_4 \\cdot V_4 + k_5 \\cdot V_5 + k_6 \\cdot V_6 + k_7 \\cdot V_7}{1 + K_a \\cdot C_1 + K_b \\cdot C_2 + K_c \\cdot C_3 + K_d \\cdot C_4 + K_e \\cdot C_5}$$",
+          "",
+          "در متن فارسی فرمول خطی $\\frac{C_0}{2}$ و $t_{1/2}$ قرار دارد.",
+          "",
+          "| دارو | فرمول |",
+          "| --- | --- |",
+          "| متفورمین | $t_{1/2} = \\frac{0.693 \\cdot V_d}{CL}$ |",
+        ].join("\n");
+
+        const html = markdownToSafeHtml(md);
+        const dom = new JSDOM(html);
+        const doc = dom.window.document;
+
+        expect(doc.querySelectorAll(".katex-error")).toHaveLength(0);
+        expect(doc.querySelectorAll(".katex-display")).toHaveLength(7);
+        expect(doc.querySelectorAll(".mfrac").length).toBeGreaterThanOrEqual(7);
+        expect(doc.querySelectorAll(".sqrt").length).toBeGreaterThanOrEqual(1);
+        expect(doc.querySelectorAll("table .katex")).toHaveLength(1);
+
+        const pdfBuffer = await defaultPdfGenerationService.generateLessonPdf({
+          title: "آزمون ماتریس فرمول‌های ریاضی و شیمیایی",
+          courseName: "فارماکوکینتیک",
+          contentMarkdown: md,
+        });
+        expect(Buffer.isBuffer(pdfBuffer)).toBe(true);
+        expect(pdfBuffer.subarray(0, 5).toString("utf-8")).toBe("%PDF-");
+      });
+
+      it("13. renders multi-page table with thead header repetition, blockquote HR, and clean PDF borders", async () => {
+        const rows = Array.from({ length: 42 }, (_, i) => `| داروی شماره ${i + 1} | دوز ${i + 10} mg | $C_{max} = ${i + 1}$ |`).join("\n");
+        const md = [
+          "جدول طولانی چندصفحه‌ای:",
+          "",
+          "| نام دارو | دوز استاندارد | فرمول |",
+          "| --- | --- | --- |",
+          rows,
+          "",
+          "---",
+          "",
+          "> نقل‌قول قبل از خط جداکننده",
+          "> ---",
+          "> ادامه نقل‌قول",
+        ].join("\n");
+
+        const html = renderLessonPdfHtml({
+          title: "آزمون جدول چندصفحه‌ای و خط نقل‌قول",
+          courseName: "فارماکولوژی",
+          contentMarkdown: md,
+        });
+
+        expect(html).toContain("display: table-header-group;");
+        expect(html).toContain("@media print {\n      .table-container {\n        overflow-x: visible !important;\n      }\n    }");
+
+        const dom = new JSDOM(html);
+        const doc = dom.window.document;
+        expect(doc.querySelectorAll("table.content-table tbody tr")).toHaveLength(42);
+        expect(doc.querySelectorAll("blockquote.content-blockquote hr.content-hr")).toHaveLength(1);
+        expect(doc.querySelectorAll("hr.content-hr")).toHaveLength(2);
+
+        const pdfBuffer = await defaultPdfGenerationService.generateLessonPdf({
+          title: "آزمون جدول چندصفحه‌ای و خط نقل‌قول",
+          courseName: "فارماکولوژی",
+          contentMarkdown: md,
+        });
+        expect(Buffer.isBuffer(pdfBuffer)).toBe(true);
+        expect(pdfBuffer.subarray(0, 5).toString("utf-8")).toBe("%PDF-");
+        const extracted = extractPdfText(pdfBuffer);
+        expect(extracted.pages.length).toBeGreaterThanOrEqual(3);
+      });
+
+      it("14. comprehensive Phase 4 regression & Web/PDF parity across headings, Persian/English, HR, blockquote, RTL/LTR tables, LaTeX, mhchem, lists, code, and line breaks", async () => {
+        const React = await import("react");
+        const ReactDOMServer = await import("react-dom/server");
+        const { default: ReactMarkdown } = await import("react-markdown");
+        const { default: remarkGfm } = await import("remark-gfm");
+        const { default: remarkMath } = await import("remark-math");
+        const { default: rehypeKatex } = await import("rehype-katex");
+        const { normalizeRichContent, remarkLessonCallouts } = await import("@avana/domain");
+
+        const comprehensiveMd = [
+          "# تیتر اصلی درسنامه",
+          "",
+          "## بخش اول: Clinical Pharmacology",
+          "",
+          "این متن فارسی با کلمات English ترکیب شده است.",
+          "این خط دوم با شکست خط عمدی  ",
+          "و ادامه در خط سوم است.",
+          "",
+          "---",
+          "",
+          "> **نکته بالینی:** دوز دارو باید بر اساس کلیرانس کلیوی تنظیم شود.",
+          "> ---",
+          "> ادامه نقل‌قول پس از جداکننده.",
+          "",
+          "| دارو | دوز |",
+          "| --- | --- |",
+          "| متفورمین | 500 mg |",
+          "",
+          "| Drug | Dose |",
+          "| :--- | :--- |",
+          "| Aspirin | 81 mg |",
+          "",
+          "1. مورد شماره‌دار اول",
+          "2. مورد شماره‌دار دوم",
+          "",
+          "- مورد بولت‌دار اول",
+          "- مورد بولت‌دار دوم",
+          "",
+          "فرمول شیمیایی $\\ce{H2O}$ و معادله:",
+          "",
+          "$$CL = \\frac{0.693 \\cdot V_d}{t_{1/2}}$$",
+          "",
+          "```ts",
+          "const dose = 500;",
+          "// --- inside code ---",
+          "```",
+        ].join("\n");
+
+        const pdfHtml = renderLessonPdfHtml({
+          title: "آزمون جامع فاز ۴",
+          contentMarkdown: comprehensiveMd,
+        });
+        expect(pdfHtml).toContain("white-space: pre-line;");
+        expect(pdfHtml).toContain("white-space: normal;");
+
+        const pdfBodyHtml = markdownToSafeHtml(comprehensiveMd);
+        const webNormalized = normalizeRichContent(comprehensiveMd);
+        const webHtml = ReactDOMServer.renderToStaticMarkup(
+          React.createElement(ReactMarkdown as any, {
+            remarkPlugins: [remarkGfm, remarkMath, remarkLessonCallouts],
+            rehypePlugins: [[rehypeKatex, { throwOnError: false, strict: false }]],
+            children: webNormalized,
+          }),
+        );
+
+        const pdfDoc = new JSDOM(pdfBodyHtml).window.document;
+        const webDoc = new JSDOM(webHtml).window.document;
+
+        expect(pdfDoc.querySelectorAll("h1")).toHaveLength(webDoc.querySelectorAll("h1").length);
+        expect(pdfDoc.querySelectorAll("h2")).toHaveLength(webDoc.querySelectorAll("h2").length);
+        expect(pdfDoc.querySelectorAll("hr")).toHaveLength(webDoc.querySelectorAll("hr").length);
+        expect(pdfDoc.querySelectorAll("table")).toHaveLength(webDoc.querySelectorAll("table").length);
+        expect(pdfDoc.querySelectorAll("ol")).toHaveLength(webDoc.querySelectorAll("ol").length);
+        expect(pdfDoc.querySelectorAll("ul")).toHaveLength(webDoc.querySelectorAll("ul").length);
+        expect(pdfDoc.querySelectorAll("pre")).toHaveLength(webDoc.querySelectorAll("pre").length);
+        expect(pdfDoc.querySelectorAll("br")).toHaveLength(webDoc.querySelectorAll("br").length);
+        expect(pdfDoc.querySelectorAll(".katex-display")).toHaveLength(
+          webDoc.querySelectorAll(".katex-display").length,
+        );
+        expect(pdfDoc.querySelectorAll(".katex-error")).toHaveLength(0);
       });
     });
   });

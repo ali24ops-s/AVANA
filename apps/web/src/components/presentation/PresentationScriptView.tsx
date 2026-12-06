@@ -1,26 +1,24 @@
-import React, { useState } from "react";
+import React, { useState, useEffect } from "react";
 import {
-  Mic,
   Copy,
   Check,
-  Sparkles,
   Wand2,
   RefreshCw,
   Clock,
   Edit3,
-  CheckCircle2,
-  AlertCircle,
-  BookOpen,
-  Filter,
+  AlertTriangle,
 } from "lucide-react";
 import type { PresentationSlideResource } from "@avana/contracts";
 import type { PresentationSpeakerContent } from "@avana/domain";
-import { Button, Badge, Alert } from "../ui/index.js";
+import { Button, Badge } from "../ui/index.js";
 import {
   toPersianDigits,
   formatDurationSeconds,
   splitSpeechTextIntoParagraphs,
   formatSpeechText,
+  resolvePresentationSlideDraftState,
+  savePresentationSpeechDraft,
+  clearPresentationSpeechDraft,
 } from "./presentation-utils.js";
 import { useUpdatePresentationSlide } from "../../hooks/usePresentation.js";
 
@@ -52,14 +50,42 @@ export const PresentationScriptView: React.FC<PresentationScriptViewProps> = ({
   const [savedSlideId, setSavedSlideId] = useState<string | null>(null);
   const [copiedSlideId, setCopiedSlideId] = useState<string | null>(null);
   const [copiedAll, setCopiedAll] = useState(false);
+  const [, setDraftRevision] = useState(0);
 
-  const sortedSlides = [...slides].sort((a, b) => a.slide_index - b.slide_index);
-
-  const filteredSlides = sortedSlides.filter((slide) => {
+  const getSlideBaselineText = (slide: PresentationSlideResource): string => {
     const speech =
       slide.speech_content ??
       ((slide.extraction_metadata?.speechContent as PresentationSpeakerContent) || null);
-    const hasSpeech = Boolean(speech?.speechText || slide.speaker_notes);
+    return slide.speaker_notes?.trim() || speech?.speechText?.trim() || "";
+  };
+
+  const getSlideDraftState = (slide: PresentationSlideResource) =>
+    resolvePresentationSlideDraftState({
+      projectId,
+      slideId: slide.id,
+      baselineText: getSlideBaselineText(slide),
+      slideUpdatedAt: slide.updated_at,
+      hasSavedSpeakerNotes: Boolean(slide.speaker_notes?.trim()),
+    });
+
+  const sortedSlides = [...slides].sort((a, b) => a.slide_index - b.slide_index);
+
+  const hasAnyDirtyDraft = sortedSlides.some((s) => getSlideDraftState(s).isDirtyDraft);
+
+  useEffect(() => {
+    if (!hasAnyDirtyDraft) return;
+    const handleBeforeUnload = (e: BeforeUnloadEvent) => {
+      e.preventDefault();
+      e.returnValue = "تغییرات ذخیره‌نشده‌ای در متن ارائه وجود دارد. آیا از خروج اطمینان دارید؟";
+      return e.returnValue;
+    };
+    window.addEventListener("beforeunload", handleBeforeUnload);
+    return () => window.removeEventListener("beforeunload", handleBeforeUnload);
+  }, [hasAnyDirtyDraft]);
+
+  const filteredSlides = sortedSlides.filter((slide) => {
+    const { effectiveText } = getSlideDraftState(slide);
+    const hasSpeech = Boolean(effectiveText.trim());
     if (filterMode === "unwritten") {
       return !hasSpeech;
     }
@@ -67,11 +93,29 @@ export const PresentationScriptView: React.FC<PresentationScriptViewProps> = ({
   });
 
   const handleStartEdit = (slide: PresentationSlideResource) => {
-    const speech =
-      slide.speech_content ??
-      ((slide.extraction_metadata?.speechContent as PresentationSpeakerContent) || null);
+    const { effectiveText } = getSlideDraftState(slide);
     setEditingSlideId(slide.id);
-    setEditText(speech?.speechText || slide.speaker_notes || "");
+    setEditText(effectiveText);
+  };
+
+  const handleEditChange = (slide: PresentationSlideResource, value: string) => {
+    setEditText(value);
+    const baseline = getSlideBaselineText(slide);
+    if (value.trim() !== baseline.trim()) {
+      savePresentationSpeechDraft(projectId, slide.id, value, slide.updated_at);
+    } else {
+      clearPresentationSpeechDraft(projectId, slide.id);
+    }
+  };
+
+  const handleDiscardConflictDraft = (slide: PresentationSlideResource) => {
+    clearPresentationSpeechDraft(projectId, slide.id);
+    setDraftRevision((r) => r + 1);
+  };
+
+  const handleRestoreConflictDraft = (slide: PresentationSlideResource, draftText: string) => {
+    savePresentationSpeechDraft(projectId, slide.id, draftText, slide.updated_at);
+    setDraftRevision((r) => r + 1);
   };
 
   const handleSaveEdit = async (slide: PresentationSlideResource) => {
@@ -86,8 +130,9 @@ export const PresentationScriptView: React.FC<PresentationScriptViewProps> = ({
         },
       });
 
-      setSavedSlideId(slide.id);
+      clearPresentationSpeechDraft(projectId, slide.id);
       setEditingSlideId(null);
+      setSavedSlideId(slide.id);
       setTimeout(() => setSavedSlideId(null), 3000);
     } catch {
       // Error handled by mutation
@@ -107,10 +152,7 @@ export const PresentationScriptView: React.FC<PresentationScriptViewProps> = ({
   const handleCopyEntireScript = async () => {
     const fullScript = sortedSlides
       .map((s) => {
-        const speech =
-          s.speech_content ??
-          ((s.extraction_metadata?.speechContent as PresentationSpeakerContent) || null);
-        const rawText = speech?.speechText || s.speaker_notes;
+        const { effectiveText: rawText } = getSlideDraftState(s);
         const text = rawText ? formatSpeechText(rawText) : "(متنی برای این اسلاید ثبت نشده است)";
         return `[اسلاید ${s.slide_index}: ${s.title || "بدون عنوان"}]\n${text}\n`;
       })
@@ -182,7 +224,13 @@ export const PresentationScriptView: React.FC<PresentationScriptViewProps> = ({
           const speech =
             slide.speech_content ??
             ((slide.extraction_metadata?.speechContent as PresentationSpeakerContent) || null);
-          const hasSpeech = Boolean(speech?.speechText || slide.speaker_notes);
+          const {
+            effectiveText,
+            isDirtyDraft: isDraft,
+            hasServerConflict,
+            conflictDraftText,
+          } = getSlideDraftState(slide);
+          const hasSpeech = Boolean(effectiveText.trim());
           const isThisGenerating = generatingSlideId === slide.id;
           const statusMeta = (slide.extraction_metadata?.generationStatus as string) || "draft";
           const isFailed = statusMeta === "failed";
@@ -224,6 +272,12 @@ export const PresentationScriptView: React.FC<PresentationScriptViewProps> = ({
                     </span>
                   )}
 
+                  {isDraft && (
+                    <Badge variant="warning" size="sm" className="text-[10px]">
+                      پیش‌نویس ذخیره‌نشده
+                    </Badge>
+                  )}
+
                   {isThisGenerating ? (
                     <Badge variant="primary" size="sm" className="text-[10px]">
                       <span className="flex items-center gap-1">
@@ -249,6 +303,38 @@ export const PresentationScriptView: React.FC<PresentationScriptViewProps> = ({
 
               {/* Card Body */}
               <div className="p-4 sm:p-5 space-y-3.5">
+                {/* Server Conflict Banner when stale draft is older than server updated_at */}
+                {hasServerConflict && conflictDraftText !== null && (
+                  <div className="p-3 rounded-xl bg-amber-50 border border-amber-200 flex flex-col sm:flex-row sm:items-center justify-between gap-2 text-xs">
+                    <div className="flex items-center gap-2 text-amber-900 font-medium">
+                      <AlertTriangle className="w-4 h-4 text-amber-600 shrink-0" />
+                      <span>
+                        نسخه جدیدتری روی سرور ذخیره شده است و پیش‌نویس محلی قدیمی‌تر است.
+                      </span>
+                    </div>
+                    <div className="flex items-center gap-1.5 shrink-0">
+                      <Button
+                        type="button"
+                        variant="outline"
+                        size="sm"
+                        onClick={() => handleDiscardConflictDraft(slide)}
+                        className="text-[11px] bg-white border-amber-300 text-amber-900"
+                      >
+                        استفاده از نسخه سرور
+                      </Button>
+                      <Button
+                        type="button"
+                        variant="ghost"
+                        size="sm"
+                        onClick={() => handleRestoreConflictDraft(slide, conflictDraftText)}
+                        className="text-[11px] text-amber-800 hover:bg-amber-100"
+                      >
+                        بازگردانی پیش‌نویس من
+                      </Button>
+                    </div>
+                  </div>
+                )}
+
                 {/* Raw text preview */}
                 {slide.raw_text && (
                   <div className="text-[11px] text-slate-500 bg-slate-50 p-2.5 rounded-xl border border-slate-100 line-clamp-2">
@@ -262,7 +348,7 @@ export const PresentationScriptView: React.FC<PresentationScriptViewProps> = ({
                   <div className="space-y-2">
                     <textarea
                       value={editText}
-                      onChange={(e) => setEditText(e.target.value)}
+                      onChange={(e) => handleEditChange(slide, e.target.value)}
                       rows={5}
                       className="w-full text-xs sm:text-sm font-medium p-3 rounded-xl border border-[#008080] focus:outline-hidden focus:ring-1 focus:ring-[#008080] leading-relaxed text-slate-800 bg-[#008080]/5"
                       placeholder="متن سخنرانی این اسلاید..."
@@ -290,34 +376,17 @@ export const PresentationScriptView: React.FC<PresentationScriptViewProps> = ({
                     </div>
                   </div>
                 ) : hasSpeech ? (
-                  <div className="space-y-3">
-                    <div className="p-3.5 sm:p-4 rounded-xl bg-[#008080]/5 border border-[#008080]/15">
-                      <div className="space-y-3 sm:space-y-3.5">
-                        {splitSpeechTextIntoParagraphs(speech?.speechText || slide.speaker_notes).map((para, idx) => (
-                          <p
-                            key={idx}
-                            className="text-xs sm:text-sm font-medium text-slate-800 leading-relaxed text-justify selection:bg-[#008080]/20 whitespace-pre-line"
-                          >
-                            {para}
-                          </p>
-                        ))}
-                      </div>
+                  <div className="p-3.5 sm:p-4 rounded-xl bg-[#008080]/5 border border-[#008080]/15">
+                    <div className="space-y-3 sm:space-y-3.5">
+                      {splitSpeechTextIntoParagraphs(effectiveText).map((para, idx) => (
+                        <p
+                          key={idx}
+                          className="text-xs sm:text-sm font-medium text-slate-800 leading-relaxed text-justify selection:bg-[#008080]/20 whitespace-pre-line"
+                        >
+                          {para}
+                        </p>
+                      ))}
                     </div>
-
-                    {/* Key points if available */}
-                    {speech?.keyPoints && speech.keyPoints.length > 0 && (
-                      <div className="flex flex-wrap gap-1.5 pt-1">
-                        {speech.keyPoints.map((point, pIdx) => (
-                          <span
-                            key={pIdx}
-                            className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-slate-100 text-slate-700 text-[11px] font-medium"
-                          >
-                            <span className="w-1.5 h-1.5 rounded-full bg-[#008080]" />
-                            {point}
-                          </span>
-                        ))}
-                      </div>
-                    )}
                   </div>
                 ) : (
                   <div className="py-6 text-center space-y-2 bg-slate-50/50 rounded-xl border border-dashed border-slate-200">
@@ -359,7 +428,7 @@ export const PresentationScriptView: React.FC<PresentationScriptViewProps> = ({
                         onClick={() =>
                           handleCopySingle(
                             slide.id,
-                            speech?.speechText || slide.speaker_notes || "",
+                            effectiveText,
                           )
                         }
                         className="text-xs text-slate-500 hover:text-slate-800"

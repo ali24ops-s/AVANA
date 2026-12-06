@@ -16,10 +16,18 @@ import type {
   PresentationReferenceListResponse,
   CreatePresentationReferenceRequest,
   UpdatePresentationReferenceRequest,
+  LookupPresentationReferenceRequest,
+  LookupPresentationReferenceResponse,
 } from "@avana/contracts";
 import type { AuthMiddlewareDeps } from "../../http/authMiddleware.js";
 import { makeAuthMiddleware } from "../../http/authMiddleware.js";
 import type { PresentationReferenceService } from "./presentation-reference-service.js";
+import {
+  ScientificArticleLookupService,
+  normalizeAndValidateDoi,
+  normalizeAndValidatePmid,
+} from "./scientific-article-lookup-service.js";
+import { AttemptRateLimiter } from "../studio/public-quiz-routes.js";
 import type { StorageProvider } from "../storage/storage-provider.js";
 import { isPdf } from "../documents/extraction/pdf-extractor.js";
 import { selectExtractor } from "../documents/extraction/extractor-registry.js";
@@ -29,6 +37,7 @@ export interface PresentationReferenceRouteOptions {
   sessionService: AuthMiddlewareDeps["sessionService"];
   userStore: AuthMiddlewareDeps["userStore"];
   storageProvider?: StorageProvider;
+  articleLookupService?: ScientificArticleLookupService;
 }
 
 // Magic bytes for ZIP packages (DOCX / OpenXML): 'PK\x03\x04'
@@ -57,6 +66,13 @@ export const presentationReferenceRoutes: FastifyPluginAsync<
   PresentationReferenceRouteOptions
 > = async (app, opts) => {
   const { sessionService, userStore, service } = opts;
+  const articleLookupService =
+    opts.articleLookupService ?? new ScientificArticleLookupService();
+  const lookupRateLimiter = new AttemptRateLimiter(10, 60_000, 5000);
+  app.addHook("onClose", (_instance, done) => {
+    lookupRateLimiter.destroy();
+    done();
+  });
   const { requireAuth } = makeAuthMiddleware({ sessionService, userStore });
 
   function getActor(request: unknown): Actor {
@@ -113,6 +129,106 @@ export const presentationReferenceRoutes: FastifyPluginAsync<
       };
 
       return reply.status(201).send(response);
+    },
+  );
+
+  // 1a. POST /v1/presentation/projects/:projectId/references/lookup
+  // Lookup authoritative article metadata from Crossref (DOI) or NCBI (PubMed)
+  app.post<{
+    Params: { projectId: string };
+    Body: LookupPresentationReferenceRequest;
+  }>(
+    "/v1/presentation/projects/:projectId/references/lookup",
+    { preHandler: [requireAuth] },
+    async (request, reply) => {
+      const actor = getActor(request);
+      const projectId = asPresentationProjectId(request.params.projectId);
+      const body = request.body;
+
+      if (!body || (body.type !== "doi" && body.type !== "pubmed") || !body.identifier?.trim()) {
+        throw new DomainError(
+          "bad_request",
+          "لطفاً نوع شناسه (DOI یا PubMed) و مقدار آن را وارد کنید.",
+        );
+      }
+
+      // Validate and normalize identifier before checking duplicates or calling external APIs
+      const normalizedIdentifier =
+        body.type === "doi"
+          ? normalizeAndValidateDoi(body.identifier)
+          : normalizeAndValidatePmid(body.identifier);
+
+      // Fast pre-check for duplicate identifier in project (also enforces write access)
+      const isIdentifierDuplicate = await service.hasDuplicateInProject(
+        actor,
+        projectId,
+        {
+          type: body.type,
+          title: normalizedIdentifier,
+          sourceIdentifier: normalizedIdentifier,
+        },
+        "write",
+      );
+      if (isIdentifierDuplicate) {
+        throw new DomainError(
+          "conflict",
+          "این مقاله قبلاً در منابع این پروژه ثبت شده است.",
+        );
+      }
+
+      // Per-user rate limit (10 requests/min) enforced after validation & auth so invalid requests do not consume quota
+      const rateLimitKey = `presentation_ref_lookup_${actor.userId}`;
+      if (lookupRateLimiter.checkLimit(rateLimitKey)) {
+        throw new DomainError(
+          "too_many_requests",
+          "تعداد درخواست‌های دریافت اطلاعات مقاله بیش از حد مجاز است. لطفاً یک دقیقه دیگر دوباره تلاش کنید.",
+        );
+      }
+      lookupRateLimiter.record(rateLimitKey);
+
+      const article = await articleLookupService.lookup({
+        type: body.type,
+        identifier: normalizedIdentifier,
+      });
+
+      // Cross-identifier duplicate check (e.g. PMID returns a DOI already present in project)
+      const isCrossDuplicate = await service.hasDuplicateInProject(
+        actor,
+        projectId,
+        {
+          type: body.type,
+          title: article.title,
+          sourceIdentifier: normalizedIdentifier,
+          bibliographicMetadata: {
+            doi: article.doi ?? undefined,
+            pmid: article.pmid ?? undefined,
+          },
+        },
+        "write",
+      );
+      if (isCrossDuplicate) {
+        throw new DomainError(
+          "conflict",
+          "این مقاله قبلاً در منابع این پروژه ثبت شده است.",
+        );
+      }
+
+      const response: LookupPresentationReferenceResponse = {
+        article: {
+          title: article.title,
+          authors: article.authors,
+          year: article.year,
+          journal: article.journal,
+          doi: article.doi,
+          pmid: article.pmid,
+          url: article.url,
+          abstract: article.abstract,
+          source_provider: article.sourceProvider,
+          has_abstract: article.hasAbstract,
+        },
+      };
+
+      return reply.status(200).send(response);
     },
   );
 

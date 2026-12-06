@@ -2,7 +2,9 @@ import { describe, it, expect, vi, beforeEach } from "vitest";
 import { render, screen, fireEvent, waitFor } from "@testing-library/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { DocumentUploader } from "../components/documents/DocumentUploader.js";
+import { DocumentStatusCard } from "../components/documents/DocumentStatusCard.js";
 import { CourseDocumentsView } from "../components/documents/CourseDocumentsView.js";
+import type { DocumentResource } from "@avana/contracts";
 
 const createTestQueryClient = () =>
   new QueryClient({
@@ -562,5 +564,415 @@ describe("Document Ingestion Views", () => {
     // 1 pack delete button and 1 file delete button
     expect(screen.getByTitle("حذف پک")).toBeDefined();
     expect(screen.getByTitle("حذف سند")).toBeDefined();
+  });
+
+  it("supports selecting and drag-and-dropping all expected audio formats in DocumentUploader", async () => {
+    const queryClient = createTestQueryClient();
+    render(
+      <QueryClientProvider client={queryClient}>
+        <DocumentUploader
+          organizationId={mockOrgId}
+          courseId={mockCourseId}
+        />
+      </QueryClientProvider>,
+    );
+
+    const fileInput = document.querySelector('input[type="file"]') as HTMLInputElement;
+    expect(fileInput).toBeDefined();
+    const accept = fileInput.getAttribute("accept") ?? "";
+    for (const ext of [".pdf", ".docx", ".doc", ".pptx", ".ppt", ".mp3", ".m4a", ".wav", ".aac", ".ogg", ".flac", ".webm"]) {
+      expect(accept).toContain(ext);
+    }
+
+    expect(screen.getByText(/MP3, M4A, WAV, AAC, OGG, FLAC, WEBM/i)).toBeDefined();
+
+    // Test file input selection for audio formats
+    for (const [name, mime] of [
+      ["lecture.mp3", "audio/mpeg"],
+      ["voice.m4a", "audio/mp4"],
+      ["recording.wav", "audio/wav"],
+      ["clip.aac", "audio/aac"],
+      ["notes.ogg", "audio/ogg"],
+      ["lossless.flac", "audio/flac"],
+      ["meeting.webm", "audio/webm"],
+    ] as const) {
+      const audioFile = new File(["audio bytes"], name, { type: mime });
+      fireEvent.change(fileInput, { target: { files: [audioFile] } });
+      await waitFor(() => {
+        expect(screen.getByText(name)).toBeDefined();
+      });
+    }
+
+    // Test Drag & Drop for audio file
+    const dropzone = screen.getByRole("button", {
+      name: /فایل‌ها را به این قسمت بکشید یا برای انتخاب کلیک کنید/i,
+    });
+    const droppedAudio = new File(["dropped audio"], "dropped-lecture.m4a", {
+      type: "audio/x-m4a",
+    });
+    fireEvent.drop(dropzone, {
+      dataTransfer: { files: [droppedAudio] },
+    });
+    await waitFor(() => {
+      expect(screen.getByText("dropped-lecture.m4a")).toBeDefined();
+    });
+  });
+
+  it("validates unsupported formats and 50MB limit while keeping PDF, Word, and PowerPoint working", async () => {
+    const queryClient = createTestQueryClient();
+    render(
+      <QueryClientProvider client={queryClient}>
+        <DocumentUploader
+          organizationId={mockOrgId}
+          courseId={mockCourseId}
+        />
+      </QueryClientProvider>,
+    );
+
+    const fileInput = document.querySelector('input[type="file"]') as HTMLInputElement;
+
+    // Non-regression for PDF, Word, PowerPoint
+    for (const [name, mime] of [
+      ["syllabus.pdf", "application/pdf"],
+      ["notes.docx", "application/vnd.openxmlformats-officedocument.wordprocessingml.document"],
+      ["legacy.doc", "application/msword"],
+      ["slides.pptx", "application/vnd.openxmlformats-officedocument.presentationml.presentation"],
+      ["legacy-slides.ppt", "application/vnd.ms-powerpoint"],
+    ] as const) {
+      const docFile = new File(["doc bytes"], name, { type: mime });
+      fireEvent.change(fileInput, { target: { files: [docFile] } });
+      await waitFor(() => {
+        expect(screen.getByText(name)).toBeDefined();
+      });
+    }
+
+    // Unsupported format rejected
+    const badFile = new File(["text"], "notes.txt", { type: "text/plain" });
+    fireEvent.change(fileInput, { target: { files: [badFile] } });
+    await waitFor(() => {
+      const alert = screen.getByRole("alert");
+      expect(alert.textContent).toMatch(/فرمت فایل پشتیبانی نمی‌شود/i);
+      expect(alert.textContent).toContain(".mp3");
+    });
+
+    // 100MB audio (e.g. ~1 hour voice) is accepted
+    const oneHourAudio = new File(["x"], "one-hour.mp3", { type: "audio/mpeg" });
+    Object.defineProperty(oneHourAudio, "size", { value: 100 * 1024 * 1024 });
+    fireEvent.change(fileInput, { target: { files: [oneHourAudio] } });
+    await waitFor(() => {
+      expect(screen.getByText("one-hour.mp3")).toBeDefined();
+    });
+
+    // Over 200MB audio rejected
+    const hugeAudio = new File(["x"], "huge.mp3", { type: "audio/mpeg" });
+    Object.defineProperty(hugeAudio, "size", { value: 200 * 1024 * 1024 + 1 });
+    fireEvent.change(fileInput, { target: { files: [hugeAudio] } });
+    await waitFor(() => {
+      const alert = screen.getByRole("alert");
+      expect(alert.textContent).toMatch(/۲۰۰ مگابایت/);
+    });
+  });
+
+  it("supports audio and document files in CourseDocumentsView multi-file mode", async () => {
+    const queryClient = createTestQueryClient();
+    render(
+      <QueryClientProvider client={queryClient}>
+        <CourseDocumentsView
+          organizationId={mockOrgId}
+          courseId={mockCourseId}
+        />
+      </QueryClientProvider>,
+    );
+
+    const multiBtn = screen.getByRole("button", { name: /تولید محتوا از چند فایل/i });
+    fireEvent.click(multiBtn);
+
+    await waitFor(() => {
+      expect(screen.getByText(/MP3, M4A, WAV, AAC, OGG, FLAC, WEBM/i)).toBeDefined();
+    });
+
+    const multiInput = document.querySelector('input[type="file"][multiple]') as HTMLInputElement;
+    expect(multiInput).toBeDefined();
+    expect(multiInput.getAttribute("accept")).toContain(".mp3");
+    expect(multiInput.getAttribute("accept")).toContain(".webm");
+
+    const pdfFile = new File(["pdf"], "chapter1.pdf", { type: "application/pdf" });
+    const audioFile = new File(["audio"], "lecture1.mp3", { type: "audio/mpeg" });
+
+    fireEvent.change(multiInput, { target: { files: [pdfFile, audioFile] } });
+
+    await waitFor(() => {
+      expect(screen.getByText("chapter1.pdf")).toBeDefined();
+      expect(screen.getByText("lecture1.mp3")).toBeDefined();
+    });
+  });
+
+  it("renders audio status states clearly in DocumentStatusCard (uploaded, extracting, extracted, failed)", async () => {
+    const queryClient = createTestQueryClient();
+    const baseAudioDoc: DocumentResource = {
+      id: "doc-audio-1",
+      organization_id: mockOrgId,
+      course_id: mockCourseId,
+      owner_user_id: "00000000-0000-0000-0000-000000000001",
+      original_name: "voice-lecture.m4a",
+      mime_type: "audio/mp4",
+      size_bytes: 12 * 1024 * 1024,
+      sha256: "a".repeat(64),
+      status: "uploaded",
+      error_code: null,
+      retry_count: 0,
+      quality_score: null,
+      quality_level: null,
+      quality_report: null,
+      quality_analyzed_at: null,
+      created_at: new Date().toISOString(),
+      updated_at: new Date().toISOString(),
+    };
+
+    const { rerender } = render(
+      <QueryClientProvider client={queryClient}>
+        <DocumentStatusCard
+          document={baseAudioDoc}
+          organizationId={mockOrgId}
+          courseId={mockCourseId}
+          canGenerate={true}
+        />
+      </QueryClientProvider>,
+    );
+    expect(screen.getByText("در انتظار پردازش")).toBeDefined();
+
+    rerender(
+      <QueryClientProvider client={queryClient}>
+        <DocumentStatusCard
+          document={{ ...baseAudioDoc, status: "extracting" }}
+          organizationId={mockOrgId}
+          courseId={mockCourseId}
+          canGenerate={true}
+        />
+      </QueryClientProvider>,
+    );
+    expect(screen.getByText("در حال تبدیل صوت به متن")).toBeDefined();
+
+    rerender(
+      <QueryClientProvider client={queryClient}>
+        <DocumentStatusCard
+          document={{
+            ...baseAudioDoc,
+            status: "failed",
+            error_code: "audio_transcription_failed",
+          }}
+          organizationId={mockOrgId}
+          courseId={mockCourseId}
+          canGenerate={true}
+        />
+      </QueryClientProvider>,
+    );
+    expect(
+      screen.getByText(/تبدیل صوت به متن به دلیل خطای موقت شبکه/i),
+    ).toBeDefined();
+    expect(
+      screen.getByRole("button", { name: /تلاش مجدد استخراج/i }),
+    ).toBeDefined();
+
+    rerender(
+      <QueryClientProvider client={queryClient}>
+        <DocumentStatusCard
+          document={{ ...baseAudioDoc, status: "extracted" }}
+          organizationId={mockOrgId}
+          courseId={mockCourseId}
+          canGenerate={true}
+        />
+      </QueryClientProvider>,
+    );
+    expect(
+      screen.getByRole("button", { name: /تولید هوشمند محتوای آموزشی/i }),
+    ).toBeDefined();
+  });
+
+  it("surfaces triggerExtraction error in DocumentUploader instead of silently swallowing it", async () => {
+    const queryClient = createTestQueryClient();
+    const fetchSpy = vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
+      const url = typeof input === "string" ? input : input.toString();
+      if (url.includes("/documents/") && url.endsWith("/extract")) {
+        return new Response(
+          JSON.stringify({
+            request_id: "req-1",
+            error: { code: "service_unavailable", message: "صف پردازش در دسترس نیست" },
+          }),
+          { status: 503, headers: { "Content-Type": "application/json" } },
+        );
+      }
+      if (url.endsWith("/documents") || url.includes("/documents?")) {
+        return new Response(
+          JSON.stringify({
+            request_id: "req-1",
+            duplicate: false,
+            document: {
+              id: "doc-audio-err",
+              organization_id: mockOrgId,
+              course_id: mockCourseId,
+              owner_user_id: "00000000-0000-0000-0000-000000000001",
+              original_name: "lecture.mp3",
+              mime_type: "audio/mpeg",
+              size_bytes: 1024,
+              sha256: "b".repeat(64),
+              status: "uploaded",
+              error_code: null,
+              retry_count: 0,
+              created_at: new Date().toISOString(),
+              updated_at: new Date().toISOString(),
+            },
+          }),
+          { status: 201, headers: { "Content-Type": "application/json" } },
+        );
+      }
+      return new Response(JSON.stringify({}), { status: 200 });
+    });
+
+    const onUploaded = vi.fn();
+    render(
+      <QueryClientProvider client={queryClient}>
+        <DocumentUploader
+          organizationId={mockOrgId}
+          courseId={mockCourseId}
+          onUploaded={onUploaded}
+        />
+      </QueryClientProvider>,
+    );
+
+    const fileInput = screen.getByTestId("document-file-input");
+    const audioFile = new File(["audio"], "lecture.mp3", { type: "audio/mpeg" });
+    fireEvent.change(fileInput, { target: { files: [audioFile] } });
+
+    const uploadBtn = await screen.findByRole("button", { name: /آپلود و شروع پردازش/i });
+    fireEvent.click(uploadBtn);
+
+    await waitFor(() => {
+      const alert = screen.getByRole("alert");
+      expect(alert.textContent).toContain("شروع خودکار پردازش با خطا مواجه شد");
+    });
+    expect(onUploaded).toHaveBeenCalledTimes(1);
+    fetchSpy.mockRestore();
+  });
+
+  it("shows content generation button for extracted audio even with quality_level=poor, preserves PDF/DOCX behavior, and hides button when not extracted", async () => {
+    const queryClient = createTestQueryClient();
+    const baseDoc: Omit<DocumentResource, "id" | "original_name" | "mime_type" | "status"> = {
+      organization_id: mockOrgId,
+      course_id: mockCourseId,
+      owner_user_id: "00000000-0000-0000-0000-000000000001",
+      size_bytes: 24_697_732,
+      sha256: "c".repeat(64),
+      error_code: null,
+      retry_count: 0,
+      quality_score: 44,
+      quality_level: "poor",
+      quality_report: {
+        level: "poor",
+        score: 44,
+        metrics: {
+          extractionHealth: 100,
+          characterHealth: 100,
+          textDensity: 12,
+          pageCoverage: 93,
+          noiseHealth: 100,
+        },
+        warnings: ["Text density is unusually low for this document."],
+      },
+      quality_analyzed_at: new Date().toISOString(),
+      created_at: new Date().toISOString(),
+      updated_at: new Date().toISOString(),
+    };
+
+    const { rerender } = render(
+      <QueryClientProvider client={queryClient}>
+        <DocumentStatusCard
+          document={{
+            ...baseDoc,
+            id: "b4f9ffac-4202-4fe6-909f-999a9dc70e21",
+            original_name: "گنوزی_۲۲.m4a",
+            mime_type: "audio/x-m4a",
+            status: "extracted",
+          }}
+          organizationId={mockOrgId}
+          courseId={mockCourseId}
+        />
+      </QueryClientProvider>,
+    );
+
+    const audioGenBtn = await screen.findByRole("button", {
+      name: /تولید هوشمند محتوای آموزشی/i,
+    });
+    expect(audioGenBtn).toBeDefined();
+    expect((audioGenBtn as HTMLButtonElement).disabled).toBe(false);
+
+    // PDF extracted -> button shown
+    rerender(
+      <QueryClientProvider client={queryClient}>
+        <DocumentStatusCard
+          document={{
+            ...baseDoc,
+            id: "doc-pdf-extracted",
+            original_name: "lecture.pdf",
+            mime_type: "application/pdf",
+            status: "extracted",
+            quality_score: 92,
+            quality_level: "excellent",
+            quality_report: null,
+          }}
+          organizationId={mockOrgId}
+          courseId={mockCourseId}
+        />
+      </QueryClientProvider>,
+    );
+    expect(
+      screen.getByRole("button", { name: /تولید هوشمند محتوای آموزشی/i }),
+    ).toBeDefined();
+
+    // DOCX extracted -> button shown
+    rerender(
+      <QueryClientProvider client={queryClient}>
+        <DocumentStatusCard
+          document={{
+            ...baseDoc,
+            id: "doc-docx-extracted",
+            original_name: "notes.docx",
+            mime_type: "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+            status: "extracted",
+            quality_score: 88,
+            quality_level: "excellent",
+            quality_report: null,
+          }}
+          organizationId={mockOrgId}
+          courseId={mockCourseId}
+        />
+      </QueryClientProvider>,
+    );
+    expect(
+      screen.getByRole("button", { name: /تولید هوشمند محتوای آموزشی/i }),
+    ).toBeDefined();
+
+    // Extracting audio -> generation button NOT shown
+    rerender(
+      <QueryClientProvider client={queryClient}>
+        <DocumentStatusCard
+          document={{
+            ...baseDoc,
+            id: "doc-audio-extracting",
+            original_name: "still-processing.m4a",
+            mime_type: "audio/x-m4a",
+            status: "extracting",
+            quality_score: null,
+            quality_level: null,
+            quality_report: null,
+          }}
+          organizationId={mockOrgId}
+          courseId={mockCourseId}
+        />
+      </QueryClientProvider>,
+    );
+    expect(
+      screen.queryByRole("button", { name: /تولید هوشمند محتوای آموزشی/i }),
+    ).toBeNull();
   });
 });

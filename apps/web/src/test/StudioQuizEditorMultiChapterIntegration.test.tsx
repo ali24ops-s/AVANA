@@ -118,7 +118,7 @@ describe("Phase 2.4 & 2.7 — StudioQuizEditorPage Persistent History Integratio
         limit: 20,
         offset: 0,
       }),
-      getQuestionBankSources: vi.fn().mockResolvedValue(mockSources),
+      getExamSources: vi.fn().mockResolvedValue(mockSources),
       createExamOperation: vi.fn().mockResolvedValue({
         operation: {
           id: "op-new-1",

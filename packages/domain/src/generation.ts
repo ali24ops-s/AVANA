@@ -1224,10 +1224,17 @@ export type SampleQuestionInput = {
   clinicalContext?: string;
 };
 
+export type ReviewSummaryComparisonAxis = {
+  criterion: string;
+  valueA: string;
+  valueB: string;
+};
+
 export type ReviewSummaryComparison = {
   conceptA: string;
   conceptB: string;
   keyDifferences: string;
+  axes?: ReviewSummaryComparisonAxis[];
 };
 
 export type ReviewSummarySection = {

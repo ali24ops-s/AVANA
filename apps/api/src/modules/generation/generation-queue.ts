@@ -63,6 +63,20 @@ export type GenerationJobPayload = {
 };
 
 /**
+ * Payload handed to the queue for background audio transcription & chunking.
+ */
+export type AudioExtractionJobPayload = {
+  jobId?: string;
+  requestId?: string;
+  actorUserId: Actor["userId"];
+  actorRole: Actor["role"];
+  actorGlobalRole?: Actor["globalRole"];
+  organizationId: OrganizationId;
+  documentId: DocumentId;
+  reprocess?: boolean;
+};
+
+/**
  * Result of enqueueing a generation job.
  */
 export type EnqueueGenerationResult = {
@@ -83,6 +97,13 @@ export interface GenerationQueue {
   enqueueGenerationJob(
     payload: GenerationJobPayload,
   ): Promise<EnqueueGenerationResult>;
+
+  /**
+   * Enqueue an audio document for background transcription & chunking.
+   */
+  enqueueAudioExtractionJob?(
+    payload: AudioExtractionJobPayload,
+  ): Promise<{ jobId: string; status: "pending_extraction" }>;
 }
 
 /**
@@ -95,8 +116,10 @@ export class InMemoryGenerationQueue implements GenerationQueue {
   private generationService?: GenerationService;
   private adminGenerationService?: GenerationService;
   private userGenerationService?: GenerationService;
+  private audioExtractionHandler?: (payload: AudioExtractionJobPayload) => Promise<void>;
 
   public readonly jobs: Array<{ id: GenerationJobId; payload: GenerationJobPayload }> = [];
+  public readonly audioJobs: Array<{ id: string; payload: AudioExtractionJobPayload }> = [];
 
   constructor(
     private readonly jobStore?: GenerationJobStore,
@@ -129,6 +152,26 @@ export class InMemoryGenerationQueue implements GenerationQueue {
 
   setUserGenerationService(service: GenerationService): void {
     this.userGenerationService = service;
+  }
+
+  setAudioExtractionHandler(
+    handler: (payload: AudioExtractionJobPayload) => Promise<void>,
+  ): void {
+    this.audioExtractionHandler = handler;
+  }
+
+  async enqueueAudioExtractionJob(
+    payload: AudioExtractionJobPayload,
+  ): Promise<{ jobId: string; status: "pending_extraction" }> {
+    const jobId = payload.jobId ?? `extract-audio:${payload.documentId}`;
+    this.audioJobs.push({ id: jobId, payload });
+    if (this.audioExtractionHandler) {
+      const handler = this.audioExtractionHandler;
+      setTimeout(() => {
+        void handler(payload).catch(() => {});
+      }, 10);
+    }
+    return { jobId, status: "pending_extraction" };
   }
 
   async enqueueGenerationJob(

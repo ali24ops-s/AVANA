@@ -183,4 +183,27 @@ export const pocketAssertionConsumptionRoutes: FastifyPluginAsync<AssertionConsu
       });
     },
   );
+
+  // ---------------------------------------------------------------------------
+  // GET /v1/pocket/aggregates/:type/:id/clinical-profile (Phase 2A Specialized Profile)
+  // ---------------------------------------------------------------------------
+  app.get<{ Params: AggregateParams }>(
+    "/v1/pocket/aggregates/:type/:id/clinical-profile",
+    {
+      preHandler: [requireAuth],
+    },
+    async (request, reply: FastifyReply) => {
+      const { type, id } = request.params;
+      const result = await assertionConsumptionService.getAggregateClinicalProfile(type, id);
+
+      return reply
+        .code(200)
+        .header("Cache-Control", "private, no-cache, no-store, must-revalidate")
+        .header("Pragma", "no-cache")
+        .send({
+          success: true,
+          data: result,
+        });
+    },
+  );
 };

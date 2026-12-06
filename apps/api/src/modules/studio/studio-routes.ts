@@ -302,6 +302,17 @@ export const studioRoutes: FastifyPluginAsync<StudioRouteOptions> = async (
     },
   );
 
+  // Get ONLY official, published, platform-owned courses for Marketing Studio Exam Generation
+  app.get(
+    "/v1/studio/exam-sources",
+    { preHandler: [requireAuth] },
+    async (request) => {
+      const actor = getActor(request);
+      const sources = await studioService.getOfficialExamSources(actor);
+      return sources;
+    },
+  );
+
   // Unified search across Course Quizzes, Marketing Question Bank, and Studio Quizzes
   app.get(
     "/v1/studio/question-bank/search",
@@ -462,13 +473,17 @@ export const studioRoutes: FastifyPluginAsync<StudioRouteOptions> = async (
       if (body.totalQuestions === undefined || body.totalQuestions === null) {
         throw new DomainError("bad_request", "تعداد کل سؤالات الزامی است.");
       }
-      if (
-        (!Array.isArray(body.moduleIds) || body.moduleIds.length === 0) &&
-        (!Array.isArray(body.chapterAllocations) || body.chapterAllocations.length === 0)
-      ) {
+      const hasChapterInput =
+        (Array.isArray(body.moduleIds) && body.moduleIds.length > 0) ||
+        (Array.isArray(body.chapterAllocations) && body.chapterAllocations.length > 0);
+      const hasDocumentInput =
+        (Array.isArray(body.documentIds) && body.documentIds.length > 0) ||
+        (Array.isArray(body.documentAllocations) && body.documentAllocations.length > 0);
+
+      if (!hasChapterInput && !hasDocumentInput) {
         throw new DomainError(
           "bad_request",
-          "حداقل باید یک فصل برای تولید سؤالات آزمون انتخاب شود.",
+          "حداقل باید یک فصل یا یک فایل برای تولید سؤالات آزمون انتخاب شود.",
         );
       }
 

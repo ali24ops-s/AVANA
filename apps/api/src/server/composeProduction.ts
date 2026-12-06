@@ -856,6 +856,7 @@ export async function composeProduction(
     config.systemOrganizationId as OrganizationId,
     undefined,
     walletService,
+    geminiRedis,
   );
 
   // Presentation Assistant Financial State Machine & Generation Services
@@ -939,6 +940,7 @@ export async function composeProduction(
     queue,
     gateway: userGateway,
     adminGateway,
+    redis: geminiRedis,
     flashcardStore,
     flashcardReviewStore,
     userFlashcardScheduleStore,

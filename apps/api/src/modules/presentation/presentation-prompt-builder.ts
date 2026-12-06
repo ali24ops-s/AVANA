@@ -39,6 +39,126 @@ export interface BuildSlidePromptInput {
 export interface PresentationSlideOutlineItem {
   slideIndex: number;
   title: string | null;
+  contentLength?: number;
+}
+
+export interface SlideTargetDurationResult {
+  targetSeconds: number;
+  targetWordCount: number;
+  role: "opening" | "body" | "closing";
+  weight: number;
+  isTightSchedule: boolean;
+}
+
+/**
+ * Allocates exact per-slide speaking duration (and approximate word count)
+ * proportional to slide role (opening / body / closing) and content density,
+ * using Largest Remainder (Hamilton) apportionment so the sum across all slides
+ * ALWAYS equals `targetDurationMinutes * 60` exactly.
+ */
+export function calculateSlideTargetDuration(params: {
+  targetDurationMinutes: number;
+  totalSlides: number;
+  slideIndex: number;
+  slideContentLength?: number;
+  allSlidesOutline?: PresentationSlideOutlineItem[];
+}): SlideTargetDurationResult {
+  const totalSlides = Math.max(1, params.totalSlides);
+  const totalTargetSeconds = Math.max(60, Math.round(params.targetDurationMinutes * 60));
+
+  const computeWeight = (
+    index: number,
+    contentLength?: number,
+  ): { weight: number; role: "opening" | "body" | "closing" } => {
+    const isOpening = totalSlides > 1 && index === 1;
+    const isClosing = totalSlides > 1 && index === totalSlides;
+    const role: "opening" | "body" | "closing" = isOpening
+      ? "opening"
+      : isClosing
+      ? "closing"
+      : "body";
+
+    const baseWeight = isOpening ? 0.65 : isClosing ? 0.7 : 1.0;
+
+    let densityMultiplier = 1.0;
+    if (typeof contentLength === "number" && Number.isFinite(contentLength)) {
+      if (contentLength < 80) {
+        densityMultiplier = 0.85;
+      } else if (contentLength > 280) {
+        densityMultiplier = role === "body" ? 1.25 : 1.0;
+      }
+    }
+
+    return { weight: baseWeight * densityMultiplier, role };
+  };
+
+  // Build canonical ordered list of all slides for exact apportionment
+  const outlineByIndex = new Map<number, PresentationSlideOutlineItem>();
+  if (params.allSlidesOutline && params.allSlidesOutline.length > 0) {
+    for (const item of params.allSlidesOutline) {
+      outlineByIndex.set(item.slideIndex, item);
+    }
+  }
+
+  const entries: Array<{
+    slideIndex: number;
+    weight: number;
+    role: "opening" | "body" | "closing";
+  }> = [];
+
+  for (let idx = 1; idx <= totalSlides; idx++) {
+    const item = outlineByIndex.get(idx);
+    const len =
+      idx === params.slideIndex && params.slideContentLength !== undefined
+        ? params.slideContentLength
+        : item?.contentLength;
+    const { weight, role } = computeWeight(idx, len);
+    entries.push({ slideIndex: idx, weight, role });
+  }
+
+  const totalWeight = entries.reduce((sum, e) => sum + e.weight, 0);
+
+  // Largest Remainder (Hamilton) apportionment: guarantees sum === totalTargetSeconds
+  const allocations = entries.map((e) => {
+    const exact = totalTargetSeconds * (e.weight / Math.max(0.0001, totalWeight));
+    const floored = Math.floor(exact);
+    return {
+      slideIndex: e.slideIndex,
+      weight: e.weight,
+      role: e.role,
+      floored,
+      fraction: exact - floored,
+    };
+  });
+
+  const flooredSum = allocations.reduce((sum, a) => sum + a.floored, 0);
+  const remainder = totalTargetSeconds - flooredSum;
+
+  const sortedByFraction = [...allocations].sort((a, b) => {
+    if (b.fraction !== a.fraction) return b.fraction - a.fraction;
+    return a.slideIndex - b.slideIndex;
+  });
+
+  const extraSecondSlides = new Set<number>();
+  for (let i = 0; i < remainder && i < sortedByFraction.length; i++) {
+    extraSecondSlides.add(sortedByFraction[i].slideIndex);
+  }
+
+  const targetEntry =
+    allocations.find((a) => a.slideIndex === params.slideIndex) ??
+    allocations[0];
+  const targetSeconds =
+    targetEntry.floored + (extraSecondSlides.has(targetEntry.slideIndex) ? 1 : 0);
+  const targetWordCount = Math.max(15, Math.round((targetSeconds / 60) * 130));
+  const isTightSchedule = targetSeconds < 20 || totalTargetSeconds / totalSlides < 20;
+
+  return {
+    targetSeconds,
+    targetWordCount,
+    role: targetEntry.role,
+    weight: targetEntry.weight,
+    isTightSchedule,
+  };
 }
 
 export interface BuildSpeakerPromptInput {
@@ -66,8 +186,8 @@ export interface GeneratedPromptResult {
 
 export const SLIDE_GENERATION_PROMPT_VERSION = "2026-11-presentation-v1";
 export const SLIDE_REPAIR_PROMPT_VERSION = "2026-11-presentation-repair-v1";
-export const SPEAKER_GENERATION_PROMPT_VERSION = "2026-11-speaker-v1";
-export const SPEAKER_REPAIR_PROMPT_VERSION = "2026-11-speaker-repair-v1";
+export const SPEAKER_GENERATION_PROMPT_VERSION = "2026-12-speaker-unified-v1";
+export const SPEAKER_REPAIR_PROMPT_VERSION = "2026-12-speaker-unified-repair-v1";
 
 export class PresentationPromptBuilder {
   /**
@@ -102,10 +222,15 @@ export class PresentationPromptBuilder {
 
     const slideContextSection = PresentationPromptBuilder.formatSlideContext(slide);
     const referenceContextSection = PresentationPromptBuilder.formatReferenceContext(snapshot.chunks);
+    const slideContentLength =
+      (slide.rawText?.trim().length ?? 0) +
+      (slide.visualSummary?.trim().length ?? 0);
+
     const speakerGuidelinesSection = PresentationPromptBuilder.formatSpeakerGuidelines({
       projectTitle: project.title,
       totalSlides,
       slideIndex: slide.slideIndex,
+      slideContentLength,
       isFirstSlide,
       isMiddleSlide,
       isFinalSlide,
@@ -141,57 +266,38 @@ export class PresentationPromptBuilder {
       `Generate the structured speaker content JSON adhering strictly to the PresentationSpeakerContent schema.`,
       language === "fa"
         ? [
-            `قوانین نگارش سخنرانی پیوسته (Presentation Continuity):`,
-            isFirstSlide
-              ? `۱. اسلاید آغازین: فقط در صورت تناسب با لحن، با سلام و خوشامدگویی رسمی و موجز شروع کرده، موضوع و هدف ارائه را معرفی کنید.`
-              : isMiddleSlide
-              ? `۱. اسلاید میانی (اکیداً الزامی): هرگز با سلام، درود، خوشامدگویی، معرفی نام مدرس یا معرفی مجدد موضوع شروع نکنید. کلام را به عنوان ادامه طبیعی و بی‌پایان صحبت در اسلاید قبلی آغاز کنید. از عبارات انتقالی کلیشه‌ای و تکراری بپرهیزید و مستقیماً وارد بسط مفهوم یا تحلیل بالینی شوید.`
-              : `۱. اسلاید پایانی (اکیداً الزامی): بدون سلام یا شروع جدید، پیام نهایی و جمع‌بندی جامع کل مباحث ارائه را بیان کرده و با تشکر محترمانه از توجه مخاطبان و دعوت به پرسش و پاسخ، سخنرانی را خاتمه دهید.`,
-            `۲. ساختار پاراگرافی و لحن حرفه‌ای گفتار (speechText):`,
-            `   - متن speechText حتماً باید دارای ساختار پاراگرافی منظم و تفکیک‌شده با خط خالی (\n\n) باشد (متناسب با حجم اسلاید، ترجیحاً ۲ تا ۴ پاراگراف منسجم).`,
-            `   - هرگز کل گفتار را به شکل یک بلوک متنی فشرده و پیوسته بدون پاراگراف تولید نکنید.`,
-            `   - پاراگراف‌بندی باید بر اساس تحول موضوعی و ساختار معنایی متن انجام شود (مانند: ورود به موضوع اسلاید، تشریح عمیق مکانیسم علمی یا شواهد، و کاربرد یا جمع‌بندی بالینی).`,
-            `   - هر پاراگراف باید شامل چند جمله مرتبط و پیوسته باشد؛ از تبدیل تک‌تک جملات به خطوط یا پاراگراف‌های یک‌خطی بریده‌بریده اکیداً خودداری فرمایید.`,
-            `   - لحن کلام باید لحن طبیعی، شیوا، گرم و مسلط یک استاد یا ارائه‌دهنده حرفه‌ای دانشگاهی باشد که برای بیان شفاهی و شنیدن مخاطب طراحی شده است (نه صرفاً یک متن کتابی یا مقاله‌ای خشک).`,
-            `   - تمام نکات علمی، مکانیسم‌ها و توضیحات لازم باید با غنای کامل در بافت پاراگراف‌ها حفظ و بسط داده شوند.`,
-            `   - ارتباط منطقی و پیوند کلامی میان جملات و پاراگراف‌ها کاملاً حفظ شده و از هرگونه حشو و تکرار غیرضروری پرهیز شود.`,
-            `۳. ادغام اجباری و کامل تمام نکات کلیدی در متن گفتار (Key Points Integration):`,
-            `   - تمامی نکات کلیدی که در آرایه keyPoints مشخص می‌کنید، باید به طور کامل، طبیعی و دقیق در متن اصلی speechText پوشش داده شده و به کار رفته باشند.`,
-            `   - متن گفتار باید به تنهایی پوشش‌دهنده تمام نکات کلیدی اسلاید باشد؛ به طوری که ارائه‌دهنده با خواندن speechText هیچ نکته مهمی را از قلم نیندازد.`,
-            `   - هر نکته باید در مناسب‌ترین پاراگراف متن با جمله‌بندی روان جاگذاری شود. از تکرار عین عبارت بولت خودداری کرده و آن را در قالب بیانی رسا توضیح دهید.`,
-            `۴. ادغام عمق علمی در بافت گفتار (Scientific Depth):`,
-            `   - عمق علمی و توضیحات تخصصی، مکانیسم‌ها و پاتوفیزیولوژی باید مستقیماً در بدنه اصلی speechText و در جای منطقی خود گنجانده شوند.`,
-            `   - در صورتی که سطح عمق عمیق (comprehensive) باشد، تمام جزئیات عمیق علمی را در پاراگراف‌های speechText بسط دهید.`,
-            `   - فیلد supplementaryExplanation برای حفظ سازگاری نگهداری می‌شود و می‌توانید آن را خالی ("") بگذارید یا نکات بسیار خلاصه قرار دهید.`,
-            `۵. keyPoints شامل ۳ تا ۵ نکته کلیدی باشد که مخاطب باید حتماً به خاطر بسپارد.`,
-            `۶. examPoints شامل نکات تستی و امتحانی بورد/پره‌انترنی باشد (در صورت عدم ارتباط، آرایه خالی []).`,
-            `۷. clinicalExample یک سناریوی بالینی یا کاربردی ملموس ارائه دهد (در صورت مباحث صرفاً تئوری، null).`,
-            `۸. transitionSentence یک جمله روان و غیرکلیشه‌ای برای انتقال به اسلاید بعدی پیشنهاد دهد.`,
-            `۹. تمامی ادعاهای علمی مطرح‌شده در speechText باید در بخش claims ذکر شده و با chunkIdهای مجاز مستند شوند.`,
+            `قوانین ساختار و کیفیت گفتار یکپارچه (speechText):`,
+            `۱. یکپارچگی کامل و لحن مدرس دانشگاهی:`,
+            `   - برای این اسلاید فقط یک متن سخنرانی پیوسته و یکپارچه در فیلد speechText تولید کنید؛ به گونه‌ای که گویی یک مدرس دانشگاهی در حال تدریس پیوسته در کلاس است.`,
+            `   - تمام نیازهای آموزشی (معرفی مناسب موضوع اسلاید، توضیح مفاهیم و ارتباط بین آن‌ها، توضیح اصطلاحات تخصصی متناسب با سطح مخاطب، تأکید بر نکات مهم و اشتباهات رایج در صورت لزوم، مثال یا کاربرد بالینی در صورت ارزش آموزشی، و انتقال طبیعی به موضوع اسلاید بعدی در صورت وجود) باید در جریان یک متن روان ادغام شوند.`,
+            `   - اگر اسلاید صرفاً عنوان یا مقدمه کوتاه است، متن speechText را متناسب با همین نقش کوتاه‌تر و متمرکزتر بنویسید.`,
+            `   - متن speechText را در ۲ تا ۴ پاراگراف منسجم و تفکیک‌شده با خط خالی (\n\n) بنویسید (در اسلایدهای عنوان/مقدمه کوتاه می‌تواند ۱ تا ۲ پاراگراف باشد). از تبدیل تک‌جمله‌ها به خطوط بریده خودداری کنید.`,
+            `۲. قواعد نگارش طبیعی و پرهیز از بخش‌بندی مصنوعی:`,
+            `   - هرگز متن را به بخش‌های مستقل، تیترهای داخلی یا جملات قالبی تقسیم نکنید. از عباراتی مانند «در بخش سناریو»، «نکته کلیدی این اسلاید»، «همچنین برای تکمیل این اسلاید»، «انتقال به اسلاید بعد» و موارد مشابه که ساختار داخلی تولید را آشکار می‌کنند، اکیداً خودداری کنید.`,
+            `   - از تکرار یک مفهوم در چند قسمت مختلف خودداری کنید.`,
+            `   - مثال یا سناریوی بالینی/کاربردی را فقط زمانی بیاورید که ارزش آموزشی واقعی دارد (هرگز به‌زور به همه اسلایدها اضافه نکنید) و آن را دقیقاً در محل مناسب توضیح همان مفهوم جای دهید، نه به عنوان یک بند چسبیده‌شده در انتهای متن.`,
+            `   - ${isFinalSlide ? "این اسلاید پایانی است؛ بنابراین هیچ انتقال مصنوعی به اسلاید بعدی تولید نکنید." : nextSlideTitle ? `در انتهای متن، انتقال طبیعی و متناسب با موضوع به اسلاید بعدی («${nextSlideTitle.trim()}») برقرار کنید.` : "در صورت وجود اسلاید بعدی، انتقال طبیعی به موضوع بعدی برقرار کنید."}`,
+            `۳. فیلدهای ساختاری و کنترل کیفیت:`,
+            `   - keyPoints: ۳ تا ۵ نکته کلیدی برای کنترل کیفیت داخلی و حفظ پیوستگی بین اسلایدها (تمام آن‌ها باید به‌طور طبیعی در بافت پاراگراف‌های speechText پوشش داده شده باشند).`,
+            `   - suggestedDurationSeconds: متناسب با زمان هدف تخصیص‌یافته برای این اسلاید.`,
+            `   - تمام ادعاهای علمی در claims ذکر و با chunkIdهای مجاز در citations مستند شوند.`,
           ].join("\n")
         : [
-            `Presentation Speech Continuity Rules:`,
-            isFirstSlide
-              ? `1. First slide: Deliver an appropriate concise greeting, introduce the presentation topic and goals.`
-              : isMiddleSlide
-              ? `1. Middle slide (STRICT): NEVER begin with greetings, welcomes, or re-introducing the speaker or topic. Seamlessly continue the spoken narrative where the previous slide ended, avoiding formulaic clichés.`
-              : `1. Final slide (STRICT): Conclude and synthesize the overarching presentation takeaways without fresh greetings, closing gracefully with gratitude to the audience.`,
-            `2. Spoken Paragraph Structure & Delivery Tone:`,
-            `   - speechText MUST be organized into 2 to 4 clear, cohesive multi-sentence paragraphs separated by blank lines (\n\n).`,
-            `   - Never output speech as a single compressed, continuous block of text.`,
-            `   - Segment paragraphs logically by semantic topic transitions (e.g., introduction/context, core mechanism/evidence, and clinical relevance or takeaway).`,
-            `   - Avoid choppy, disconnected one-liners; each paragraph must weave multiple fluent sentences into a natural lecture narrative.`,
-            `   - Preserve all necessary scientific depth, mechanisms, and factual accuracy within the narrative.`,
-            `3. Mandatory Key Points Integration:`,
-            `   - All items listed in keyPoints MUST be explicitly woven and explained within the paragraphs of speechText.`,
-            `   - The speech text alone must comprehensively cover all high-yield takeaways.`,
-            `4. In-depth Scientific Elaboration:`,
-            `   - When elaboration depth is comprehensive, embed foundational rationale and mechanisms directly into the narrative of speechText.`,
-            `5. keyPoints must include 3-5 high-yield takeaways.`,
-            `6. examPoints must contain high-yield exam pearls if relevant (or empty array []).`,
-            `7. clinicalExample should describe a realistic clinical scenario (or null).`,
-            `8. transitionSentence must bridge cleanly to the next topic.`,
-            `9. All factual assertions must be mapped into claims with authorized chunkIds.`,
+            `Unified Speech Structure & Delivery Rules (speechText):`,
+            `1. Single Cohesive Lecture Narrative:`,
+            `   - Produce ONE unified, continuous oral lecture in speechText, speaking like an experienced university lecturer teaching seamlessly.`,
+            `   - Integrate all relevant pedagogical elements directly into the flow of speechText: appropriate topic introduction, scientific explanations and relationships between concepts, terminology explanations suited to the audience level, emphasis on common pitfalls when needed, a relevant clinical/practical example embedded in-place ONLY when it adds educational value, and a natural transition to the next slide when applicable.`,
+            `   - If the slide is purely a title or brief intro slide, keep speechText appropriately shorter and focused.`,
+            `   - Organize speechText into 2 to 4 cohesive multi-sentence paragraphs separated by blank lines (\n\n) (or 1 to 2 concise paragraphs for brief title/intro slides).`,
+            `2. Natural Writing & Prohibition of Artificial Sectioning:`,
+            `   - Do NOT use internal headings, separate subsections, or meta-phrases that expose internal generation structure (e.g., "In the scenario section", "The key point of this slide is", "Additionally to complete this slide").`,
+            `   - Do NOT repeat the same concept in multiple places.`,
+            `   - Never force a clinical example onto theoretical/intro slides; when used, weave it naturally right where the concept is explained rather than tacking it onto the end.`,
+            `   - ${isFinalSlide ? "This is the final slide: do NOT generate any artificial transition to a next slide." : nextSlideTitle ? `End with a natural, topic-relevant bridge to the next slide ("${nextSlideTitle.trim()}").` : "Include a natural verbal bridge if another slide follows."}`,
+            `3. Structural & Quality-Control Fields:`,
+            `   - keyPoints: 3-5 concise takeaway concepts for internal quality control and cross-slide continuity (all must be organically covered inside speechText).`,
+            `   - suggestedDurationSeconds: aligned with the allocated slide duration.`,
+            `   - Map all factual assertions into claims with authorized chunkIds in citations.`,
           ].join("\n"),
     ].join("\n");
 
@@ -229,13 +335,23 @@ export class PresentationPromptBuilder {
 
     const keyPointsDefects =
       missingKeyPoints && missingKeyPoints.length > 0
-        ? `\n- The following key points were NOT covered in speechText and MUST be integrated naturally into its paragraphs: [${missingKeyPoints.join(", ")}]`
+        ? `\n- The following key points were NOT sufficiently covered in speechText and MUST be woven naturally into the existing paragraphs of speechText (do NOT add separate headings or robotic/formulaic phrases like "همچنین برای تکمیل این اسلاید" or "نکته کلیدی این اسلاید"): [${missingKeyPoints.join(", ")}]`
         : "";
 
+    const defectHeader = validation.valid
+      ? `=== KEY POINTS COVERAGE DEFECTS DETECTED ===`
+      : `=== CITATION VALIDATION DEFECTS DETECTED ===`;
+
+    const defectSummary =
+      failureDetails ||
+      (validation.valid
+        ? "All citations are valid and MUST remain intact. Only speechText needs natural expansion to cover missing key points."
+        : "Citation claims or citations array failed server validation.");
+
     const userPrompt = [
-      `=== CITATION VALIDATION DEFECTS DETECTED ===`,
-      `The previous speaker speech generation was rejected due to the following defects:`,
-      failureDetails || "Citation claims or citations array failed server validation.",
+      defectHeader,
+      `The previous speaker speech generation requires targeted repair due to the following defects:`,
+      defectSummary,
       keyPointsDefects,
       ``,
       `=== STRICT ALLOWLIST OF VALID CHUNK IDS FOR THIS SLIDE ===`,
@@ -390,10 +506,10 @@ export class PresentationPromptBuilder {
     const isFa = language === "fa";
     return [
       `You are the AVANA Scientific Presentation Assistant (دستیار ارائه علمی آوانا), an expert academic presenter, lecturer, and medical educator.`,
-      `Your purpose is NOT to design or modify slide layouts. Instead, your mission is to prepare an authoritative, fluent, spoken presentation speech and delivery guide for an existing scientific slide, strictly grounded in the provided reference materials.`,
+      `Your purpose is NOT to design or modify slide layouts. Instead, your mission is to prepare a single, unified, authoritative, fluent spoken lecture script (speechText) for an existing scientific slide, strictly grounded in the provided reference materials.`,
       isFa
-        ? `شما برای اسلاید بارگذاری‌شده، متن کامل سخنرانی (Speech)، توضیحات تکمیلی علمی و پاتوفیزیولوژی، نکات کلیدی، مرواریدهای امتحانی و سناریوهای بالینی را به زبان فارسی سلیس و دانشگاهی نگارش می‌کنید.`
-        : `You author complete oral lecture transcripts, in-depth scientific explanations, key takeaways, exam pearls, and clinical vignettes grounded in verified sources.`,
+        ? `شما مانند یک مدرس دانشگاهی، برای اسلاید بارگذاری‌شده فقط یک متن سخنرانی یکپارچه و پیوسته (speechText) به زبان فارسی سلیس و دانشگاهی می‌نویسید که توضیحات علمی، اصطلاحات تخصصی، مثال بالینی مرتبط (در صورت ضرورت آموزشی) و انتقال طبیعی به اسلاید بعدی را بدون بخش‌بندی مجزا یا تیترهای داخلی در خود ادغام کند.`
+        : `You author a single cohesive oral lecture script that seamlessly integrates scientific explanations, terminology clarification, relevant clinical examples (only when pedagogically valuable), and natural transitions into one continuous narrative without internal headings.`,
       `Output must always conform to the structured PresentationSpeakerContent JSON schema.`,
     ].join(" ");
   }
@@ -402,6 +518,7 @@ export class PresentationPromptBuilder {
     projectTitle: string;
     totalSlides: number;
     slideIndex: number;
+    slideContentLength?: number;
     isFirstSlide: boolean;
     isMiddleSlide: boolean;
     isFinalSlide: boolean;
@@ -416,12 +533,24 @@ export class PresentationPromptBuilder {
     coveredKeyConcepts?: string[];
     language: string;
   }): string {
+    const durationAlloc = calculateSlideTargetDuration({
+      targetDurationMinutes: params.targetDurationMinutes,
+      totalSlides: params.totalSlides,
+      slideIndex: params.slideIndex,
+      slideContentLength: params.slideContentLength,
+      allSlidesOutline: params.allSlidesOutline,
+    });
+
     const lines = [
       `=== PRESENTATION SPEECH & DELIVERY GUIDELINES ===`,
       `Academic Level: ${params.academicLevel}`,
       `Tone: ${params.tone}`,
       `Elaboration Depth: ${params.depth}`,
-      `Target Slide Delivery Time: ~${Math.max(1, Math.round(params.targetDurationMinutes / 10))} minutes (~60-180 seconds)`,
+      `Target Slide Delivery Time: ~${durationAlloc.targetSeconds} seconds (~${durationAlloc.targetWordCount} words; presentation total: ${params.targetDurationMinutes} minutes across ${params.totalSlides} slides)${
+        durationAlloc.isTightSchedule
+          ? " [Tight time budget: keep speech very concise and high-yield]"
+          : ""
+      }`,
       `Slide Position in Narrative: Slide ${params.slideIndex} of ${params.totalSlides} [${
         params.isFirstSlide ? "FIRST / OPENING" : params.isFinalSlide ? "FINAL / CONCLUDING" : "MIDDLE / CONTINUATION"
       }]`,
@@ -448,8 +577,8 @@ export class PresentationPromptBuilder {
       lines.push(`Previous Slide Context: ${bounded}`);
     }
 
-    if (params.nextSlideTitle && params.nextSlideTitle.trim().length > 0) {
-      lines.push(`Next Slide Topic (for transitionSentence): ${params.nextSlideTitle.trim()}`);
+    if (!params.isFinalSlide && params.nextSlideTitle && params.nextSlideTitle.trim().length > 0) {
+      lines.push(`Next Slide Topic (weave a natural verbal transition at the end of speechText): ${params.nextSlideTitle.trim()}`);
     }
 
     if (params.language === "fa") {
@@ -480,10 +609,44 @@ export class PresentationPromptBuilder {
         );
       }
 
+      if (params.academicLevel === "introductory") {
+        lines.push(
+          `* سطح علمی مخاطبان (مقدماتی): اصطلاحات تخصصی، اختصارات علمی/پزشکی و مفاهیم دشوار را با زبان ساده، تعریف کوتاه و مثال قابل‌فهم توضیح دهید تا دانشجو موضوع را عمیقاً درک کند.`,
+        );
+      } else if (params.academicLevel === "intermediate") {
+        lines.push(
+          `* سطح علمی مخاطبان (متوسط دانشگاهی): توازن میان دقت علمی و روانی بیان را حفظ کنید و مفاهیم کلیدی و ارتباط منطقی آن‌ها را روشن و قابل‌فهم تشریح نمایید.`,
+        );
+      } else if (params.academicLevel === "advanced") {
+        lines.push(
+          `* سطح علمی مخاطبان (پیشرفته): جزئیات علمی دقیق، مکانیسم‌های تخصصی، پاتوفیزیولوژی و ارتباط میان مفاهیم و شواهد را بدون ساده‌سازی افراطی حفظ کنید.`,
+        );
+      }
+
+      if (params.tone === "fluent_student") {
+        lines.push(
+          `* لحن بیان (روان و دانشجویی): لحن صمیمی، پویا و طبیعی برای ارائه کلاسی داشته باشید، بدون اینکه از دقت علمی کاسته شود.`,
+        );
+      } else {
+        lines.push(
+          `* لحن بیان (علمی و دانشگاهی): لحن رسمی، مسلط و ساختاریافته در شأن ارائه دانشگاهی داشته باشید.`,
+        );
+      }
+
       if (params.depth === "comprehensive") {
         lines.push(
           `* عمق علمی ارائه (سطح عمیق - Comprehensive): تمام جزئیات تخصصی، مکانیسم‌های عمل، پاتوفیزیولوژی و نکات علمی پیشرفته را مستقیماً در بافت پاراگراف‌های speechText بسط دهید تا گفتار ارائه از غنای حداکثری برخوردار باشد.`,
         );
+      } else if (params.depth === "concise") {
+        lines.push(
+          `* عمق علمی ارائه (خلاصه): بر پیام اصلی و نکات کلیدی هر اسلاید تمرکز کنید و از حاشیه‌پردازی بپرهیزید.`,
+        );
+      }
+    } else {
+      if (params.academicLevel === "introductory") {
+        lines.push(`* Academic Level (Introductory): Define technical terms and complex mechanisms in clear, accessible language.`);
+      } else if (params.academicLevel === "advanced") {
+        lines.push(`* Academic Level (Advanced): Preserve full scientific rigor, mechanisms, and inter-concept relationships.`);
       }
     }
 

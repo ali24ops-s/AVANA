@@ -115,8 +115,9 @@ export interface StudioExamOperationRecord {
 export interface StudioExamTaskRecord {
   id: StudioExamTaskId;
   operationId: StudioExamOperationId;
-  courseId: CourseId;
-  moduleId: ModuleId;
+  courseId?: CourseId | null;
+  moduleId?: ModuleId | null;
+  documentId?: string | null;
   targetQuestionCount: number;
   generatedQuestionCount: number;
   status: StudioExamTaskStatus;
@@ -156,8 +157,9 @@ export interface StudioExamGeneratedQuestionRecord {
   operationId: StudioExamOperationId;
   taskId: StudioExamTaskId;
   batchId: StudioExamBatchId;
-  courseId: CourseId;
-  moduleId: ModuleId;
+  courseId?: CourseId | null;
+  moduleId?: ModuleId | null;
+  documentId?: string | null;
   patternId?: string | null;
   patternVersion?: number | null;
   questionIndex: number; // 1-based position within batch (1..10)

@@ -20,6 +20,10 @@ import { useAdmin } from "../../../hooks/useAdmin.js";
 import { useAuth } from "../../../providers/AuthProvider.js";
 import { isContentManagerOrAdmin } from "../../../utils/generationPermissions.js";
 import { DocumentUploader } from "../../documents/DocumentUploader.js";
+import {
+  isAudioDocument,
+  formatExtractionErrorMessage,
+} from "../../documents/DocumentStatusCard.js";
 import { GenerateContentModal } from "../../documents/GenerateContentModal.js";
 import { PurgeGeneratedContentModal } from "./PurgeGeneratedContentModal.js";
 import type { DocumentResource, DocumentStatus } from "@avana/contracts";
@@ -608,6 +612,7 @@ function SourceDocumentCard({
     doc.status === "review_pending" ||
     doc.status === "ready";
   const isFailed = doc.status === "failed";
+  const isAudio = isAudioDocument(doc);
 
   const isBusyGenerating = isGenerating || isCourseGenerating;
 
@@ -637,13 +642,13 @@ function SourceDocumentCard({
           {isWaiting && (
             <span className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full text-xs font-semibold bg-[var(--color-surface-warm)] text-[var(--color-text-muted)] border border-[var(--color-border)]">
               <Loader2 className="w-3.5 h-3.5 animate-spin text-[var(--color-text-muted)]" />
-              <span>در صف انتظار</span>
+              <span>در انتظار پردازش</span>
             </span>
           )}
           {isExtracting && (
             <span className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full text-xs font-semibold bg-amber-500/10 text-amber-700 dark:text-amber-300 border border-amber-500/20">
               <Loader2 className="w-3.5 h-3.5 animate-spin text-amber-600 dark:text-amber-400" />
-              <span>در حال آماده‌سازی منبع</span>
+              <span>{isAudio ? "در حال تبدیل صوت به متن" : "در حال آماده‌سازی منبع"}</span>
             </span>
           )}
           {isFailed && (
@@ -713,6 +718,14 @@ function SourceDocumentCard({
         </div>
       )}
 
+      {/* Failed extraction error reason */}
+      {isFailed && (
+        <div className="flex items-center gap-2 p-3 rounded-xl bg-rose-500/10 border border-rose-500/20 text-rose-700 dark:text-rose-300 text-xs">
+          <AlertCircle className="w-4 h-4 shrink-0" />
+          <span>{formatExtractionErrorMessage(doc.error_code, isAudio)}</span>
+        </div>
+      )}
+
       {/* Action Row */}
       <div className="flex flex-col sm:flex-row items-stretch sm:items-center justify-between gap-3 pt-3 border-t border-[var(--color-border)]">
         <div className="text-xs text-[var(--color-text-muted)]">
@@ -763,6 +776,40 @@ function SourceDocumentCard({
                 </div>
               )}
             </div>
+          )}
+
+          {isWaiting && (
+            doc.status === "pending_extraction" ? (
+              <span className="inline-flex items-center gap-1.5 text-xs font-medium text-[var(--color-text-muted)]">
+                <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                <span>در انتظار پردازش در صف...</span>
+              </span>
+            ) : (
+              <button
+                type="button"
+                onClick={onRetryExtract}
+                disabled={isExtractingRetry}
+                className="px-4 py-2 bg-teal-500/10 hover:bg-teal-500/20 text-[var(--color-primary-default)] border border-[var(--color-primary-default)]/20 rounded-xl text-xs font-bold flex items-center gap-1.5 transition-colors"
+              >
+                <RefreshCw
+                  className={`w-3.5 h-3.5 ${
+                    isExtractingRetry ? "animate-spin" : ""
+                  }`}
+                />
+                <span>{isAudio ? "شروع تبدیل صوت به متن" : "شروع استخراج متن"}</span>
+              </button>
+            )
+          )}
+
+          {isExtracting && (
+            <span className="inline-flex items-center gap-1.5 text-xs font-medium text-amber-700 dark:text-amber-300">
+              <Loader2 className="w-3.5 h-3.5 animate-spin" />
+              <span>
+                {isAudio
+                  ? "در حال تبدیل صوت به متن در پس‌زمینه..."
+                  : "در حال استخراج و آماده‌سازی محتوا..."}
+              </span>
+            </span>
           )}
 
           {isFailed && (

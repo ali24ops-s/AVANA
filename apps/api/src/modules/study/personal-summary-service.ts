@@ -10,7 +10,7 @@
  * - Snapshot-grounded educational synthesis via Gemini.
  */
 
-import { randomUUID } from "node:crypto";
+import { randomUUID, createHash } from "node:crypto";
 import {
   DomainError,
   type Actor,
@@ -51,6 +51,33 @@ export interface PersonalSummaryRecoveryCycleStats {
   refundsSuccessful: number;
   refundsFailed: number;
   unexpectedErrors: number;
+}
+
+const PERSONAL_SUMMARY_PROMPT_VERSION = "1.0";
+
+function computePersonalSummaryInputHash(
+  items: PersonalContentSnapshot["items"] | undefined,
+  moduleTitle: string,
+  promptVersion: string,
+): string {
+  const normalized = [...(items ?? [])]
+    .map((item) => ({
+      id: item.id,
+      lessonId: item.lessonId,
+      type: item.type,
+      selectedText: item.selectedText,
+      noteText: item.noteText ?? null,
+      startOffset: item.startOffset ?? null,
+      endOffset: item.endOffset ?? null,
+    }))
+    .sort((a, b) =>
+      `${a.lessonId}:${a.type}:${a.startOffset ?? -1}:${a.endOffset ?? -1}:${a.selectedText}:${a.noteText ?? ""}:${a.id}`.localeCompare(
+        `${b.lessonId}:${b.type}:${b.startOffset ?? -1}:${b.endOffset ?? -1}:${b.selectedText}:${b.noteText ?? ""}:${b.id}`,
+      ),
+    );
+  return createHash("sha256")
+    .update(JSON.stringify({ promptVersion, moduleTitle, items: normalized }), "utf8")
+    .digest("hex");
 }
 
 export class PersonalSummaryService {
@@ -357,6 +384,7 @@ export class PersonalSummaryService {
   async generatePersonalSummary(
     actor: Actor,
     moduleId: string,
+    options?: { forceRegenerate?: boolean },
   ): Promise<GeneratePersonalSummaryResponse> {
     const recordId = randomUUID();
     const { courseId, organizationId, moduleTitle } = await this.verifyModuleAccess(actor, moduleId);
@@ -392,6 +420,35 @@ export class PersonalSummaryService {
       );
     }
 
+    // 3b. Input-hash deduplication: if effective inputs haven't changed since the latest completed summary
+    // and caller did not explicitly request forceRegenerate, return the existing summary without debiting or calling Gemini.
+    if (!options?.forceRegenerate) {
+      const latestCompleted = await this.store.findLatestCompleted(
+        actor.userId,
+        moduleId,
+        "review_summary",
+      );
+      if (latestCompleted?.inputSnapshot) {
+        const currentHash = computePersonalSummaryInputHash(
+          annotations,
+          moduleTitle,
+          PERSONAL_SUMMARY_PROMPT_VERSION,
+        );
+        const previousHash = computePersonalSummaryInputHash(
+          latestCompleted.inputSnapshot.items,
+          latestCompleted.inputSnapshot.moduleTitle,
+          PERSONAL_SUMMARY_PROMPT_VERSION,
+        );
+        if (currentHash === previousHash) {
+          return {
+            success: true,
+            summary: this.toDto(latestCompleted),
+            transaction_id: latestCompleted.transactionId ?? "",
+          };
+        }
+      }
+    }
+
     // Extract item counts strictly from the snapshot
     const highlightsCount = annotations.filter((a) => a.type === "highlight").length;
     const notesCount = annotations.filter((a) => a.type === "note").length;
@@ -403,7 +460,7 @@ export class PersonalSummaryService {
       courseId,
       totalHighlights: highlightsCount,
       totalNotes: notesCount,
-      items: annotations,
+      items: annotations.map((a) => ({ ...a })),
     };
 
     // 4. Calculate next monotonic version
@@ -497,7 +554,7 @@ export class PersonalSummaryService {
 ۷. خروجی صرفاً شامل آبجکت JSON معتبر باشد و هیچ توضیح اضافی خارج از JSON تولید نکنید.`;
 
       const response = await this.gateway.complete({
-        promptVersion: "1.0",
+        promptVersion: PERSONAL_SUMMARY_PROMPT_VERSION,
         correlationId: recordId,
         documentId,
         organizationId,

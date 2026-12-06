@@ -28,11 +28,16 @@ import { MultiChapterExamModal } from "./MultiChapterExamModal.js";
 import { ExamOperationProgressCard } from "./ExamOperationProgressCard.js";
 import { ExamStagingReviewDrawer } from "./ExamStagingReviewDrawer.js";
 
+import { createApiClient, getApiBaseUrl } from "../../../lib/api/client.js";
+import { createDocumentsApi, type DocumentsApi } from "../../../lib/api/documents.js";
+
 export interface StudioMultiChapterExamSectionProps {
   quizId: string;
   quizTitle?: string;
+  organizationId?: string;
   onQuestionsTransferred?: () => void | Promise<void>;
   studioApi?: ReturnType<typeof getStudioApi>;
+  documentsApi?: DocumentsApi;
 }
 
 const HISTORY_PAGE_SIZE = 20;
@@ -80,11 +85,21 @@ const historyStatusMeta: Record<
 export const StudioMultiChapterExamSection: React.FC<StudioMultiChapterExamSectionProps> = ({
   quizId,
   quizTitle,
+  organizationId,
   onQuestionsTransferred,
   studioApi,
+  documentsApi,
 }) => {
-  const { user } = useAuth();
+  const { user, memberships } = useAuth();
   const api = useMemo(() => studioApi ?? getStudioApi(), [studioApi]);
+  const docsApi = useMemo(
+    () =>
+      documentsApi ??
+      createDocumentsApi(createApiClient({ baseUrl: getApiBaseUrl() })),
+    [documentsApi],
+  );
+  const resolvedOrganizationId =
+    organizationId ?? memberships?.[0]?.organization_id ?? undefined;
 
   const isUnauthorizedRole = user?.role === "student";
 
@@ -92,6 +107,39 @@ export const StudioMultiChapterExamSection: React.FC<StudioMultiChapterExamSecti
   const [reviewingOperationId, setReviewingOperationId] = useState<string | null>(null);
   const [activeCardOperationId, setActiveCardOperationId] = useState<string | null>(null);
   const [historyOffset, setHistoryOffset] = useState(0);
+  const [documentTitles, setDocumentTitles] = useState<Record<string, string>>({});
+
+  // Hydrate document titles on refresh when an operation is active or under review
+  useEffect(() => {
+    if (
+      !resolvedOrganizationId ||
+      isUnauthorizedRole ||
+      (!activeCardOperationId && !reviewingOperationId)
+    ) {
+      return;
+    }
+    let cancelled = false;
+    void docsApi
+      .listDocuments(resolvedOrganizationId, { limit: 100 })
+      .then((res) => {
+        if (cancelled || !Array.isArray(res?.items)) return;
+        setDocumentTitles((prev) => {
+          const next = { ...prev };
+          for (const doc of res.items) {
+            if (doc.id && doc.original_name) {
+              next[doc.id] = doc.original_name;
+            }
+          }
+          return next;
+        });
+      })
+      .catch(() => {
+        // Non-fatal: fallback Persian labels will be shown
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [resolvedOrganizationId, isUnauthorizedRole, activeCardOperationId, reviewingOperationId, docsApi]);
 
   // Reset UI state when switching to a different quiz
   useEffect(() => {
@@ -125,7 +173,13 @@ export const StudioMultiChapterExamSection: React.FC<StudioMultiChapterExamSecti
     { api },
   );
 
-  const handleOperationCreated = (operationId: string) => {
+  const handleOperationCreated = (
+    operationId: string,
+    meta?: { documentTitles?: Record<string, string> },
+  ) => {
+    if (meta?.documentTitles) {
+      setDocumentTitles((prev) => ({ ...prev, ...meta.documentTitles }));
+    }
     setActiveCardOperationId(operationId);
     setHistoryOffset(0);
   };
@@ -188,6 +242,7 @@ export const StudioMultiChapterExamSection: React.FC<StudioMultiChapterExamSecti
         <ExamOperationProgressCard
           operationId={activeCardOperationId}
           quizId={quizId}
+          documentTitles={documentTitles}
           studioApi={api}
           onReviewQuestions={(opId) => setReviewingOperationId(opId)}
           onDismiss={handleDismissCard}
@@ -314,8 +369,10 @@ export const StudioMultiChapterExamSection: React.FC<StudioMultiChapterExamSecti
         isOpen={isGenerateModalOpen}
         onClose={() => setIsGenerateModalOpen(false)}
         quizId={quizId}
+        organizationId={resolvedOrganizationId}
         onSuccess={handleOperationCreated}
         studioApi={api}
+        documentsApi={documentsApi}
       />
 
       {/* Staging Questions Review & Transfer Drawer */}
@@ -326,6 +383,7 @@ export const StudioMultiChapterExamSection: React.FC<StudioMultiChapterExamSecti
           operationId={reviewingOperationId}
           quizId={quizId}
           quizTitle={quizTitle}
+          documentTitles={documentTitles}
           onTransferSuccess={handleTransferSuccess}
           studioApi={api}
         />

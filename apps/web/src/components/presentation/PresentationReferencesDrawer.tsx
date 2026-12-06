@@ -10,9 +10,12 @@ import {
   CheckCircle2,
   X,
   UploadCloud,
+  Search,
+  Edit3,
 } from "lucide-react";
 import type {
   CreatePresentationReferenceRequest,
+  LookupPresentationReferenceResponse,
 } from "@avana/contracts";
 import {
   Dialog,
@@ -28,8 +31,10 @@ import {
 import {
   usePresentationReferences,
   useCreatePresentationReference,
+  useUpdatePresentationReference,
   useDeletePresentationReference,
   useUploadPresentationReference,
+  useLookupPresentationReference,
 } from "../../hooks/usePresentation.js";
 import {
   toPersianDigits,
@@ -56,8 +61,10 @@ export const PresentationReferencesDrawer: React.FC<
 > = ({ projectId, isOpen, onClose }) => {
   const { data, isLoading } = usePresentationReferences(projectId);
   const createMutation = useCreatePresentationReference(projectId);
+  const updateMutation = useUpdatePresentationReference(projectId);
   const deleteMutation = useDeletePresentationReference(projectId);
   const uploadMutation = useUploadPresentationReference(projectId);
+  const lookupMutation = useLookupPresentationReference(projectId);
 
   const fileInputRef = useRef<HTMLInputElement>(null);
 
@@ -66,12 +73,65 @@ export const PresentationReferencesDrawer: React.FC<
   const [title, setTitle] = useState("");
   const [sourceIdentifier, setSourceIdentifier] = useState("");
   const [extractedContent, setExtractedContent] = useState("");
+  const [lookupResult, setLookupResult] = useState<
+    LookupPresentationReferenceResponse["article"] | null
+  >(null);
+  const [editingContentRefId, setEditingContentRefId] = useState<string | null>(null);
+  const [editingContentText, setEditingContentText] = useState("");
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [successMsg, setSuccessMsg] = useState<string | null>(null);
   const [isDragging, setIsDragging] = useState(false);
 
   const references = data?.items || [];
   const isFileType = refType === "pdf" || refType === "docx";
+  const isLookupType = refType === "doi" || refType === "pubmed";
+
+  const resetAddForm = () => {
+    setTitle("");
+    setSourceIdentifier("");
+    setExtractedContent("");
+    setLookupResult(null);
+  };
+
+  const handleLookupArticle = async () => {
+    if (!isLookupType) return;
+    const trimmedId = sourceIdentifier.trim();
+    if (!trimmedId) {
+      setErrorMsg(
+        refType === "doi"
+          ? "لطفاً ابتدا شناسه DOI مقاله را وارد کنید."
+          : "لطفاً ابتدا شناسه PubMed (PMID) مقاله را وارد کنید.",
+      );
+      return;
+    }
+
+    setErrorMsg(null);
+    setSuccessMsg(null);
+    setLookupResult(null);
+
+    try {
+      const res = await lookupMutation.mutateAsync({
+        type: refType,
+        identifier: trimmedId,
+      });
+      const article = res.article;
+      setLookupResult(article);
+
+      // Preserve any title or content the user has already entered manually
+      if (!title.trim() && article.title) {
+        setTitle(article.title);
+      }
+      if (!extractedContent.trim() && article.abstract) {
+        setExtractedContent(article.abstract);
+      }
+    } catch (err: unknown) {
+      const msg =
+        err instanceof Error
+          ? err.message
+          : "خطا در دریافت اطلاعات مقاله از سرویس خارجی.";
+      setErrorMsg(msg);
+    }
+  };
 
   // Handle direct file upload and extraction
   const handleFileUpload = async (file: File) => {
@@ -128,22 +188,64 @@ export const PresentationReferencesDrawer: React.FC<
     setSuccessMsg(null);
 
     try {
+      const bibliographicMetadata: Record<string, unknown> | undefined = lookupResult
+        ? {
+            authors: lookupResult.authors,
+            journal: lookupResult.journal ?? undefined,
+            year: lookupResult.year ?? undefined,
+            doi: lookupResult.doi ?? undefined,
+            pmid: lookupResult.pmid ?? undefined,
+            url: lookupResult.url ?? undefined,
+            abstract: lookupResult.abstract ?? undefined,
+            sourceProvider: lookupResult.source_provider,
+            hasAbstract: lookupResult.has_abstract,
+          }
+        : undefined;
+
       await createMutation.mutateAsync({
         type: refType,
         title: title.trim(),
-        source_identifier: sourceIdentifier.trim() || null,
+        source_identifier:
+          sourceIdentifier.trim() ||
+          (refType === "doi" ? lookupResult?.doi : lookupResult?.pmid) ||
+          null,
+        bibliographic_metadata: bibliographicMetadata,
         extracted_content: extractedContent.trim() || null,
       });
 
-      setTitle("");
-      setSourceIdentifier("");
-      setExtractedContent("");
+      resetAddForm();
       setIsAdding(false);
       setSuccessMsg("منبع با موفقیت به پروژه افزوده شد.");
       setTimeout(() => setSuccessMsg(null), 3000);
     } catch (err: unknown) {
+      const rawMsg = err instanceof Error ? err.message : "";
+      if (rawMsg.toLowerCase().includes("duplicate")) {
+        setErrorMsg("این مقاله قبلاً در منابع این پروژه ثبت شده است.");
+      } else {
+        setErrorMsg(rawMsg || "خطا در افزودن منبع به پروژه.");
+      }
+    }
+  };
+
+  const handleSaveManualContent = async (refId: string) => {
+    const trimmed = editingContentText.trim();
+    if (!trimmed) {
+      setErrorMsg("لطفاً متن چکیده یا محتوای علمی را وارد کنید.");
+      return;
+    }
+    setErrorMsg(null);
+    try {
+      await updateMutation.mutateAsync({
+        referenceId: refId,
+        data: { extracted_content: trimmed },
+      });
+      setEditingContentRefId(null);
+      setEditingContentText("");
+      setSuccessMsg("محتوای علمی منبع با موفقیت ثبت شد.");
+      setTimeout(() => setSuccessMsg(null), 3000);
+    } catch (err: unknown) {
       setErrorMsg(
-        err instanceof Error ? err.message : "خطا در افزودن منبع به پروژه.",
+        err instanceof Error ? err.message : "خطا در ثبت محتوای علمی منبع.",
       );
     }
   };
@@ -259,6 +361,7 @@ export const PresentationReferencesDrawer: React.FC<
                 options={REFERENCE_TYPE_OPTIONS}
                 onChange={(val) => {
                   setRefType(val as CreatePresentationReferenceRequest["type"]);
+                  setLookupResult(null);
                   setErrorMsg(null);
                 }}
               />
@@ -359,22 +462,106 @@ export const PresentationReferencesDrawer: React.FC<
                     {refType === "url" && "نشانی کامل اینترنتی (URL)"}
                     {refType === "text" && "شناسه یا برچسب مرجع (اختیاری)"}
                   </label>
-                  <Input
-                    type="text"
-                    value={sourceIdentifier}
-                    onChange={(e) => setSourceIdentifier(e.target.value)}
-                    placeholder={
-                      refType === "doi"
-                        ? "10.1016/j.card.2023.01.002"
-                        : refType === "pubmed"
-                        ? "32456789"
-                        : refType === "url"
-                        ? "https://..."
-                        : "عنوان اختصاری یا کد مرجع..."
-                    }
-                    className="text-xs font-mono"
-                  />
+                  <div className={isLookupType ? "flex items-center gap-2" : ""}>
+                    <Input
+                      type="text"
+                      value={sourceIdentifier}
+                      onChange={(e) => {
+                        setSourceIdentifier(e.target.value);
+                        if (lookupResult) {
+                          setLookupResult(null);
+                        }
+                      }}
+                      onKeyDown={(e) => {
+                        if (isLookupType && e.key === "Enter") {
+                          e.preventDefault();
+                          void handleLookupArticle();
+                        }
+                      }}
+                      placeholder={
+                        refType === "doi"
+                          ? "10.1016/j.card.2023.01.002"
+                          : refType === "pubmed"
+                          ? "32456789"
+                          : refType === "url"
+                          ? "https://..."
+                          : "عنوان اختصاری یا کد مرجع..."
+                      }
+                      className="text-xs font-mono flex-1"
+                    />
+                    {isLookupType && (
+                      <Button
+                        type="button"
+                        variant="secondary"
+                        size="sm"
+                        onClick={handleLookupArticle}
+                        disabled={lookupMutation.isPending || !sourceIdentifier.trim()}
+                        isLoading={lookupMutation.isPending}
+                        className="gap-1.5 text-xs shrink-0"
+                      >
+                        <Search className="w-3.5 h-3.5" />
+                        {lookupMutation.isPending ? "در حال دریافت..." : "دریافت اطلاعات"}
+                      </Button>
+                    )}
+                  </div>
                 </div>
+
+                {/* Retrieved Article Metadata Preview */}
+                {isLookupType && lookupResult && (
+                  <div className="p-3 rounded-xl bg-white border border-slate-200 space-y-2 text-xs">
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="font-bold text-[#008080]">
+                        اطلاعات بازیابی‌شده از {lookupResult.source_provider === "crossref" ? "Crossref" : "PubMed"}
+                      </span>
+                      <Badge
+                        variant={lookupResult.has_abstract ? "success" : "warning"}
+                        size="sm"
+                        className="text-[10px]"
+                      >
+                        {lookupResult.has_abstract ? "دارای چکیده (Abstract)" : "بدون چکیده (فقط شناسنامه)"}
+                      </Badge>
+                    </div>
+
+                    {lookupResult.authors.length > 0 && (
+                      <div className="text-[11px] text-slate-600">
+                        <span className="font-bold">نویسندگان: </span>
+                        {lookupResult.authors.slice(0, 5).join("، ")}
+                        {lookupResult.authors.length > 5 && " و همکاران"}
+                      </div>
+                    )}
+
+                    <div className="flex flex-wrap items-center gap-2 text-[11px] text-slate-600">
+                      {lookupResult.journal && (
+                        <span>
+                          <span className="font-bold">ژورنال: </span>
+                          {lookupResult.journal}
+                        </span>
+                      )}
+                      {lookupResult.year && (
+                        <span>
+                          <span className="font-bold">سال: </span>
+                          {toPersianDigits(lookupResult.year)}
+                        </span>
+                      )}
+                      {lookupResult.doi && (
+                        <span className="font-mono bg-slate-100 px-1.5 py-0.5 rounded text-[10px]">
+                          DOI: {lookupResult.doi}
+                        </span>
+                      )}
+                      {lookupResult.pmid && (
+                        <span className="font-mono bg-slate-100 px-1.5 py-0.5 rounded text-[10px]">
+                          PMID: {lookupResult.pmid}
+                        </span>
+                      )}
+                    </div>
+
+                    {!lookupResult.has_abstract && (
+                      <Alert variant="warning" className="text-[11px] mt-1">
+                        مقاله پیدا شد اما چکیده (Abstract) از سرویس در دسترس نیست. در صورت ذخیره بدون محتوای علمی، این منبع فقط به عنوان شناسنامه ثبت می‌شود و در استناددهی تولید سخنرانی استفاده نخواهد شد؛ می‌توانید متن چکیده را در کادر زیر به صورت دستی وارد کنید.
+                      </Alert>
+                    )}
+                  </div>
+                )}
 
                 {/* Title */}
                 <div>
@@ -452,87 +639,177 @@ export const PresentationReferencesDrawer: React.FC<
                 ref.bibliographic_metadata && typeof ref.bibliographic_metadata === "object"
                   ? (ref.bibliographic_metadata as Record<string, unknown>)
                   : null;
-              const detectedDoi = typeof meta?.detectedDoi === "string" ? meta.detectedDoi : null;
-              const detectedPmid = typeof meta?.detectedPmid === "string" ? meta.detectedPmid : null;
+              const detectedDoi =
+                typeof meta?.doi === "string"
+                  ? meta.doi
+                  : typeof meta?.detectedDoi === "string"
+                  ? meta.detectedDoi
+                  : null;
+              const detectedPmid =
+                typeof meta?.pmid === "string"
+                  ? meta.pmid
+                  : typeof meta?.detectedPmid === "string"
+                  ? meta.detectedPmid
+                  : null;
               const detectedYear =
-                typeof meta?.detectedYear === "number" || typeof meta?.detectedYear === "string"
+                typeof meta?.year === "number" || typeof meta?.year === "string"
+                  ? meta.year
+                  : typeof meta?.detectedYear === "number" || typeof meta?.detectedYear === "string"
                   ? meta.detectedYear
                   : null;
+              const journal = typeof meta?.journal === "string" ? meta.journal : null;
+              const authors = Array.isArray(meta?.authors)
+                ? meta.authors.filter((a): a is string => typeof a === "string")
+                : [];
               const pageCount =
                 typeof meta?.pageCount === "number" || typeof meta?.pageCount === "string"
                   ? meta.pageCount
                   : null;
+              const isMetadataOnly =
+                ref.access_status === "metadata_only" ||
+                (!ref.extracted_content?.trim() &&
+                  !ref.document_id &&
+                  typeof meta?.abstract !== "string");
 
               return (
                 <div
                   key={ref.id}
-                  className="p-3 bg-white rounded-xl border border-slate-200 flex items-start justify-between gap-3 hover:border-slate-300 transition-colors"
+                  className="p-3 bg-white rounded-xl border border-slate-200 space-y-2 hover:border-slate-300 transition-colors"
                 >
-                  <div className="flex items-start gap-2.5 min-w-0">
-                    <div className="p-2 rounded-lg bg-slate-100 shrink-0">
-                      {getSourceIcon(ref.type)}
-                    </div>
-                    <div className="min-w-0">
-                      <div className="flex items-center gap-2">
-                        <h4 className="text-xs font-bold text-slate-800 truncate">
-                          {ref.title}
-                        </h4>
-                        <Badge variant="neutral" size="sm" className="text-[10px] shrink-0">
-                          {REFERENCE_TYPE_LABELS[ref.type] || ref.type}
-                        </Badge>
+                  <div className="flex items-start justify-between gap-3">
+                    <div className="flex items-start gap-2.5 min-w-0">
+                      <div className="p-2 rounded-lg bg-slate-100 shrink-0">
+                        {getSourceIcon(ref.type)}
                       </div>
-
-                      {ref.source_identifier && (
-                        <div className="text-[11px] text-[#008080] font-mono mt-1 truncate">
-                          {ref.source_identifier}
+                      <div className="min-w-0">
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          <h4 className="text-xs font-bold text-slate-800 truncate">
+                            {ref.title}
+                          </h4>
+                          <Badge variant="neutral" size="sm" className="text-[10px] shrink-0">
+                            {REFERENCE_TYPE_LABELS[ref.type] || ref.type}
+                          </Badge>
+                          {isMetadataOnly ? (
+                            <Badge variant="warning" size="sm" className="text-[10px] shrink-0">
+                              فقط شناسنامه (بدون محتوای علمی)
+                            </Badge>
+                          ) : ref.access_status === "abstract_only" ? (
+                            <Badge variant="primary" size="sm" className="text-[10px] shrink-0">
+                              چکیده مقاله
+                            </Badge>
+                          ) : null}
                         </div>
-                      )}
 
-                      {/* Detected Bibliographic Metadata Badges */}
-                      {meta && (
-                        <div className="flex flex-wrap items-center gap-1.5 mt-1.5">
-                          {detectedDoi && (
-                            <span className="text-[10px] bg-slate-100 text-slate-600 px-1.5 py-0.5 rounded font-mono">
-                              DOI: {detectedDoi}
-                            </span>
-                          )}
-                          {detectedPmid && (
-                            <span className="text-[10px] bg-slate-100 text-slate-600 px-1.5 py-0.5 rounded font-mono">
-                              PMID: {detectedPmid}
-                            </span>
-                          )}
-                          {detectedYear && (
-                            <span className="text-[10px] bg-slate-100 text-slate-600 px-1.5 py-0.5 rounded">
-                              سال انتشار: {toPersianDigits(detectedYear)}
-                            </span>
-                          )}
-                          {pageCount && (
-                            <span className="text-[10px] bg-slate-100 text-slate-500 px-1.5 py-0.5 rounded">
-                              {toPersianDigits(pageCount)} صفحه
-                            </span>
-                          )}
-                        </div>
-                      )}
+                        {ref.source_identifier && (
+                          <div className="text-[11px] text-[#008080] font-mono mt-1 truncate">
+                            {ref.source_identifier}
+                          </div>
+                        )}
 
-                      {ref.extracted_content && (
-                        <p className="text-[11px] text-slate-500 line-clamp-1 mt-1 font-medium">
-                          {ref.extracted_content}
-                        </p>
-                      )}
+                        {authors.length > 0 && (
+                          <div className="text-[11px] text-slate-600 mt-1 truncate">
+                            {authors.slice(0, 3).join("، ")}
+                            {authors.length > 3 && " و همکاران"}
+                          </div>
+                        )}
+
+                        {/* Bibliographic Metadata Badges */}
+                        {meta && (
+                          <div className="flex flex-wrap items-center gap-1.5 mt-1.5">
+                            {journal && (
+                              <span className="text-[10px] bg-slate-100 text-slate-600 px-1.5 py-0.5 rounded">
+                                {journal}
+                              </span>
+                            )}
+                            {detectedDoi && (
+                              <span className="text-[10px] bg-slate-100 text-slate-600 px-1.5 py-0.5 rounded font-mono">
+                                DOI: {detectedDoi}
+                              </span>
+                            )}
+                            {detectedPmid && (
+                              <span className="text-[10px] bg-slate-100 text-slate-600 px-1.5 py-0.5 rounded font-mono">
+                                PMID: {detectedPmid}
+                              </span>
+                            )}
+                            {detectedYear && (
+                              <span className="text-[10px] bg-slate-100 text-slate-600 px-1.5 py-0.5 rounded">
+                                سال انتشار: {toPersianDigits(detectedYear)}
+                              </span>
+                            )}
+                            {pageCount && (
+                              <span className="text-[10px] bg-slate-100 text-slate-500 px-1.5 py-0.5 rounded">
+                                {toPersianDigits(pageCount)} صفحه
+                              </span>
+                            )}
+                          </div>
+                        )}
+
+                        {ref.extracted_content ? (
+                          <p className="text-[11px] text-slate-500 line-clamp-1 mt-1 font-medium">
+                            {ref.extracted_content}
+                          </p>
+                        ) : isMetadataOnly && editingContentRefId !== ref.id ? (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setEditingContentRefId(ref.id);
+                              setEditingContentText("");
+                            }}
+                            className="inline-flex items-center gap-1 text-[11px] text-[#008080] hover:underline mt-1.5 font-medium"
+                          >
+                            <Edit3 className="w-3 h-3" />
+                            افزودن دستی چکیده یا محتوای علمی
+                          </button>
+                        ) : null}
+                      </div>
                     </div>
+
+                    <Button
+                      type="button"
+                      variant="ghost"
+                      size="sm"
+                      onClick={() => handleDelete(ref.id)}
+                      disabled={deleteMutation.isPending}
+                      className="text-red-500 hover:text-red-600 hover:bg-red-50 p-1.5 shrink-0"
+                      aria-label="حذف منبع"
+                    >
+                      <Trash2 className="w-4 h-4" />
+                    </Button>
                   </div>
 
-                  <Button
-                    type="button"
-                    variant="ghost"
-                    size="sm"
-                    onClick={() => handleDelete(ref.id)}
-                    disabled={deleteMutation.isPending}
-                    className="text-red-500 hover:text-red-600 hover:bg-red-50 p-1.5 shrink-0"
-                    aria-label="حذف منبع"
-                  >
-                    <Trash2 className="w-4 h-4" />
-                  </Button>
+                  {editingContentRefId === ref.id && (
+                    <div className="pt-2 border-t border-slate-100 space-y-2">
+                      <textarea
+                        value={editingContentText}
+                        onChange={(e) => setEditingContentText(e.target.value)}
+                        rows={3}
+                        placeholder="متن چکیده یا بخش‌های علمی این مقاله را وارد کنید..."
+                        className="w-full text-xs p-2 rounded-lg border border-slate-200 focus:outline-none focus:ring-2 focus:ring-[#008080]"
+                      />
+                      <div className="flex justify-end gap-2">
+                        <Button
+                          type="button"
+                          variant="ghost"
+                          size="sm"
+                          onClick={() => {
+                            setEditingContentRefId(null);
+                            setEditingContentText("");
+                          }}
+                        >
+                          انصراف
+                        </Button>
+                        <Button
+                          type="button"
+                          variant="primary"
+                          size="sm"
+                          isLoading={updateMutation.isPending}
+                          onClick={() => handleSaveManualContent(ref.id)}
+                        >
+                          ثبت محتوای علمی
+                        </Button>
+                      </div>
+                    </div>
+                  )}
                 </div>
               );
             })}

@@ -26,7 +26,7 @@ export const PocketSearchBar: React.FC<PocketSearchBarProps> = ({
   isLoading = false,
   isDropdownOpen = false,
   activeDescendantId,
-  placeholder = "نام دارو، بیماری، درمان یا وضعیت اورژانسی را جستجو کنید…",
+  placeholder = "جستجوی دارو، بیماری...",
   className = "",
   inputRef: externalInputRef,
 }) => {
@@ -96,7 +96,9 @@ export const PocketSearchBar: React.FC<PocketSearchBarProps> = ({
           autoComplete="off"
           autoCorrect="off"
           spellCheck={false}
-          className="w-full h-12 md:h-14 pr-11 pl-24 md:pl-28 rounded-[14px] md:rounded-[16px] bg-[var(--color-surface)] border border-[var(--color-border)] text-sm md:text-base text-[var(--color-text-primary)] placeholder:text-[var(--color-text-muted)] focus:outline-none focus:border-[#008080] focus:ring-2 focus:ring-[#008080]/15 shadow-xs transition-all"
+          className={`w-full h-12 md:h-14 pr-11 ${
+            value.trim().length > 0 || isLoading ? "pl-24 md:pl-28" : "pl-14 sm:pl-24"
+          } rounded-[14px] md:rounded-[16px] bg-[var(--color-surface)] border border-[var(--color-border)] text-sm md:text-base text-[var(--color-text-primary)] placeholder:text-[var(--color-text-muted)] focus:outline-none focus:border-[#008080] focus:ring-2 focus:ring-[#008080]/15 shadow-xs transition-all`}
         />
 
         {/* Left Action Controls (RTL End) */}

@@ -41,11 +41,61 @@ export interface ReserveCapacityParams {
   now?: number;
 }
 
+const PACIFIC_DATE_FORMATTER = new Intl.DateTimeFormat("en-CA", {
+  timeZone: "America/Los_Angeles",
+  year: "numeric",
+  month: "2-digit",
+  day: "2-digit",
+});
+
+/**
+ * Returns YYYYMMDD in Pacific Time (America/Los_Angeles), DST-aware.
+ */
+export function getPacificDateString(nowMs: number = Date.now()): string {
+  return PACIFIC_DATE_FORMATTER.format(new Date(nowMs)).replace(/-/g, "");
+}
+
+/**
+ * Computes exact milliseconds remaining until the next 00:00:00.000 in America/Los_Angeles (PST/PDT).
+ */
+export function msUntilNextPacificMidnight(nowMs: number = Date.now()): number {
+  const curDate = getPacificDateString(nowMs);
+  // Step forward in 1-hour increments to find the hour where Pacific date changes,
+  // then binary-search down to the millisecond (handles 23h/25h DST transitions accurately).
+  let lo = nowMs;
+  let hi = nowMs + 60 * 60 * 1000;
+  while (getPacificDateString(hi) === curDate) {
+    lo = hi;
+    hi += 60 * 60 * 1000;
+    if (hi - nowMs > 26 * 60 * 60 * 1000) {
+      return 24 * 60 * 60 * 1000;
+    }
+  }
+  while (hi - lo > 1000) {
+    const mid = Math.floor((lo + hi) / 2);
+    if (getPacificDateString(mid) === curDate) {
+      lo = mid;
+    } else {
+      hi = mid;
+    }
+  }
+  // Align to exact second/millisecond boundary
+  const remaining = Math.max(1000, hi - nowMs);
+  return remaining;
+}
+
 export interface ReservationResult {
   allowed: boolean;
   reservationId?: string;
   retryAfterMs?: number;
-  reason?: "rpm_exceeded" | "tpm_exceeded" | "rpd_exceeded" | "project_cooldown" | "slot_cooldown" | "slot_invalid";
+  reason?:
+    | "rpm_exceeded"
+    | "tpm_exceeded"
+    | "rpd_exceeded"
+    | "project_cooldown"
+    | "slot_cooldown"
+    | "slot_invalid"
+    | "model_unavailable";
   remainingRpm?: number;
   remainingTpm?: number;
 }
@@ -61,36 +111,48 @@ local reservedPercent = tonumber(ARGV[7])
 local slotId = ARGV[8]
 local projectId = ARGV[9]
 local resTtl = tonumber(ARGV[10])
+local msUntilMidnight = tonumber(ARGV[11]) or 86400000
 
--- 1. Check if project is in cooldown
-local projectCooldown = redis.call('GET', KEYS[5])
-if projectCooldown then
-  local cooldownUntil = tonumber(projectCooldown)
-  if cooldownUntil and cooldownUntil > now then
-    return {'ERROR', 'PROJECT_COOLDOWN', tostring(cooldownUntil - now)}
+-- 1. Check if (projectId, model) is RPD exhausted for this Pacific day
+local rpdExhausted = redis.call('GET', KEYS[5])
+if rpdExhausted then
+  local exhaustedUntil = tonumber(rpdExhausted)
+  if exhaustedUntil and exhaustedUntil > now then
+    return {'ERROR', 'RPD_EXCEEDED', tostring(exhaustedUntil - now)}
   else
     redis.call('DEL', KEYS[5])
   end
 end
 
--- 2. Check slot health in Redis
-local slotState = redis.call('HGET', KEYS[6], 'state')
-local slotCooldown = redis.call('HGET', KEYS[6], 'cooldownUntil')
-if slotState then
-  if slotState == 'invalid' then
-    return {'ERROR', 'SLOT_INVALID', '0'}
-  end
-  if (slotState == 'rate_limited' or slotState == 'quota_exhausted') and slotCooldown then
-    local cd = tonumber(slotCooldown)
-    if cd and cd > now then
-      return {'ERROR', 'SLOT_COOLDOWN', tostring(cd - now)}
-    else
-      redis.call('HSET', KEYS[6], 'state', 'healthy', 'cooldownUntil', '0')
-    end
+-- 1b. Check if (projectId, model) is unavailable (Model Access Error)
+local modelUnavailable = redis.call('GET', KEYS[8])
+if modelUnavailable then
+  local unavailUntil = tonumber(modelUnavailable)
+  if unavailUntil and unavailUntil > now then
+    return {'ERROR', 'MODEL_UNAVAILABLE', tostring(unavailUntil - now)}
+  else
+    redis.call('DEL', KEYS[8])
   end
 end
 
--- 3. Check RPD
+-- 1c. Check if (projectId, model) is in temporary RPM/TPM cooldown
+local rlCooldown = redis.call('GET', KEYS[7])
+if rlCooldown then
+  local cooldownUntil = tonumber(rlCooldown)
+  if cooldownUntil and cooldownUntil > now then
+    return {'ERROR', 'RPM_EXCEEDED', tostring(cooldownUntil - now)}
+  else
+    redis.call('DEL', KEYS[7])
+  end
+end
+
+-- 2. Check slot health in Redis (only API key validity, independent of model)
+local slotState = redis.call('HGET', KEYS[6], 'state')
+if slotState and slotState == 'invalid' then
+  return {'ERROR', 'SLOT_INVALID', '0'}
+end
+
+-- 3. Check RPD counter for (projectId, model)
 local effRpd = rpdLimit
 if not isInteractive and reservedPercent > 0 and rpdLimit > 0 then
   effRpd = math.floor(rpdLimit * (100 - reservedPercent) / 100)
@@ -98,7 +160,7 @@ end
 if effRpd > 0 then
   local currentRpd = tonumber(redis.call('GET', KEYS[3]) or '0')
   if currentRpd >= effRpd then
-    return {'ERROR', 'RPD_EXCEEDED', '86400000'}
+    return {'ERROR', 'RPD_EXCEEDED', tostring(msUntilMidnight)}
   end
 end
 
@@ -139,7 +201,8 @@ redis.call('EXPIRE', KEYS[1], 120)
 
 if rpdLimit > 0 then
   redis.call('INCRBY', KEYS[3], 1)
-  redis.call('EXPIRE', KEYS[3], 172800)
+  local rpdTtlSec = math.max(60, math.ceil(msUntilMidnight / 1000) + 60)
+  redis.call('EXPIRE', KEYS[3], rpdTtlSec)
 end
 
 -- Update slot lastUsedAt in Redis
@@ -191,10 +254,13 @@ export class GeminiRateLimiter {
   private readonly projectQuotas: Record<string, Partial<ProjectQuotaConfig>>;
   private readonly failClosed: boolean;
 
-  // In-memory fallback state when Redis is not provided
+  // In-memory fallback state when Redis is not provided (all scoped by projectId:model)
   private readonly memoryBuckets = new Map<string, { req: number; tok: number; expiresAt: number }>();
   private readonly memoryReservations = new Map<string, { minuteKey: string; estTok: number }>();
   private readonly memoryRpd = new Map<string, { count: number; dateStr: string }>();
+  private readonly memoryRpdExhausted = new Map<string, number>();
+  private readonly memoryRateLimitCooldown = new Map<string, number>();
+  private readonly memoryModelUnavailable = new Map<string, number>();
 
   constructor(options: GeminiRateLimiterOptions = {}) {
     this.redis = options.redis;
@@ -233,26 +299,31 @@ export class GeminiRateLimiter {
 
     const curMin = Math.floor(now / 60_000);
     const prevMin = curMin - 1;
-    const dateStr = new Date(now).toISOString().slice(0, 10).replace(/-/g, "");
+    const dateStr = getPacificDateString(now);
+    const msUntilMidnight = msUntilNextPacificMidnight(now);
 
-    // Keys formatted with {projectId} hashtag for Redis cluster compatibility
+    // Keys formatted with {projectId} hashtag for Redis cluster compatibility, scoped by (projectId, model)
     const curMinKey = `ai:gemini:{${params.projectId}}:quota:${params.model}:m:${curMin}`;
     const prevMinKey = `ai:gemini:{${params.projectId}}:quota:${params.model}:m:${prevMin}`;
-    const rpdKey = `ai:gemini:{${params.projectId}}:rpd:${dateStr}`;
+    const rpdKey = `ai:gemini:{${params.projectId}}:rpd:${params.model}:${dateStr}`;
     const resKey = `ai:gemini:{${params.projectId}}:res:${reservationId}`;
-    const projCooldownKey = `ai:gemini:{${params.projectId}}:cooldown`;
+    const rpdExhaustedKey = `ai:gemini:{${params.projectId}}:rpd_exhausted:${params.model}:${dateStr}`;
     const slotKey = `ai:gemini:{${params.projectId}}:slot:${params.slotId}`;
+    const rlCooldownKey = `ai:gemini:{${params.projectId}}:rl_cooldown:${params.model}`;
+    const modelUnavailableKey = `ai:gemini:{${params.projectId}}:model_unavailable:${params.model}`;
 
     try {
       const result = (await this.redis.eval(
         LUA_RESERVE_CAPACITY,
-        6,
+        8,
         curMinKey,
         prevMinKey,
         rpdKey,
         resKey,
-        projCooldownKey,
+        rpdExhaustedKey,
         slotKey,
+        rlCooldownKey,
+        modelUnavailableKey,
         String(now),
         String(quota.rpm),
         String(quota.tpm),
@@ -263,6 +334,7 @@ export class GeminiRateLimiter {
         params.slotId,
         params.projectId,
         String(resTtl),
+        String(msUntilMidnight),
       )) as [string, string, string, string?];
 
       if (result[0] === "OK") {
@@ -284,6 +356,7 @@ export class GeminiRateLimiter {
       else if (errType === "PROJECT_COOLDOWN") reason = "project_cooldown";
       else if (errType === "SLOT_COOLDOWN") reason = "slot_cooldown";
       else if (errType === "SLOT_INVALID") reason = "slot_invalid";
+      else if (errType === "MODEL_UNAVAILABLE") reason = "model_unavailable";
 
       return {
         allowed: false,
@@ -332,15 +405,35 @@ export class GeminiRateLimiter {
   async reportSlotState(params: {
     projectId: string;
     slotId: string;
-    state: "healthy" | "rate_limited" | "quota_exhausted" | "invalid";
+    model?: string;
+    state: "healthy" | "rate_limited" | "quota_exhausted" | "invalid" | "model_unavailable";
     cooldownMs?: number;
     now?: number;
   }): Promise<void> {
+    const now = params.now ?? Date.now();
+    const model = params.model ?? "default";
+    const dateStr = getPacificDateString(now);
+    const msUntilMidnight = msUntilNextPacificMidnight(now);
+    const scopeKey = `${params.projectId}:${model}`;
+
+    // Always update in-memory state for non-Redis / test environments
+    if (params.state === "rate_limited") {
+      this.memoryRateLimitCooldown.set(scopeKey, now + (params.cooldownMs ?? 30_000));
+    } else if (params.state === "quota_exhausted") {
+      const ttlMs = params.cooldownMs ?? msUntilMidnight;
+      this.memoryRpdExhausted.set(`${scopeKey}:${dateStr}`, now + ttlMs);
+    } else if (params.state === "model_unavailable") {
+      this.memoryModelUnavailable.set(scopeKey, now + (params.cooldownMs ?? 60 * 60 * 1000));
+    } else if (params.state === "healthy") {
+      this.memoryRateLimitCooldown.delete(scopeKey);
+    }
+
     if (!this.redis) return;
 
-    const now = params.now ?? Date.now();
     const slotKey = `ai:gemini:{${params.projectId}}:slot:${params.slotId}`;
-    const projCooldownKey = `ai:gemini:{${params.projectId}}:cooldown`;
+    const rlCooldownKey = `ai:gemini:{${params.projectId}}:rl_cooldown:${model}`;
+    const rpdExhaustedKey = `ai:gemini:{${params.projectId}}:rpd_exhausted:${model}:${dateStr}`;
+    const modelUnavailableKey = `ai:gemini:{${params.projectId}}:model_unavailable:${model}`;
 
     try {
       if (params.state === "healthy") {
@@ -348,14 +441,17 @@ export class GeminiRateLimiter {
       } else if (params.state === "invalid") {
         await this.redis.hset(slotKey, "state", "invalid", "cooldownUntil", "0");
       } else if (params.state === "rate_limited") {
-        const cooldownUntil = now + (params.cooldownMs ?? 30_000);
-        await this.redis.hset(slotKey, "state", "rate_limited", "cooldownUntil", String(cooldownUntil));
-      } else if (params.state === "quota_exhausted") {
-        const cooldownMs = params.cooldownMs ?? 24 * 60 * 60 * 1000;
+        const cooldownMs = params.cooldownMs ?? 30_000;
         const cooldownUntil = now + cooldownMs;
-        await this.redis.hset(slotKey, "state", "quota_exhausted", "cooldownUntil", String(cooldownUntil));
-        // Project-wide quota exhaustion
-        await this.redis.set(projCooldownKey, String(cooldownUntil), "PX", cooldownMs);
+        await this.redis.set(rlCooldownKey, String(cooldownUntil), "PX", cooldownMs);
+      } else if (params.state === "quota_exhausted") {
+        const cooldownMs = params.cooldownMs ?? msUntilMidnight;
+        const cooldownUntil = now + cooldownMs;
+        await this.redis.set(rpdExhaustedKey, String(cooldownUntil), "PX", cooldownMs);
+      } else if (params.state === "model_unavailable") {
+        const cooldownMs = params.cooldownMs ?? 60 * 60 * 1000;
+        const cooldownUntil = now + cooldownMs;
+        await this.redis.set(modelUnavailableKey, String(cooldownUntil), "PX", cooldownMs);
       }
     } catch (err) {
       if (this.failClosed) {
@@ -365,6 +461,38 @@ export class GeminiRateLimiter {
         );
       }
     }
+  }
+
+  /**
+   * Check whether a (projectId, model) pair is RPD-exhausted or model-unavailable.
+   */
+  async isModelExhaustedOrUnavailable(
+    projectId: string,
+    model: string,
+    now: number = Date.now(),
+  ): Promise<boolean> {
+    const dateStr = getPacificDateString(now);
+    const scopeKey = `${projectId}:${model}`;
+
+    const memExh = this.memoryRpdExhausted.get(`${scopeKey}:${dateStr}`);
+    if (memExh && memExh > now) return true;
+    const memUnavail = this.memoryModelUnavailable.get(scopeKey);
+    if (memUnavail && memUnavail > now) return true;
+
+    if (!this.redis) return false;
+    try {
+      const rpdExhaustedKey = `ai:gemini:{${projectId}}:rpd_exhausted:${model}:${dateStr}`;
+      const modelUnavailableKey = `ai:gemini:{${projectId}}:model_unavailable:${model}`;
+      const [exh, unavail] = await Promise.all([
+        this.redis.get(rpdExhaustedKey),
+        this.redis.get(modelUnavailableKey),
+      ]);
+      if (exh && parseInt(exh, 10) > now) return true;
+      if (unavail && parseInt(unavail, 10) > now) return true;
+    } catch {
+      // ignore read errors
+    }
+    return false;
   }
 
   /**
@@ -448,9 +576,39 @@ export class GeminiRateLimiter {
       };
     }
 
-    // Daily check
-    const dateStr = new Date(now).toISOString().slice(0, 10);
-    const rpdRecord = this.memoryRpd.get(params.projectId) || { count: 0, dateStr };
+    const scopeKey = `${params.projectId}:${params.model}`;
+    const dateStr = getPacificDateString(now);
+    const msUntilMidnight = msUntilNextPacificMidnight(now);
+
+    const exhUntil = this.memoryRpdExhausted.get(`${scopeKey}:${dateStr}`);
+    if (exhUntil && exhUntil > now) {
+      return {
+        allowed: false,
+        retryAfterMs: exhUntil - now,
+        reason: "rpd_exceeded",
+      };
+    }
+
+    const unavailUntil = this.memoryModelUnavailable.get(scopeKey);
+    if (unavailUntil && unavailUntil > now) {
+      return {
+        allowed: false,
+        retryAfterMs: unavailUntil - now,
+        reason: "model_unavailable",
+      };
+    }
+
+    const rlUntil = this.memoryRateLimitCooldown.get(scopeKey);
+    if (rlUntil && rlUntil > now) {
+      return {
+        allowed: false,
+        retryAfterMs: rlUntil - now,
+        reason: "rpm_exceeded",
+      };
+    }
+
+    // Daily check per (projectId, model) using Pacific Time
+    const rpdRecord = this.memoryRpd.get(scopeKey) || { count: 0, dateStr };
     if (rpdRecord.dateStr !== dateStr) {
       rpdRecord.count = 0;
       rpdRecord.dateStr = dateStr;
@@ -458,13 +616,13 @@ export class GeminiRateLimiter {
     if (effRpd > 0 && rpdRecord.count >= effRpd) {
       return {
         allowed: false,
-        retryAfterMs: 86_400_000,
+        retryAfterMs: msUntilMidnight,
         reason: "rpd_exceeded",
       };
     }
 
     rpdRecord.count += 1;
-    this.memoryRpd.set(params.projectId, rpdRecord);
+    this.memoryRpd.set(scopeKey, rpdRecord);
 
     cur.req += 1;
     cur.tok += params.estimatedTokens;

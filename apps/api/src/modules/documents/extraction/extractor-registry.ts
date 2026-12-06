@@ -17,6 +17,11 @@ import {
   TEXT_CSV_MIME,
   APP_JSON_MIME,
 } from "./plain-text-extractor.js";
+import {
+  AudioTranscriptExtractor,
+  AUDIO_MIME_TYPES,
+  type AudioTranscriber,
+} from "./audio-extractor.js";
 
 /**
  * All supported document MIME types.
@@ -30,6 +35,7 @@ export const SUPPORTED_MIME_TYPES = [
   TEXT_CSV_MIME,
   APP_JSON_MIME,
   "text/x-markdown",
+  ...AUDIO_MIME_TYPES,
 ];
 
 /**
@@ -40,6 +46,7 @@ const EXTRACTORS: TextExtractor[] = [
   new DocxTextExtractor(),
   new PptxTextExtractor(),
   new PlainTextExtractor(),
+  new AudioTranscriptExtractor(),
 ];
 
 /**
@@ -47,10 +54,18 @@ const EXTRACTORS: TextExtractor[] = [
  *
  * @throws {ExtractionError} if no extractor supports the MIME type.
  */
-export function selectExtractor(mimeType: string): TextExtractor {
+export function selectExtractor(
+  mimeType: string,
+  options?: { audioTranscriber?: AudioTranscriber },
+): TextExtractor {
   const normalized = mimeType.toLowerCase();
   for (const extractor of EXTRACTORS) {
-    if (extractor.supports(normalized)) return extractor;
+    if (extractor.supports(normalized)) {
+      if (extractor instanceof AudioTranscriptExtractor && options?.audioTranscriber) {
+        return new AudioTranscriptExtractor(options.audioTranscriber);
+      }
+      return extractor;
+    }
   }
   throw new ExtractionError(
     "unsupported_mime",

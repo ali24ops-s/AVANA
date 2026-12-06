@@ -127,10 +127,10 @@ describe("AuthenticatedShell", () => {
     await waitFor(() => {
       expect(screen.getByText("دوره‌ها")).toBeInTheDocument();
       expect(screen.getByText("خانه")).toBeInTheDocument();
-      expect(screen.getByText("کلاس‌های من")).toBeInTheDocument();
       expect(screen.getByText("فلش‌کارت‌ها")).toBeInTheDocument();
       expect(screen.getByText("آزمون‌ها")).toBeInTheDocument();
       expect(screen.getByText("کتابخانه")).toBeInTheDocument();
+      expect(screen.getByText("دستیار ارائه")).toBeInTheDocument();
     });
 
     // Verify desktop header navigation links appear in exact expected order (RTL: right to left)
@@ -139,10 +139,10 @@ describe("AuthenticatedShell", () => {
     expect(navLinks.map((l) => l.textContent?.trim())).toEqual([
       "خانه",
       "دوره‌ها",
-      "کلاس‌های من",
       "کتابخانه",
       "آزمون‌ها",
       "فلش‌کارت‌ها",
+      "دستیار ارائه",
     ]);
 
     // Files link must NOT be rendered when feature is disabled
@@ -579,19 +579,19 @@ describe("AuthenticatedShell", () => {
     // Verify general navigation items ARE rendered in the mobile drawer in exact expected order
     expect(within(drawerNav).getByText("خانه")).toBeInTheDocument();
     expect(within(drawerNav).getByText("دوره‌ها")).toBeInTheDocument();
-    expect(within(drawerNav).getByText("کلاس‌های من")).toBeInTheDocument();
     expect(within(drawerNav).getByText("کتابخانه")).toBeInTheDocument();
     expect(within(drawerNav).getByText("آزمون‌ها")).toBeInTheDocument();
     expect(within(drawerNav).getByText("فلش‌کارت‌ها")).toBeInTheDocument();
+    expect(within(drawerNav).getByText("دستیار ارائه")).toBeInTheDocument();
 
     const drawerLinks = within(drawerNav).getAllByRole("link");
     expect(drawerLinks.map((l) => l.textContent?.trim())).toEqual([
       "خانه",
       "دوره‌ها",
-      "کلاس‌های من",
       "کتابخانه",
       "آزمون‌ها",
       "فلش‌کارت‌ها",
+      "دستیار ارائه",
     ]);
 
     // Verify personal account options are NOT rendered in the mobile drawer

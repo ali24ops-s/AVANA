@@ -1310,7 +1310,7 @@ export class InMemoryDailyStudyPlanStore implements DailyStudyPlanStore {
     newTasks: Array<Omit<StudyTask, "createdAt" | "updatedAt">>,
   ): Promise<StudyTask[]> {
     for (const [id, t] of this.tasks.entries()) {
-      if (t.planId === planId && t.status !== "completed") {
+      if (t.planId === planId && t.status !== "completed" && t.status !== "skipped") {
         this.tasks.delete(id);
       }
     }
@@ -1326,7 +1326,7 @@ export class InMemoryDailyStudyPlanStore implements DailyStudyPlanStore {
       this.tasks.set(t.id, t);
     }
 
-    return inserted.map((t) => ({ ...t }));
+    return this.listTasksByPlan(planId);
   }
 
   async deletePlan(id: string): Promise<void> {
@@ -1338,9 +1338,70 @@ export class InMemoryDailyStudyPlanStore implements DailyStudyPlanStore {
     }
   }
 
+  private preferences = new Map<
+    string,
+    { dailyTargetMinutes: number; restDays: number[] }
+  >();
+
+  async getUserTargetMinutes(userId: UserId): Promise<number | undefined> {
+    return this.preferences.get(userId)?.dailyTargetMinutes;
+  }
+
+  async upsertUserTargetMinutes(
+    userId: UserId,
+    targetMinutes: number,
+  ): Promise<number> {
+    const prefs = await this.upsertUserPreferences(userId, {
+      dailyTargetMinutes: targetMinutes,
+    });
+    return prefs.dailyTargetMinutes;
+  }
+
+  async listPlansByUser(userId: UserId): Promise<DailyStudyPlan[]> {
+    const res: DailyStudyPlan[] = [];
+    for (const p of this.plans.values()) {
+      if (p.userId === userId) {
+        res.push({ ...p });
+      }
+    }
+    return res.sort((a, b) => b.planDate.localeCompare(a.planDate));
+  }
+
+  async listTasksByPlanIds(planIds: string[]): Promise<StudyTask[]> {
+    const set = new Set(planIds);
+    const res: StudyTask[] = [];
+    for (const t of this.tasks.values()) {
+      if (set.has(t.planId)) {
+        res.push({ ...t });
+      }
+    }
+    return res.sort((a, b) => a.priority - b.priority);
+  }
+
+  async getUserPreferences(
+    userId: UserId,
+  ): Promise<{ dailyTargetMinutes: number; restDays: number[] } | undefined> {
+    const p = this.preferences.get(userId);
+    return p ? { dailyTargetMinutes: p.dailyTargetMinutes, restDays: [...p.restDays] } : undefined;
+  }
+
+  async upsertUserPreferences(
+    userId: UserId,
+    prefs: { dailyTargetMinutes?: number; restDays?: number[] },
+  ): Promise<{ dailyTargetMinutes: number; restDays: number[] }> {
+    const existing = this.preferences.get(userId);
+    const next = {
+      dailyTargetMinutes: prefs.dailyTargetMinutes ?? existing?.dailyTargetMinutes ?? 75,
+      restDays: prefs.restDays ?? existing?.restDays ?? [],
+    };
+    this.preferences.set(userId, next);
+    return { dailyTargetMinutes: next.dailyTargetMinutes, restDays: [...next.restDays] };
+  }
+
   clear(): void {
     this.plans.clear();
     this.tasks.clear();
+    this.preferences.clear();
   }
 }
 

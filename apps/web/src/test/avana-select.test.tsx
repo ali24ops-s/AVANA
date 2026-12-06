@@ -69,4 +69,60 @@ describe("AvanaSelect Component Tests", () => {
     // Listbox is rendered in document.body
     expect(listbox.parentElement).toBe(document.body);
   });
+
+  it("supports isMulti without nested button elements and removes chip on click/Enter", () => {
+    const handleChange = vi.fn();
+    render(
+      <AvanaSelect
+        options={options}
+        isMulti={true}
+        value={["opt1", "opt2"]}
+        onChange={handleChange}
+      />,
+    );
+    const trigger = screen.getByRole("combobox");
+    // Ensure no nested <button> inside trigger <button>
+    expect(trigger.querySelectorAll("button").length).toBe(0);
+
+    const removeOpt1 = screen.getByLabelText("حذف گزینه ۱");
+    expect(removeOpt1.tagName.toLowerCase()).toBe("span");
+    fireEvent.click(removeOpt1);
+    expect(handleChange).toHaveBeenCalledWith(["opt2"]);
+
+    const removeOpt2 = screen.getByLabelText("حذف گزینه ۲");
+    fireEvent.keyDown(removeOpt2, { key: "Enter" });
+    expect(handleChange).toHaveBeenCalledWith(["opt1"]);
+  });
+
+  it("clamps portal list maxHeight accounting for search header when isSearchable and usePortal are enabled", () => {
+    const originalInnerHeight = window.innerHeight;
+    Object.defineProperty(window, "innerHeight", { value: 300, configurable: true });
+    try {
+      render(<AvanaSelect options={options} isSearchable={true} usePortal={true} />);
+      const trigger = screen.getByRole("combobox");
+      trigger.getBoundingClientRect = () =>
+        ({
+          top: 40,
+          bottom: 80,
+          left: 20,
+          right: 220,
+          width: 200,
+          height: 40,
+          x: 20,
+          y: 40,
+          toJSON: () => {},
+        }) as DOMRect;
+
+      fireEvent.click(trigger);
+      const listbox = screen.getByRole("listbox");
+      const scrollContainer = listbox.querySelector(".overflow-y-auto") as HTMLElement;
+      // spaceBelow = 300 - 80 = 220; minus 16 margin minus 52 search header = 152px
+      expect(scrollContainer.style.maxHeight).toBe("152px");
+    } finally {
+      Object.defineProperty(window, "innerHeight", {
+        value: originalInnerHeight,
+        configurable: true,
+      });
+    }
+  });
 });

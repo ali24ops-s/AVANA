@@ -415,6 +415,70 @@ describe("AVANA Pocket UI-4.2 Phase 1: Search & Discovery API Client & Hooks", (
       expect(result.current.data?.suggestions).toHaveLength(1);
     });
 
+    it("usePocketSuggestions: handles empty suggestion response without error", async () => {
+      const mockSuggestions: PocketSuggestionsResponse = {
+        query: "zzzz",
+        suggestions: [],
+      };
+
+      vi.spyOn(globalThis, "fetch").mockResolvedValueOnce(
+        mockFetchResponse(200, { success: true, data: mockSuggestions }),
+      );
+
+      const { result } = renderHook(() => usePocketSuggestions({ q: "zzzz" }), { wrapper });
+
+      await waitFor(() => expect(result.current.isSuccess).toBe(true));
+      expect(result.current.isError).toBe(false);
+      expect(result.current.data?.suggestions).toEqual([]);
+    });
+
+    it("usePocketSuggestions: does not query server when query exceeds 6 unique normalized tokens", async () => {
+      const fetchSpy = vi.spyOn(globalThis, "fetch");
+
+      const { result: sevenTokensResult } = renderHook(
+        () => usePocketSuggestions({ q: "one two three four five six seven" }, { enabled: true }),
+        { wrapper },
+      );
+
+      expect(sevenTokensResult.current.isLoading).toBe(false);
+      expect(sevenTokensResult.current.fetchStatus).toBe("idle");
+      expect(fetchSpy).not.toHaveBeenCalled();
+
+      // Repeated Arabic/Persian variants normalize to <= 6 unique tokens and ARE allowed
+      vi.spyOn(globalThis, "fetch").mockResolvedValueOnce(
+        mockFetchResponse(200, { success: true, data: { query: "test", suggestions: [] } }),
+      );
+      const { result: sixUniqueResult } = renderHook(
+        () => usePocketSuggestions({ q: "کیک كيك یار يار سه چهار پنج شش" }, { enabled: true }),
+        { wrapper },
+      );
+      await waitFor(() => expect(sixUniqueResult.current.isSuccess).toBe(true));
+    });
+
+    it("usePocketSuggestions: aborted request does not enter error state", async () => {
+      vi.spyOn(globalThis, "fetch").mockImplementationOnce((_url, init) => {
+        return new Promise((_resolve, reject) => {
+          const sig = init?.signal as AbortSignal | undefined;
+          if (sig?.aborted) {
+            reject(new DOMException("Aborted", "AbortError"));
+            return;
+          }
+          sig?.addEventListener("abort", () => {
+            reject(new DOMException("Aborted", "AbortError"));
+          });
+        });
+      });
+
+      const { result, unmount } = renderHook(() => usePocketSuggestions({ q: "am" }), { wrapper });
+
+      await waitFor(() => expect(result.current.fetchStatus).toBe("fetching"));
+      await queryClient.cancelQueries({ queryKey: pocketKeys.suggestion({ q: "am" }) });
+
+      await waitFor(() => expect(result.current.fetchStatus).toBe("idle"));
+      expect(result.current.isError).toBe(false);
+      unmount();
+    });
+
     it("usePocketDiscovery: fetches category browsing list", async () => {
       const mockDiscovery: PocketDiscoveryResponse = {
         items: [],

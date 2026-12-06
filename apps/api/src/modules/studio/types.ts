@@ -344,11 +344,19 @@ export interface ChapterQuotaInput {
   quota: number;
 }
 
+export interface DocumentQuotaInput {
+  documentId: string;
+  quota: number;
+}
+
 export interface CreateExamGenerationInput {
   totalQuestions: number;
+  sourceType?: "official_course" | "documents";
   chapterAllocations?: ChapterQuotaInput[];
   moduleIds?: string[];
   courseId?: string;
+  documentAllocations?: DocumentQuotaInput[];
+  documentIds?: string[];
   difficulty?: "easy" | "medium" | "hard";
   instructions?: string;
   sampleQuestions?: Array<{ question: string; choices?: string[]; explanation?: string }>;

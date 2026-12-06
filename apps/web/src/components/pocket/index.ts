@@ -11,3 +11,6 @@ export * from "./PocketDiscoveryCard.js";
 export * from "./PocketRelatedEntityCard.js";
 export * from "./PocketRelatedEntitiesSection.js";
 export * from "./SafeHighlight.js";
+export * from "./ClinicalEvidencePanel.js";
+export * from "./DrugMonographView.js";
+export * from "./pocketFormatters.js";

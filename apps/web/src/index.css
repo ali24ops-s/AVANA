@@ -487,16 +487,21 @@ optgroup,
   width: max-content;
   border-collapse: collapse;
   border-spacing: 0;
-  border: none !important;
-  margin: 0 !important;
-  border-radius: 0 !important;
-  box-shadow: none !important;
-  background-color: transparent !important;
+  border: 1px solid var(--color-border);
+  margin: 0;
+  border-radius: 0;
+  box-shadow: none;
+  background-color: transparent;
   text-align: right;
   font-size: 0.875rem;
   line-height: 1.65;
   overflow-wrap: break-word;
   word-break: normal;
+}
+
+.table-scroll-container > table,
+.table-scroll-container > .content-table {
+  border: none;
 }
 
 /* Explicit direction rules for RTL tables */
@@ -524,11 +529,20 @@ optgroup,
   padding: 0.75rem 1rem;
   vertical-align: top;
   text-align: right;
+  border: 0;
   border-bottom: 1px solid var(--color-border);
-  overflow-wrap: break-word !important;
-  word-break: normal !important;
+  border-inline-end: 1px solid var(--color-border);
+  overflow-wrap: break-word;
+  word-break: normal;
   unicode-bidi: isolate;
   max-width: 26rem;
+}
+
+.content-table th:last-child,
+.content-table td:last-child,
+.table-scroll-container th:last-child,
+.table-scroll-container td:last-child {
+  border-inline-end: 0;
 }
 
 .content-table[dir="ltr"] th,
@@ -549,7 +563,7 @@ optgroup,
   background-color: var(--color-surface-warm);
   white-space: normal;
   letter-spacing: -0.01em;
-  border-bottom: 1px solid var(--color-border);
+  border-bottom: 2px solid var(--color-border);
 }
 
 .content-table td,
@@ -562,9 +576,8 @@ optgroup,
   color: #e2e8f0;
 }
 
-.content-table tr:last-child td,
-.table-scroll-container tr:last-child td {
-  border-bottom: none;
+.table-scroll-container:not(.compact-table) tr:last-child td {
+  border-bottom: 0;
 }
 
 .content-table tbody tr:hover,
@@ -872,6 +885,8 @@ a {
   text-align: left;
   display: inline-block;
   font-size: 1.05em;
+  line-height: 1.2;
+  white-space: normal;
   color: currentColor;
   overflow-wrap: normal !important;
   word-break: normal !important;
@@ -891,7 +906,7 @@ a {
   text-align: center;
   margin: 1.25rem 0 !important;
   overflow-x: auto;
-  overflow-y: hidden;
+  overflow-y: visible;
   padding: 0.75rem 1rem;
   background: var(--avana-surface-2);
   border: 1px solid var(--avana-border-default);

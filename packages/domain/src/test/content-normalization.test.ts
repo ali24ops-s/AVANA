@@ -1,6 +1,7 @@
 import { describe, it, expect } from "vitest";
 import {
   normalizeEducationalContent,
+  normalizeRichContent,
   resolveCalloutType,
   CALLOUT_DEFINITIONS,
 } from "../index.js";
@@ -392,6 +393,174 @@ describe("Educational Content Normalization Suite (@avana/domain)", () => {
       const input = "چگالی آلکین‌ها بین 0.62 تا $0.77 \\text{ g/cm}^3$ است.";
       const normalized = normalizeEducationalContent(input);
       expect(normalized).toBe("چگالی آلکین‌ها بین 0.62 تا $0.77 \\text{ g/cm}^3$ است.");
+    });
+  });
+
+  describe("Regression: Corrupted Horizontal Rule Dividers (n--- and ---_---)", () => {
+    it("normalizes standalone n--- between two paragraphs to ---", () => {
+      const input = "پاراگراف اول\n\nn---\n\nپاراگراف دوم";
+      const normalized = normalizeRichContent(input);
+      expect(normalized).toBe("پاراگراف اول\n\n---\n\nپاراگراف دوم");
+      expect(normalizeRichContent(normalized)).toBe(normalized);
+    });
+
+    it("normalizes standalone ---_--- and ---___--- between paragraphs to ---", () => {
+      const input1 = "پاراگراف اول\n\n---_---\n\nپاراگراف دوم";
+      const input2 = "پاراگراف اول\n\n---___---\n\nپاراگراف دوم";
+
+      expect(normalizeRichContent(input1)).toBe("پاراگراف اول\n\n---\n\nپاراگراف دوم");
+      expect(normalizeRichContent(input2)).toBe("پاراگراف اول\n\n---\n\nپاراگراف دوم");
+      expect(normalizeRichContent(normalizeRichContent(input1))).toBe("پاراگراف اول\n\n---\n\nپاراگراف دوم");
+    });
+
+    it("preserves standard horizontal rules (---, ___, ***)", () => {
+      const input = "بخش ۱\n\n---\n\nبخش ۲\n\n___\n\nبخش ۳\n\n***\n\nبخش ۴";
+      expect(normalizeRichContent(input)).toBe(input);
+    });
+
+    it("strictly preserves scientific identifiers, snake_case, and prose (n-hexane, var_name---value)", () => {
+      const input = "حلال n-hexane و متغیر var_name---value و همچنین مقدار snake_case_1 در متن عادی.";
+      expect(normalizeRichContent(input)).toBe(input);
+    });
+
+    it("strictly preserves n--- and ---_--- inside fenced code blocks, inline code, and math formulas", () => {
+      const input = [
+        "```markdown",
+        "n---",
+        "---_---",
+        "---___---",
+        "```",
+        "",
+        "کد خطی `n---` و `---_---` باید دست‌نخورده بماند.",
+        "",
+        "فرمول خطی $n---1$ و بلوک ریاضی:",
+        "",
+        "$$",
+        "n---",
+        "---_---",
+        "$$",
+      ].join("\n");
+
+      expect(normalizeRichContent(input)).toBe(input);
+    });
+  });
+
+  describe("Regression: Horizontal Rules, Setext Prevention & Preprocessing Parity (Phase 1)", () => {
+    it("inserts a blank line before --- following a non-blank paragraph to prevent accidental Setext <h2>", () => {
+      const input = "پاراگراف اول فارسی\n---\nپاراگراف دوم";
+      const normalized = normalizeRichContent(input);
+      expect(normalized).toBe("پاراگراف اول فارسی\n\n---\nپاراگراف دوم");
+      expect(normalizeRichContent(normalized)).toBe(normalized);
+    });
+
+    it("prevents Setext heading inside blockquotes (> متن\\n> ---)", () => {
+      const input = "> متن نقل‌قول\n> ---\n> ادامه متن";
+      const normalized = normalizeRichContent(input);
+      expect(normalized).toBe("> متن نقل‌قول\n>\n> ---\n> ادامه متن");
+      expect(normalizeRichContent(normalized)).toBe(normalized);
+    });
+
+    it("removes decorative ---, ***, and ___ immediately preceding ATX headings", () => {
+      const input = [
+        "متن اول",
+        "",
+        "---",
+        "## عنوان اول",
+        "",
+        "***",
+        "### عنوان دوم",
+        "",
+        "___",
+        "#### عنوان سوم",
+      ].join("\n");
+      const normalized = normalizeRichContent(input);
+      expect(normalized).toBe([
+        "متن اول",
+        "",
+        "## عنوان اول",
+        "",
+        "### عنوان دوم",
+        "",
+        "#### عنوان سوم",
+      ].join("\n"));
+      expect(normalizeRichContent(normalized)).toBe(normalized);
+    });
+
+    it("normalizes ***, ___, and spaced horizontal rules with 4+ leading spaces or invisible chars", () => {
+      const input = [
+        "متن ۱",
+        "",
+        "    ***",
+        "",
+        "متن ۲",
+        "",
+        "\u200C___\u200F",
+        "",
+        "متن ۳",
+        "",
+        "    - - - \uFEFF",
+        "",
+        "متن ۴",
+        "",
+        "* * *\u00A0",
+      ].join("\n");
+      const normalized = normalizeRichContent(input);
+      expect(normalized).toBe([
+        "متن ۱",
+        "",
+        "***",
+        "",
+        "متن ۲",
+        "",
+        "___",
+        "",
+        "متن ۳",
+        "",
+        "- - -",
+        "",
+        "متن ۴",
+        "",
+        "* * *",
+      ].join("\n"));
+      expect(normalizeRichContent(normalized)).toBe(normalized);
+    });
+
+    it("preserves consecutive horizontal rules without inserting extra blank lines", () => {
+      const input = "---\n---\n***\n___";
+      const normalized = normalizeRichContent(input);
+      expect(normalized).toBe("---\n---\n***\n___");
+      expect(normalizeRichContent(normalized)).toBe(normalized);
+    });
+
+    it("preserves horizontal rules and dashes inside fenced code blocks, inline code, tables, and LaTeX", () => {
+      const input = [
+        "```markdown",
+        "پاراگراف",
+        "---",
+        "## تیتر داخل کد",
+        "    ***",
+        "```",
+        "",
+        "کد خطی `---` و `***` و `___`.",
+        "",
+        "| دارو (Drug) | دوز |",
+        "| --- | --- |",
+        "| Metformin | 500 mg |",
+        "",
+        "فرمول تک‌خطی $$x = \\frac{a - b}{2}$$ و متن فارسی با English text.",
+      ].join("\n");
+      const normalized = normalizeRichContent(input);
+      expect(normalized).toContain("```markdown\nپاراگراف\n---\n## تیتر داخل کد\n    ***\n```");
+      expect(normalized).toContain("| --- | --- |");
+      expect(normalized).toContain("فرمول تک‌خطی $$x = \\frac{a - b}{2}$$");
+      expect(normalizeRichContent(normalized)).toBe(normalized);
+    });
+
+    it("normalizes standalone single-line $$ math $$ and strips non-printable encoding artifacts outside code", () => {
+      const input = "متن\u00AD دارای\uFEFF کاراکتر\uFFFD\n\n$$E = mc^2$$";
+      const normalized = normalizeRichContent(input);
+      expect(normalized).toBe("متن دارای کاراکتر\n\n$$\nE = mc^2\n$$");
+      expect(normalizeRichContent(normalized)).toBe(normalized);
     });
   });
 });

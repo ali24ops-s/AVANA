@@ -15,6 +15,7 @@ import ReactMarkdown from "react-markdown";
 import remarkGfm from "remark-gfm";
 import remarkMath from "remark-math";
 import rehypeKatex from "rehype-katex";
+import "katex/contrib/mhchem";
 import { LessonCallout, type CalloutType } from "./LessonCallout.js";
 import { remarkLessonCallouts } from "./remarkLessonCallouts.js";
 import {
@@ -267,7 +268,7 @@ function RichContentComponent({
             </a>
           ),
           hr: (props) => (
-            <hr className="my-6 border-[var(--color-border)]" {...props} />
+            <hr className="my-6 border-0 border-t border-[var(--color-border)]" {...props} />
           ),
           img: ({ alt, ...props }) => (
             <img

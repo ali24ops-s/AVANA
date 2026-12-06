@@ -111,6 +111,9 @@ import { up as up0110 } from "../migrations/0110_pocket_verification_chain_integ
 import { up as up0111 } from "../migrations/0111_pocket_published_root_uniqueness.js";
 import { up as up0112 } from "../migrations/0112_pocket_credential_lifecycle.js";
 import { up as up0113 } from "../migrations/0113_pocket_conflict_resolution.js";
+import { up as up0114 } from "../migrations/0114_studio_exam_document_sources.js";
+import { up as up0115 } from "../migrations/0115_study_planner_preferences.js";
+import { up as up0116 } from "../migrations/0116_study_planner_rest_days.js";
 
 export const ALL_MIGRATIONS: MigrationDefinition[] = [
   {
@@ -772,5 +775,23 @@ export const ALL_MIGRATIONS: MigrationDefinition[] = [
     sequence: 113,
     up: up0113,
     sourceFile: "0113_pocket_conflict_resolution.ts",
+  },
+  {
+    id: "0114_studio_exam_document_sources",
+    sequence: 114,
+    up: up0114,
+    sourceFile: "0114_studio_exam_document_sources.ts",
+  },
+  {
+    id: "0115_study_planner_preferences",
+    sequence: 115,
+    up: up0115,
+    sourceFile: "0115_study_planner_preferences.ts",
+  },
+  {
+    id: "0116_study_planner_rest_days",
+    sequence: 116,
+    up: up0116,
+    sourceFile: "0116_study_planner_rest_days.ts",
   },
 ];

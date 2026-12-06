@@ -8,6 +8,9 @@ import {
   Loader2,
   ArrowLeft,
   GraduationCap,
+  Clock,
+  X,
+  Undo2,
 } from "lucide-react";
 import { toPersianDigits } from "@avana/domain";
 import type {
@@ -154,7 +157,7 @@ const PREFIX_KEYWORDS =
   "جلسه|فصل|درس|بخش|قسمت|پارت|گفتار|پودمان|مبحث|واحد|اپیزود|session|chapter|lesson|part|section|unit|episode";
 
 const DESCRIPTIVE_ACTIVITY_PREFIXES =
-  "ادامه\\s+مطالعه|مطالعه\\s+درس|مرور\\s+و\\s+آزمون\\s+مجدد|آزمون\\s+ارزیابی\\s+آموخته(?:[‌\\u200c\\s]?ها)?|آزمون\\s+ارزیابی|حل\\s+آزمون|مرور\\s+اشتباهات|مرور\\s+آزمون|مطالعه|ادامه";
+  "تمرین\\s+بیشتر|مرور\\s+نقاط\\s+ضعف|ادامه\\s+مطالعه|مطالعه\\s+درس|مرور\\s+و\\s+آزمون\\s+مجدد|آزمون\\s+ارزیابی\\s+آموخته(?:[‌\\u200c\\s]?ها)?|آزمون\\s+ارزیابی|حل\\s+آزمون|مرور\\s+اشتباهات|مرور\\s+آزمون|مطالعه|ادامه";
 
 const ACTIVITY_PREFIX_REGEX = new RegExp(
   `^(?:${DESCRIPTIVE_ACTIVITY_PREFIXES})\\s*[:\\-–—_.،|/]+\\s*`,
@@ -240,11 +243,56 @@ function cleanPrefixMetadata(title: string): string {
   return cleaned.trim() || title;
 }
 
+function summarizeToConciseKeywords(title: string): string {
+  // Remove inline parenthetical details
+  let concise = title
+    .replace(/\s*[([][^()[\]]*[)\]]/g, " ")
+    .replace(/\s{2,}/g, " ")
+    .trim();
+
+  const words = concise.split(/\s+/).filter(Boolean);
+  if (words.length <= 5 && concise.length <= 35) {
+    return concise || title;
+  }
+
+  // Prefer the first clause before conjunctions or separators when it has >= 2 words
+  const clauseMatch = concise.match(/^(.+?)(?:\s+و\s+|،|:|\s+-\s+|\s+—\s+)/);
+  if (clauseMatch?.[1]) {
+    const firstClause = clauseMatch[1].trim();
+    const firstWords = firstClause.split(/\s+/).filter(Boolean);
+    if (firstWords.length >= 2) {
+      concise = firstWords.slice(0, 4).join(" ");
+      return concise;
+    }
+  }
+
+  return words.slice(0, 4).join(" ");
+}
+
 export function formatStudyPlannerTaskTitle(
   rawTitle: string | null | undefined,
   task?: Partial<StudyTaskResource>,
 ): string {
   if (task && task.taskType === "review_flashcards") {
+    if (
+      Array.isArray(task.metadata?.chapterTitles) &&
+      task.metadata.chapterTitles.length > 0
+    ) {
+      const chapterKeywords = Array.from(
+        new Set(
+          (task.metadata.chapterTitles as unknown[])
+            .filter((t): t is string => typeof t === "string" && t.trim().length > 0)
+            .map((t) =>
+              summarizeToConciseKeywords(cleanPrefixMetadata(cleanEnglishSuffix(t.trim()))),
+            )
+            .filter(Boolean),
+        ),
+      );
+      if (chapterKeywords.length > 0) {
+        return `فلش‌کارت: ${chapterKeywords.slice(0, 2).join("، ")}`;
+      }
+    }
+
     if (
       Array.isArray(task.metadata?.chapterNumbers) &&
       task.metadata.chapterNumbers.length > 0
@@ -313,12 +361,20 @@ export function formatStudyPlannerTaskTitle(
 
   let title = cleanEnglishSuffix(trimmed);
   title = cleanPrefixMetadata(title);
+  if (task) {
+    title = summarizeToConciseKeywords(title);
+  }
 
   return title.trim() || trimmed;
 }
 
 export function resolveTaskNavigationUrl(task: StudyTaskResource): string | null {
-  const courseIdentifier = (task as any).courseSlug || (task as any).course_slug || task.courseId;
+  const taskWithSlug = task as StudyTaskResource & {
+    courseSlug?: string;
+    course_slug?: string;
+  };
+  const courseIdentifier =
+    taskWithSlug.courseSlug || taskWithSlug.course_slug || task.courseId;
 
   switch (task.taskType) {
     case "read_lesson":
@@ -355,6 +411,7 @@ export interface StudyTaskCardProps {
   task: StudyTaskResource;
   isUpdating?: boolean;
   onComplete?: (task: StudyTaskResource) => void;
+  onStatusChange?: (task: StudyTaskResource, status: StudyTaskStatus) => void;
   hideCourseName?: boolean;
   className?: string;
 }
@@ -363,6 +420,7 @@ export function StudyTaskCard({
   task,
   isUpdating = false,
   onComplete,
+  onStatusChange,
   hideCourseName = false,
   className = "",
 }: StudyTaskCardProps) {
@@ -374,37 +432,60 @@ export function StudyTaskCard({
   const courseName = getTaskCourseName(task);
   const displayTitle = formatStudyPlannerTaskTitle(task.title, task);
   const isCompleted = task.status === "completed";
+  const isSkipped = task.status === "skipped";
   const targetUrl = resolveTaskNavigationUrl(task);
   const TaskTypeIcon = typeConfig.icon;
+  const canToggleCheckbox = Boolean(onStatusChange) || (!isCompleted && Boolean(onComplete));
+
+  const handleCheckboxClick = () => {
+    if (isUpdating) return;
+    if (onStatusChange) {
+      onStatusChange(task, isCompleted ? "pending" : "completed");
+      return;
+    }
+    if (!isCompleted) {
+      onComplete?.(task);
+    }
+  };
 
   return (
     <div
-      className={`py-2.5 px-3 rounded-card border transition-all flex items-center justify-between gap-2.5 ${
+      className={`p-2.5 sm:px-3 rounded-card border transition-all space-y-2 ${
         isCompleted
           ? "bg-[var(--color-surface-warm)]/60 border-[var(--color-border)] opacity-85"
-          : "bg-[var(--color-surface)] border-[var(--color-border)] hover:border-[var(--color-border-hover)]"
+          : isSkipped
+            ? "bg-[var(--color-surface-warm)]/40 border-[var(--color-border)] opacity-75"
+            : "bg-[var(--color-surface)] border-[var(--color-border)] hover:border-[var(--color-border-hover)]"
       } ${className}`}
     >
-      {/* Left: Completion Checkbox, Type Icon & Content */}
-      <div className="flex items-center gap-2.5 sm:gap-3 min-w-0 flex-1">
+      {/* Row 1: Checkbox, Type Icon & Full-Width Concise Title */}
+      <div className="flex items-center gap-2 min-w-0">
         {/* Checkbox Button */}
         <button
           type="button"
-          onClick={() => onComplete?.(task)}
-          disabled={isCompleted || isUpdating || !onComplete}
+          onClick={handleCheckboxClick}
+          disabled={isUpdating || !canToggleCheckbox}
           className={`w-5 h-5 rounded-input flex items-center justify-center shrink-0 transition-colors border ${
             isCompleted
-              ? "bg-primary border-primary text-[var(--color-primary-foreground)] cursor-default"
+              ? onStatusChange
+                ? "bg-primary border-primary text-[var(--color-primary-foreground)] hover:opacity-90 cursor-pointer"
+                : "bg-primary border-primary text-[var(--color-primary-foreground)] cursor-default"
               : isUpdating
                 ? "border-primary/50 bg-[var(--color-surface)] cursor-wait"
                 : "border-[var(--color-border)] hover:border-primary bg-[var(--color-surface)] cursor-pointer"
           }`}
           title={
             isCompleted
-              ? "تسک تکمیل شده است"
+              ? onStatusChange
+                ? "بازگرداندن به انجام‌نشده"
+                : "تسک تکمیل شده است"
               : "علامت‌گذاری به عنوان انجام‌شده"
           }
-          aria-label={`تکمیل تسک ${displayTitle || task.title}`}
+          aria-label={
+            isCompleted && onStatusChange
+              ? `بازگرداندن تسک ${displayTitle || task.title}`
+              : `تکمیل تسک ${displayTitle || task.title}`
+          }
         >
           {isUpdating ? (
             <Loader2 className="w-3 h-3 animate-spin text-primary" />
@@ -423,84 +504,106 @@ export function StudyTaskCard({
           <TaskTypeIcon className="w-3 h-3" />
         </div>
 
-        {/* Content Hierarchy */}
-        <div className="min-w-0 flex-1 space-y-0.5">
-          {/* 1. Full Task Title */}
-          <div className="flex items-center gap-2 flex-wrap">
-            <h4
-              className={`text-xs font-bold leading-snug break-words ${
-                isCompleted
-                  ? "text-[var(--color-text-muted)] line-through"
-                  : "text-[var(--color-text)]"
-              }`}
-            >
-              {displayTitle || task.title}
-            </h4>
-
-            {/* Status Badge for in_progress or skipped */}
-            {(task.status === "in_progress" || task.status === "skipped") && (
-              <span
-                className={`text-[10px] font-medium px-1.5 py-0.5 rounded-full border ${statusConfig.badgeClass} shrink-0`}
-                title={`وضعیت: ${statusConfig.label}`}
-                aria-label={`وضعیت: ${statusConfig.label}`}
-              >
-                {statusConfig.label}
-              </span>
-            )}
-          </div>
-
-          {/* 2. Course Name with Priority Dot (and Exam Urgency Badge if any) */}
-          {(!hideCourseName && courseName) || categoryConfig || task.metadata?.isExamRelated ? (
-            <div className="flex items-center gap-1.5 text-[11px] text-[var(--color-text-secondary)] font-medium leading-tight flex-wrap">
-              {categoryConfig && (
-                <span
-                  className="inline-flex items-center"
-                  title={`اولویت: ${categoryConfig.label}`}
-                  aria-label={`اولویت: ${categoryConfig.label}`}
-                >
-                  <span
-                    className={`w-2 h-2 rounded-full shrink-0 ${categoryConfig.dotClass}`}
-                    aria-hidden="true"
-                  />
-                </span>
-              )}
-
-              {!hideCourseName && courseName && (
-                <span className="break-words">{courseName}</span>
-              )}
-
-              {/* Exam Urgency Badge */}
-              {task.metadata?.isExamRelated && (
-                <>
-                  {((!hideCourseName && courseName) || categoryConfig) && (
-                    <span className="text-[var(--color-border)]">•</span>
-                  )}
-                  <span
-                    className="text-[10px] font-medium px-1.5 py-0.5 rounded-full border bg-amber-50 dark:bg-amber-950/40 text-amber-700 dark:text-amber-300 border-amber-200 dark:border-amber-800/60 flex items-center gap-1 shrink-0"
-                    title={
-                      task.metadata.examCourseName
-                        ? `مرتبط با امتحان ${task.metadata.examCourseName}`
-                        : "مرتبط با امتحان"
-                    }
-                  >
-                    <GraduationCap className="w-3 h-3 text-amber-600 dark:text-amber-400" />
-                    <span>
-                      {task.metadata.examDaysRemaining !== undefined
-                        ? task.metadata.examDaysRemaining === 0
-                          ? "برای امتحان امروز"
-                          : `برای امتحان ${toPersianDigits(task.metadata.examDaysRemaining)} روز دیگر`
-                        : "مرتبط با امتحان"}
-                    </span>
-                  </span>
-                </>
-              )}
-            </div>
-          ) : null}
-        </div>
+        <h4
+          className={`min-w-0 flex-1 text-xs font-bold leading-snug break-words ${
+            isCompleted || isSkipped
+              ? "text-[var(--color-text-muted)] line-through"
+              : "text-[var(--color-text)]"
+          }`}
+        >
+          {displayTitle || task.title}
+        </h4>
       </div>
 
-      {/* Right: Start Arrow Button (Compact green action box) */}
-      <div className="flex items-center justify-end shrink-0">
+      {/* Row 2: Metadata (Dot, Course, Duration, Status, Exam) & Action Buttons */}
+      <div className="flex items-center justify-between gap-2 ps-7">
+        <div className="flex items-center gap-1.5 text-[11px] text-[var(--color-text-secondary)] font-medium leading-tight flex-wrap min-w-0">
+          {categoryConfig && (
+            <span
+              className="inline-flex items-center"
+              title={`اولویت: ${categoryConfig.label}`}
+              aria-label={`اولویت: ${categoryConfig.label}`}
+            >
+              <span
+                className={`w-2 h-2 rounded-full shrink-0 ${categoryConfig.dotClass}`}
+                aria-hidden="true"
+              />
+            </span>
+          )}
+
+          {!hideCourseName && courseName && (
+            <span className="truncate max-w-[140px] sm:max-w-none">{courseName}</span>
+          )}
+
+          {task.estimatedMinutes > 0 && (
+            <span className="inline-flex items-center gap-1 text-[10px] text-[var(--color-text-muted)] bg-[var(--color-surface-warm)] px-1.5 py-0.5 rounded-full border border-[var(--color-border)] shrink-0">
+              <Clock className="w-2.5 h-2.5" aria-hidden="true" />
+              <span>{toPersianDigits(task.estimatedMinutes)} دقیقه</span>
+            </span>
+          )}
+
+          {(task.status === "in_progress" || task.status === "skipped") && (
+            <span
+              className={`text-[10px] font-medium px-1.5 py-0.5 rounded-full border ${statusConfig.badgeClass} shrink-0`}
+              title={`وضعیت: ${statusConfig.label}`}
+              aria-label={`وضعیت: ${statusConfig.label}`}
+            >
+              {statusConfig.label}
+            </span>
+          )}
+
+          {task.metadata?.isExamRelated && (
+            <span
+              className="text-[10px] font-medium px-1.5 py-0.5 rounded-full border bg-amber-50 dark:bg-amber-950/40 text-amber-700 dark:text-amber-300 border-amber-200 dark:border-amber-800/60 flex items-center gap-1 shrink-0"
+              title={
+                task.metadata.examCourseName
+                  ? `مرتبط با امتحان ${task.metadata.examCourseName}`
+                  : "مرتبط با امتحان"
+              }
+            >
+              <GraduationCap className="w-3 h-3 text-amber-600 dark:text-amber-400" />
+              <span>
+                {task.metadata.examDaysRemaining !== undefined
+                  ? task.metadata.examDaysRemaining === 0
+                    ? "برای امتحان امروز"
+                    : `برای امتحان ${toPersianDigits(task.metadata.examDaysRemaining)} روز دیگر`
+                  : "مرتبط با امتحان"}
+              </span>
+            </span>
+          )}
+        </div>
+
+        {/* Skip/Restore & Start Arrow Button */}
+        <div className="flex items-center justify-end gap-1.5 shrink-0">
+        {onStatusChange && !isCompleted && (
+          <button
+            type="button"
+            disabled={isUpdating}
+            onClick={() =>
+              onStatusChange(task, isSkipped ? "pending" : "skipped")
+            }
+            className="h-7 px-2 rounded-button inline-flex items-center justify-center gap-1 bg-[var(--color-surface-warm)] text-[var(--color-text-muted)] hover:text-[var(--color-text)] border border-[var(--color-border)] text-[10px] font-medium transition-colors cursor-pointer disabled:opacity-50 shrink-0"
+            title={isSkipped ? "بازگرداندن به برنامه" : "رد کردن فعالیت"}
+            aria-label={
+              isSkipped
+                ? `بازگرداندن ${displayTitle || task.title}`
+                : `رد کردن ${displayTitle || task.title}`
+            }
+          >
+            {isSkipped ? (
+              <>
+                <Undo2 className="w-3 h-3" aria-hidden="true" />
+                <span>بازگرداندن</span>
+              </>
+            ) : (
+              <>
+                <X className="w-3 h-3" aria-hidden="true" />
+                <span>رد کردن</span>
+              </>
+            )}
+          </button>
+        )}
+
         {targetUrl ? (
           <Link
             to={targetUrl}
@@ -533,6 +636,7 @@ export function StudyTaskCard({
             <ArrowLeft className="w-3.5 h-3.5" />
           </button>
         )}
+        </div>
       </div>
     </div>
   );

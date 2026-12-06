@@ -549,9 +549,11 @@ describe("PersonalSummaryService", () => {
       const v1 = await service.generatePersonalSummary(ACTOR_A, MODULE_ID);
       expect(v1.summary.version).toBe(1);
 
-      // 2. Next generation fails due to AI error
+      // 2. Next generation (with forceRegenerate) fails due to AI error
       gateway.shouldFail = true;
-      await expect(service.generatePersonalSummary(ACTOR_A, MODULE_ID)).rejects.toThrow();
+      await expect(
+        service.generatePersonalSummary(ACTOR_A, MODULE_ID, { forceRegenerate: true }),
+      ).rejects.toThrow();
 
       // 3. User still sees Version 1 completed!
       const status = await service.getPersonalSummary(ACTOR_A, MODULE_ID);

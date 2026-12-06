@@ -542,6 +542,7 @@ export const presentationProjectRoutes: FastifyPluginAsync<
       const allSlidesOutline = sortedSlides.map((s) => ({
         slideIndex: s.slideIndex,
         title: s.title,
+        contentLength: (s.rawText?.trim().length ?? 0) + (s.visualSummary?.trim().length ?? 0),
       }));
       const coveredConcepts: string[] = [];
 

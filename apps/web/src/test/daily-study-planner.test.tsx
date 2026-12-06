@@ -139,20 +139,22 @@ describe("Daily Study Planner Component (Phase 4)", () => {
     expect(screen.getByText("برنامه مطالعه امروز")).toBeInTheDocument();
     await waitFor(() => {
       expect(screen.getByText(/۲۰ دقیقه از ۶۰ دقیقه هدف/)).toBeInTheDocument();
-      expect(screen.getByText("۳۳٪")).toBeInTheDocument();
+      // Active (non-skipped) tasks total 50 min (20 + 15 + 15); 20 / 50 = 40%
+      expect(screen.getByText("۴۰٪")).toBeInTheDocument();
       expect(screen.getByText(/انجام‌شده: ۲۰ دقیقه/)).toBeInTheDocument();
       expect(screen.getByText(/باقیمانده: ۴۰ دقیقه/)).toBeInTheDocument();
     });
 
-    // Toggle button is rendered showing task count (collapsed by default)
-    const toggleBtn = screen.getByRole("button", { name: /فعالیت‌های مطالعه امروز/i });
-    expect(toggleBtn).toBeInTheDocument();
-    expect(screen.getByText("مشاهده")).toBeInTheDocument();
+    // Initially collapsed: no tasks visible until user clicks "مشاهده همه فعالیت‌ها"
+    expect(screen.queryByText("ساختار سلول")).not.toBeInTheDocument();
+    expect(screen.queryByText("مرور فلش‌کارت‌های بیوشیمی")).not.toBeInTheDocument();
 
-    // Expand tasks list
-    fireEvent.click(toggleBtn);
+    // Expand all tasks via "مشاهده همه فعالیت‌ها"
+    const showAllBtn = screen.getByRole("button", { name: /مشاهده همه فعالیت‌ها/i });
+    expect(showAllBtn).toBeInTheDocument();
+    fireEvent.click(showAllBtn);
 
-    // Verify all 4 tasks rendered in server order with cleaned titles
+    // All 4 tasks are now visible
     expect(screen.getByText("ساختار سلول")).toBeInTheDocument();
     expect(screen.getByText("مرور فلش‌کارت‌های بیوشیمی")).toBeInTheDocument();
     expect(screen.getByText("آزمون مبحث ژنتیک")).toBeInTheDocument();
@@ -302,8 +304,8 @@ describe("Daily Study Planner Component (Phase 4)", () => {
       expect(screen.getByText("ساختار سلول")).toBeInTheDocument();
     });
 
-    // Completed task has checked box with completion title
-    expect(screen.getByTitle("تسک تکمیل شده است")).toBeInTheDocument();
+    // Completed task has checked box with revert title
+    expect(screen.getByTitle("بازگرداندن به انجام‌نشده")).toBeInTheDocument();
 
     // In-progress and skipped have status badges
     expect(screen.getByText("در حال انجام")).toBeInTheDocument();
@@ -365,12 +367,20 @@ describe("Daily Study Planner Component (Phase 4)", () => {
     });
   });
 
-  it("8. does NOT revert an already completed task to pending on click (completion semantics)", async () => {
-    let patchCalled = false;
+  it("8. reverts an already completed task back to pending on click", async () => {
+    let patchBody: string | undefined;
 
-    vi.spyOn(globalThis, "fetch").mockImplementation((url, init) => {
+    vi.spyOn(globalThis, "fetch").mockImplementation((_url, init) => {
       if (init?.method === "PATCH") {
-        patchCalled = true;
+        patchBody = String(init.body);
+        return Promise.resolve({
+          ok: true,
+          status: 200,
+          json: () =>
+            Promise.resolve({
+              task: { ...mockPlan.tasks[0], status: "pending", completedAt: null },
+            }),
+        } as Response);
       }
       return Promise.resolve({
         ok: true,
@@ -392,12 +402,13 @@ describe("Daily Study Planner Component (Phase 4)", () => {
       expect(screen.getByText("ساختار سلول")).toBeInTheDocument();
     });
 
-    // The completed task checkbox button is disabled/locked
-    const completedBtn = screen.getByLabelText("تکمیل تسک ساختار سلول");
-    expect(completedBtn).toBeDisabled();
+    const completedBtn = screen.getByLabelText("بازگرداندن تسک ساختار سلول");
+    expect(completedBtn).not.toBeDisabled();
 
     fireEvent.click(completedBtn);
-    expect(patchCalled).toBe(false);
+    await waitFor(() => {
+      expect(patchBody).toBe(JSON.stringify({ status: "pending" }));
+    });
   });
 
   it("9. regenerates daily study plan via POST /v1/study/daily-plan/regenerate with disabled & loading state", async () => {
@@ -686,10 +697,10 @@ describe("Daily Study Planner Component (Phase 4)", () => {
     // Exam urgency badge
     expect(screen.getByText(/برای امتحان ۲ روز دیگر/)).toBeInTheDocument();
 
-    // Category Legend
-    expect(screen.getByText("اجباری")).toBeInTheDocument();
-    expect(screen.getByText("اختیاری")).toBeInTheDocument();
-    expect(screen.getByText("تمرین بیشتر")).toBeInTheDocument();
+    // Category Legend & Optional Extra Practice section
+    expect(screen.getAllByText("اجباری").length).toBeGreaterThan(0);
+    expect(screen.getAllByText("اختیاری").length).toBeGreaterThan(0);
+    expect(screen.getAllByText("تمرین بیشتر").length).toBeGreaterThan(0);
 
     // Category indicators inside task items accessible via aria-label
     expect(screen.getByLabelText(/اولویت:\s*اجباری/)).toBeInTheDocument();
@@ -1066,6 +1077,340 @@ describe("Daily Study Planner Component (Phase 4)", () => {
       // Line 2: Full Course Names
       expect(screen.getByText("فارماکولوژی ۳")).toBeInTheDocument();
       expect(screen.getByText("فیزیولوژی ۲")).toBeInTheDocument();
+    });
+
+    it("calculates 100% progress when all active tasks are completed even if targetDurationMinutes is larger", async () => {
+      const partialTargetPlan: DailyStudyPlanResource = {
+        id: "plan-partial-target",
+        userId: "user-456",
+        planDate: "2026-09-18",
+        status: "completed",
+        targetDurationMinutes: 120,
+        completedDurationMinutes: 40,
+        remainingDurationMinutes: 80,
+        tasks: [
+          {
+            id: "t-done-1",
+            planId: "plan-partial-target",
+            userId: "user-456",
+            taskType: "read_lesson",
+            status: "completed",
+            title: "درس ۱",
+            description: null,
+            priority: 1,
+            estimatedMinutes: 25,
+            completedAt: "2026-09-18T10:00:00Z",
+            courseId: "course-1",
+            moduleId: null,
+            lessonId: "lesson-1",
+            quizId: null,
+            metadata: {},
+            createdAt: "2026-09-18T08:00:00Z",
+            updatedAt: "2026-09-18T10:00:00Z",
+          },
+          {
+            id: "t-done-2",
+            planId: "plan-partial-target",
+            userId: "user-456",
+            taskType: "review_flashcards",
+            status: "completed",
+            title: "مرور فلش‌کارت",
+            description: null,
+            priority: 2,
+            estimatedMinutes: 15,
+            completedAt: "2026-09-18T10:20:00Z",
+            courseId: "course-1",
+            moduleId: null,
+            lessonId: null,
+            quizId: null,
+            metadata: {},
+            createdAt: "2026-09-18T08:00:00Z",
+            updatedAt: "2026-09-18T10:20:00Z",
+          },
+          {
+            id: "t-skip-3",
+            planId: "plan-partial-target",
+            userId: "user-456",
+            taskType: "take_quiz",
+            status: "skipped",
+            title: "آزمون اختیاری",
+            description: null,
+            priority: 3,
+            estimatedMinutes: 15,
+            completedAt: null,
+            courseId: "course-1",
+            moduleId: null,
+            lessonId: null,
+            quizId: "quiz-1",
+            metadata: {},
+            createdAt: "2026-09-18T08:00:00Z",
+            updatedAt: "2026-09-18T08:00:00Z",
+          },
+        ],
+        createdAt: "2026-09-18T08:00:00Z",
+        updatedAt: "2026-09-18T10:20:00Z",
+      };
+
+      vi.spyOn(globalThis, "fetch").mockResolvedValue({
+        ok: true,
+        status: 200,
+        json: () => Promise.resolve({ plan: partialTargetPlan }),
+      } as Response);
+
+      const queryClient = createTestQueryClient();
+      render(
+        <QueryClientProvider client={queryClient}>
+          <MemoryRouter>
+            <StudyPlanner />
+          </MemoryRouter>
+        </QueryClientProvider>,
+      );
+
+      await waitFor(() => {
+        expect(screen.getByText("۱۰۰٪")).toBeInTheDocument();
+      });
+    });
+
+    it("allows selecting daily study time preset, skipping a task, and shows mutation error on failure", async () => {
+      const calledUrls: string[] = [];
+      vi.spyOn(globalThis, "fetch").mockImplementation((url, init) => {
+        const u = String(url);
+        calledUrls.push(`${init?.method ?? "GET"} ${u}`);
+        if (init?.method === "PATCH") {
+          return Promise.resolve({
+            ok: false,
+            status: 500,
+            json: () => Promise.resolve({ message: "Server Error" }),
+          } as Response);
+        }
+        if (init?.method === "PUT" && u.includes("/preferences")) {
+          return Promise.resolve({
+            ok: true,
+            status: 200,
+            json: () => Promise.resolve({ dailyTargetMinutes: 30 }),
+          } as Response);
+        }
+        return Promise.resolve({
+          ok: true,
+          status: 200,
+          json: () => Promise.resolve({ plan: mockPlan }),
+        } as Response);
+      });
+
+      const queryClient = createTestQueryClient();
+      render(
+        <QueryClientProvider client={queryClient}>
+          <MemoryRouter>
+            <StudyPlanner defaultOpen={true} />
+          </MemoryRouter>
+        </QueryClientProvider>,
+      );
+
+      await waitFor(() => {
+        expect(screen.getByText("ساختار سلول")).toBeInTheDocument();
+      });
+
+      // Estimated minutes shown on cards
+      expect(screen.getByText("۲۰ دقیقه")).toBeInTheDocument();
+
+      // Open daily time picker and select 30 minutes
+      fireEvent.click(screen.getByRole("button", { name: "تنظیم زمان مطالعه روزانه" }));
+      fireEvent.click(screen.getByRole("button", { name: "۳۰ دقیقه" }));
+
+      await waitFor(() => {
+        expect(calledUrls.some((c) => c.startsWith("PUT ") && c.includes("/preferences"))).toBe(true);
+        expect(calledUrls.some((c) => c.startsWith("POST ") && c.includes("/regenerate"))).toBe(true);
+      });
+
+      // Trigger skip on pending task -> shows error banner on 500
+      const skipBtn = screen.getByLabelText("رد کردن آزمون مبحث ژنتیک");
+      fireEvent.click(skipBtn);
+
+      await waitFor(() => {
+        expect(screen.getByRole("alert")).toHaveTextContent("به‌روزرسانی وضعیت فعالیت انجام نشد");
+      });
+    });
+
+    it("renders weekly view tab with consistency stats, rest day badge, and smart return banner", async () => {
+      const planWithReturn: DailyStudyPlanResource = {
+        ...mockPlan,
+        isRestDay: true,
+        restDays: [5, 6],
+        returnSummary: {
+          isReturning: true,
+          daysAway: 4,
+          message: "خوش برگشتی! برنامه امروز سبک و روی اولویت‌های اصلی چیده شده تا راحت به روال برگردی.",
+        },
+      };
+
+      const weeklyPayload = {
+        weekStartDate: "2026-11-28",
+        weekEndDate: "2026-12-04",
+        weeklyTotalMinutes: 75,
+        weeklyTargetMinutes: 225,
+        hasAnyData: true,
+        days: [
+          {
+            date: "2026-11-28",
+            weekdayIndex: 0,
+            weekdayLabel: "شنبه",
+            isToday: false,
+            isRestDay: false,
+            actualMinutes: 45,
+            targetMinutes: 45,
+            completedTasksCount: 2,
+            totalTasksCount: 2,
+            completionPercent: 100,
+          },
+          {
+            date: "2026-11-29",
+            weekdayIndex: 1,
+            weekdayLabel: "یکشنبه",
+            isToday: true,
+            isRestDay: true,
+            actualMinutes: 30,
+            targetMinutes: 0,
+            completedTasksCount: 1,
+            totalTasksCount: 1,
+            completionPercent: 100,
+          },
+        ],
+        consistency: {
+          studyDaysThisWeek: 2,
+          totalMinutesThisWeek: 75,
+          consistentWeeksCount: 1,
+          currentStreakDays: 2,
+          bestStreakDays: 5,
+        },
+      };
+
+      vi.spyOn(globalThis, "fetch").mockImplementation((url) => {
+        const u = String(url);
+        if (u.includes("/weekly")) {
+          return Promise.resolve({
+            ok: true,
+            status: 200,
+            json: () => Promise.resolve(weeklyPayload),
+          } as Response);
+        }
+        return Promise.resolve({
+          ok: true,
+          status: 200,
+          json: () => Promise.resolve({ plan: planWithReturn }),
+        } as Response);
+      });
+
+      const queryClient = createTestQueryClient();
+      render(
+        <QueryClientProvider client={queryClient}>
+          <MemoryRouter>
+            <StudyPlanner defaultOpen={true} />
+          </MemoryRouter>
+        </QueryClientProvider>,
+      );
+
+      await waitFor(() => {
+        expect(screen.getByText(/خوش برگشتی!/)).toBeInTheDocument();
+        expect(screen.getByText(/امروز روز استراحت برنامه‌ریزی‌شده شماست/)).toBeInTheDocument();
+      });
+
+      // Switch to Weekly View tab
+      fireEvent.click(screen.getByRole("tab", { name: "نمای هفتگی" }));
+
+      await waitFor(() => {
+        expect(screen.getByText("۲ روز")).toBeInTheDocument();
+        expect(screen.getByText("۷۵ دقیقه")).toBeInTheDocument();
+        expect(screen.getByText("۱ هفته")).toBeInTheDocument();
+        expect(screen.getByText("بیشترین مطالعه این هفته")).toBeInTheDocument();
+        expect(screen.getByText("۴۵ دقیقه")).toBeInTheDocument();
+        expect(screen.getByText("روز استراحت")).toBeInTheDocument();
+      });
+    });
+
+    it("formats long lesson/quiz titles into concise keywords, unifies extra_practice in task list, and shows active user status banner", () => {
+      expect(
+        formatStudyPlannerTaskTitle(
+          "مرور نقاط ضعف: جلسه ۹: مهارکننده‌های سنتز استروئیدهای آدرنال و آنتاگونیست‌های گلوکوکورتیکوئیدی",
+          {
+            taskType: "read_lesson",
+          },
+        ),
+      ).toBe("مهارکننده‌های سنتز استروئیدهای آدرنال");
+
+      expect(
+        formatStudyPlannerTaskTitle(
+          "تمرین بیشتر: آزمون ارزیابی آموخته‌ها: تنظیم کلیوی الکترولیت‌ها (پتاسیم، کلسیم، فسفات و منیزیم) و کنترل حجم مایعات بدن",
+          {
+            taskType: "take_quiz",
+            metadata: { category: "extra_practice" },
+          },
+        ),
+      ).toBe("تنظیم کلیوی الکترولیت‌ها");
+
+      const activePlan: DailyStudyPlanResource = {
+        ...mockPlan,
+        returnSummary: {
+          isReturning: false,
+          daysAway: 1,
+          message:
+            "عالیه! با همین روند منظم پیش برو؛ برنامه امروز متناسب با مسیر یادگیری تو چیده شده است.",
+        },
+        tasks: [
+          {
+            ...mockPlan.tasks[0],
+            title:
+              "مرور نقاط ضعف: جلسه ۹: مهارکننده‌های سنتز استروئیدهای آدرنال و آنتاگونیست‌های گلوکوکورتیکوئیدی",
+            metadata: { category: "mandatory" },
+          },
+          {
+            ...mockPlan.tasks[2],
+            id: "task-extra-unified",
+            title:
+              "تمرین بیشتر: آزمون ارزیابی آموخته‌ها: تنظیم کلیوی الکترولیت‌ها (پتاسیم، کلسیم، فسفات و منیزیم) و کنترل حجم مایعات بدن",
+            metadata: {
+              category: "extra_practice",
+              isOptional: true,
+              courseName: "فیزیولوژی ۲",
+            },
+          },
+        ],
+      };
+
+      vi.spyOn(globalThis, "fetch").mockResolvedValue({
+        ok: true,
+        status: 200,
+        json: () => Promise.resolve({ plan: activePlan }),
+      } as Response);
+
+      const queryClient = createTestQueryClient();
+      render(
+        <QueryClientProvider client={queryClient}>
+          <MemoryRouter>
+            <StudyPlanner />
+          </MemoryRouter>
+        </QueryClientProvider>,
+      );
+
+      // Active user banner is shown
+      return waitFor(() => {
+        expect(screen.getByText(/با همین روند منظم پیش برو/)).toBeInTheDocument();
+        // No separate extra practice section
+        expect(screen.queryByLabelText("تمرین بیشتر اختیاری")).not.toBeInTheDocument();
+        // Tasks are collapsed initially
+        expect(
+          screen.queryByText("مهارکننده‌های سنتز استروئیدهای آدرنال"),
+        ).not.toBeInTheDocument();
+        expect(
+          screen.queryByText("تنظیم کلیوی الکترولیت‌ها"),
+        ).not.toBeInTheDocument();
+      }).then(() => {
+        fireEvent.click(screen.getByRole("button", { name: /مشاهده همه فعالیت‌ها/i }));
+        expect(
+          screen.getByText("مهارکننده‌های سنتز استروئیدهای آدرنال"),
+        ).toBeInTheDocument();
+        expect(screen.getByText("تنظیم کلیوی الکترولیت‌ها")).toBeInTheDocument();
+        expect(screen.getByLabelText(/اولویت:\s*تمرین بیشتر/)).toBeInTheDocument();
+      });
     });
   });
 });

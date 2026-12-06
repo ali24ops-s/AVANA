@@ -527,4 +527,27 @@ export interface DailyStudyPlanStore {
 
   /** Delete a plan (cascades to tasks). */
   deletePlan(id: string): Promise<void>;
+
+  /** Get user's saved daily study time preference (minutes), if any. */
+  getUserTargetMinutes?(userId: UserId): Promise<number | undefined>;
+
+  /** Persist user's daily study time preference (minutes). */
+  upsertUserTargetMinutes?(userId: UserId, targetMinutes: number): Promise<number>;
+
+  /** List all daily study plans for a user (ordered newest first). */
+  listPlansByUser?(userId: UserId): Promise<DailyStudyPlan[]>;
+
+  /** Batch-list all tasks across a set of plan IDs. */
+  listTasksByPlanIds?(planIds: string[]): Promise<StudyTask[]>;
+
+  /** Get user's saved study planner preferences (target minutes & rest days). */
+  getUserPreferences?(
+    userId: UserId,
+  ): Promise<{ dailyTargetMinutes: number; restDays: number[] } | undefined>;
+
+  /** Upsert user's saved study planner preferences (target minutes & rest days). */
+  upsertUserPreferences?(
+    userId: UserId,
+    prefs: { dailyTargetMinutes?: number; restDays?: number[] },
+  ): Promise<{ dailyTargetMinutes: number; restDays: number[] }>;
 }

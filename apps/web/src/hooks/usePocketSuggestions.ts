@@ -14,6 +14,7 @@ import {
   type PocketSuggestionsResponse,
 } from "../lib/api/pocket.js";
 import { useAuth } from "../providers/AuthProvider.js";
+import { extractHighlightTokens } from "../components/pocket/SafeHighlight.js";
 
 export interface UsePocketSuggestionsOptions {
   enabled?: boolean;
@@ -32,6 +33,7 @@ export function usePocketSuggestions(
   const trimmedQuery = params?.q ? params.q.trim() : "";
   const hasQuery = trimmedQuery.length > 0;
   const isQueryLengthValid = trimmedQuery.length <= 100;
+  const isTokenCountValid = extractHighlightTokens(trimmedQuery).length <= 6;
 
   const isTypeValid =
     !params?.type ||
@@ -44,8 +46,9 @@ export function usePocketSuggestions(
         Number(params.limit) <= 50
       : true;
 
-  // Suggestions strictly require non-empty query <= 100 chars and valid params
-  const isInputValid = hasQuery && isQueryLengthValid && isTypeValid && isLimitValid;
+  // Suggestions strictly require non-empty query <= 100 chars, <= 6 unique normalized tokens, and valid params
+  const isInputValid =
+    hasQuery && isQueryLengthValid && isTokenCountValid && isTypeValid && isLimitValid;
 
   // 2. Decoupled Activation: options.enabled controls caller activation, CANNOT bypass isInputValid
   const userEnabled = options?.enabled !== undefined ? options.enabled : true;

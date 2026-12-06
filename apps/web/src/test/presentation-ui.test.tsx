@@ -1,6 +1,6 @@
 import React from "react";
 import { describe, it, expect, vi, beforeEach } from "vitest";
-import { render, screen, fireEvent, waitFor } from "@testing-library/react";
+import { render, screen, fireEvent, waitFor, within } from "@testing-library/react";
 import { MemoryRouter, Routes, Route } from "react-router-dom";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { PresentationListPage } from "../pages/presentation/PresentationListPage.js";
@@ -49,6 +49,7 @@ vi.mock("../lib/api/presentation.js", () => ({
     }),
     getPdfStatus: vi.fn().mockResolvedValue({ status: "unavailable" }),
     getPdfUrl: vi.fn().mockReturnValue("/v1/presentation/projects/test-proj/slides-pdf"),
+    lookupReference: vi.fn(),
   },
 }));
 
@@ -669,7 +670,7 @@ describe("Presentation Assistant Frontend Tests", () => {
       },
     };
 
-    it("displays oral presentation speech content with paragraphs and independent accordions", async () => {
+    it("displays unified oral presentation speech content without separate keyPoints, scenario, or transition accordions", async () => {
       renderWithProviders(
         <SlideSpeechCard
           projectId="proj-101"
@@ -690,21 +691,12 @@ describe("Presentation Assistant Frontend Tests", () => {
         screen.getByText("این دارو نقشی کلیدی در مهار بازجذب گلوکز دارد."),
       ).toBeInTheDocument();
 
-      // Verify accordions exist and are closed by default (citations accordion removed to SlideInspector)
-      const keyPointsAccordion = screen.getByRole("button", { name: /نکات کلیدی برای ارائه/i });
-      const clinicalAccordion = screen.getByRole("button", { name: /سناریوی آموزشی و کاربردی/i });
-      const transitionAccordion = screen.getByRole("button", { name: /جمله انتقال به اسلاید بعدی/i });
-      const citationsAccordion = screen.queryByRole("button", { name: /استنادهای علمی و ادعاها/i });
-
-      expect(keyPointsAccordion).toHaveAttribute("aria-expanded", "false");
-      expect(clinicalAccordion).toHaveAttribute("aria-expanded", "false");
-      expect(transitionAccordion).toHaveAttribute("aria-expanded", "false");
-      expect(citationsAccordion).not.toBeInTheDocument();
-
-      // Click to open key points accordion
-      fireEvent.click(keyPointsAccordion);
-      expect(keyPointsAccordion).toHaveAttribute("aria-expanded", "true");
-      expect(screen.getByText("کاهش مورتالیتی قلبی")).toBeInTheDocument();
+      // Verify separate accordions (keyPoints, scenario, transition, citations) are NOT rendered
+      expect(screen.queryByRole("button", { name: /نکات کلیدی برای ارائه/i })).not.toBeInTheDocument();
+      expect(screen.queryByRole("button", { name: /سناریوی آموزشی و کاربردی/i })).not.toBeInTheDocument();
+      expect(screen.queryByRole("button", { name: /جمله انتقال به اسلاید بعدی/i })).not.toBeInTheDocument();
+      expect(screen.queryByRole("button", { name: /استنادهای علمی و ادعاها/i })).not.toBeInTheDocument();
+      expect(screen.queryByText("کاهش مورتالیتی قلبی")).not.toBeInTheDocument();
     });
 
     it("enables inline speech text editing and saving", async () => {
@@ -1295,6 +1287,347 @@ describe("Presentation Assistant Frontend Tests", () => {
       expect(
         screen.getByText(/حداکثر ۵۰ مگابایت/),
       ).toBeInTheDocument();
+    });
+
+    it("switches between Slide View and PresentationScriptView while preserving unsaved drafts", async () => {
+      sessionStorage.clear();
+      vi.mocked(presentationApi.getProject).mockResolvedValue({
+        project: mockProject,
+        slides: mockSlides,
+        references: [],
+      });
+      vi.mocked(presentationApi.listReferences).mockResolvedValue({
+        items: [],
+        total: 0,
+      });
+      vi.mocked(presentationApi.getGenerationStatus).mockResolvedValue({
+        project_id: "proj-101",
+        status: "idle",
+        is_generating: false,
+        total_slides: 2,
+        completed_slides: 1,
+        failed_slides: 0,
+        pending_slides: 1,
+        current_slide_index: null,
+        slides_progress: [],
+        last_updated_at: new Date().toISOString(),
+      });
+
+      renderWithProviders(
+        <Routes>
+          <Route
+            path="/presentations/:projectId"
+            element={<PresentationWorkspacePage />}
+          />
+        </Routes>,
+        { initialEntries: ["/presentations/proj-101"] },
+      );
+
+      await waitFor(() => {
+        expect(
+          screen.getByRole("heading", { name: "درمان‌های نوین در نارسایی قلبی" }),
+        ).toBeInTheDocument();
+      });
+
+      // Simulate an unsaved draft in sessionStorage from SlideSpeechCard
+      sessionStorage.setItem(
+        "avana_speech_draft_proj-101_slide-1",
+        JSON.stringify({
+          text: "پیش‌نویس ویرایش‌شده دانشجو برای ارائه در کلاس",
+          savedAt: Date.now(),
+        }),
+      );
+
+      // Switch to Full Script View (PresentationScriptView)
+      const scriptTab = screen.getByRole("tab", { name: /متن کامل ارائه/i });
+      fireEvent.click(scriptTab);
+
+      await waitFor(() => {
+        expect(
+          screen.getByRole("button", { name: /کپی متن کامل سخنرانی/i }),
+        ).toBeInTheDocument();
+      });
+
+      // Unsaved draft must be visible and flagged in PresentationScriptView
+      expect(
+        screen.getByText("پیش‌نویس ویرایش‌شده دانشجو برای ارائه در کلاس"),
+      ).toBeInTheDocument();
+      expect(screen.getByText("پیش‌نویس ذخیره‌نشده")).toBeInTheDocument();
+      // Key points pills must not be rendered separately in PresentationScriptView
+      expect(screen.queryByText("کاهش مورتالیتی قلبی")).not.toBeInTheDocument();
+
+      // Switch back to Slide View
+      const slideViewTab = screen.getByRole("tab", { name: /نمای اسلایدی/i });
+      fireEvent.click(slideViewTab);
+
+      await waitFor(() => {
+        expect(screen.getByText("اسلاید قبلی")).toBeInTheDocument();
+      });
+
+      // Draft in sessionStorage must still be preserved
+      const persisted = sessionStorage.getItem("avana_speech_draft_proj-101_slide-1");
+      expect(persisted).toContain("پیش‌نویس ویرایش‌شده دانشجو برای ارائه در کلاس");
+      sessionStorage.clear();
+    });
+
+    it("provides mobile navigation tabs without altering desktop lg:block layout", async () => {
+      vi.mocked(presentationApi.getProject).mockResolvedValue({
+        project: mockProject,
+        slides: mockSlides,
+        references: [],
+      });
+      vi.mocked(presentationApi.listReferences).mockResolvedValue({
+        items: [],
+        total: 0,
+      });
+      vi.mocked(presentationApi.getGenerationStatus).mockResolvedValue({
+        project_id: "proj-101",
+        status: "idle",
+        is_generating: false,
+        total_slides: 2,
+        completed_slides: 1,
+        failed_slides: 0,
+        pending_slides: 1,
+        current_slide_index: null,
+        slides_progress: [],
+        last_updated_at: new Date().toISOString(),
+      });
+
+      renderWithProviders(
+        <Routes>
+          <Route
+            path="/presentations/:projectId"
+            element={<PresentationWorkspacePage />}
+          />
+        </Routes>,
+        { initialEntries: ["/presentations/proj-101"] },
+      );
+
+      await waitFor(() => {
+        expect(
+          screen.getByRole("heading", { name: "درمان‌های نوین در نارسایی قلبی" }),
+        ).toBeInTheDocument();
+      });
+
+      const mobileTablist = screen.getByRole("tablist", { name: "ناوبری موبایل ارائه" });
+      expect(mobileTablist.className).toContain("lg:hidden");
+
+      const navTab = within(mobileTablist).getByRole("tab", { name: /فهرست اسلایدها/i });
+      const canvasTab = within(mobileTablist).getByRole("tab", { name: /نمای اسلاید/i });
+      expect(canvasTab).toHaveAttribute("aria-selected", "true");
+
+      // Desktop navigator column retains lg:block before switching mobile tab
+      const navigatorHeading = screen.getByRole("heading", { name: "فهرست اسلایدها" });
+      const navigatorWrapper = navigatorHeading.closest("div.lg\\:block");
+      expect(navigatorWrapper).not.toBeNull();
+
+      // Switch to mobile navigator tab
+      fireEvent.click(navTab);
+      expect(navTab).toHaveAttribute("aria-selected", "true");
+      expect(navigatorHeading.closest("div.block")).not.toBeNull();
+    });
+
+    it("detects stale sessionStorage draft when server slide updated_at is newer in PresentationScriptView", async () => {
+      sessionStorage.clear();
+
+      const serverNewerTime = "2026-12-03T12:00:00.000Z";
+      const staleDraftTime = new Date("2026-12-03T10:00:00.000Z").getTime();
+
+      const slidesWithNewerServer: PresentationSlideResource[] = [
+        {
+          ...mockSlides[0],
+          speaker_notes: "متن جدیدتر ذخیره‌شده روی سرور",
+          updated_at: serverNewerTime,
+        },
+        mockSlides[1],
+      ];
+
+      vi.mocked(presentationApi.getProject).mockResolvedValue({
+        project: mockProject,
+        slides: slidesWithNewerServer,
+        references: [],
+      });
+      vi.mocked(presentationApi.listReferences).mockResolvedValue({
+        items: [],
+        total: 0,
+      });
+      vi.mocked(presentationApi.getGenerationStatus).mockResolvedValue({
+        project_id: "proj-101",
+        status: "idle",
+        is_generating: false,
+        total_slides: 2,
+        completed_slides: 1,
+        failed_slides: 0,
+        pending_slides: 1,
+        current_slide_index: null,
+        slides_progress: [],
+        last_updated_at: serverNewerTime,
+      });
+
+      sessionStorage.setItem(
+        "avana_speech_draft_proj-101_slide-1",
+        JSON.stringify({
+          text: "پیش‌نویس قدیمی‌تر که نباید بی‌هشدار نمایش داده شود",
+          savedAt: staleDraftTime,
+        }),
+      );
+
+      renderWithProviders(
+        <Routes>
+          <Route
+            path="/presentations/:projectId"
+            element={<PresentationWorkspacePage />}
+          />
+        </Routes>,
+        { initialEntries: ["/presentations/proj-101"] },
+      );
+
+      await waitFor(() => {
+        expect(
+          screen.getByRole("heading", { name: "درمان‌های نوین در نارسایی قلبی" }),
+        ).toBeInTheDocument();
+      });
+
+      fireEvent.click(screen.getByRole("tab", { name: /متن کامل ارائه/i }));
+
+      await waitFor(() => {
+        expect(
+          screen.getByText(/نسخه جدیدتری روی سرور ذخیره شده است/),
+        ).toBeInTheDocument();
+      });
+
+      // Must show newer server text, NOT stale draft text
+      expect(screen.getByText("متن جدیدتر ذخیره‌شده روی سرور")).toBeInTheDocument();
+      expect(
+        screen.queryByText("پیش‌نویس قدیمی‌تر که نباید بی‌هشدار نمایش داده شود"),
+      ).not.toBeInTheDocument();
+
+      // Clicking "استفاده از نسخه سرور" removes stale draft and hides warning
+      fireEvent.click(screen.getByRole("button", { name: "استفاده از نسخه سرور" }));
+      expect(
+        screen.queryByText(/نسخه جدیدتری روی سرور ذخیره شده است/),
+      ).not.toBeInTheDocument();
+      expect(sessionStorage.getItem("avana_speech_draft_proj-101_slide-1")).toBeNull();
+    });
+
+    it("invalidates previous DOI lookup metadata when sourceIdentifier changes while preserving manual user fields", async () => {
+      vi.mocked(presentationApi.getProject).mockResolvedValue({
+        project: mockProject,
+        slides: mockSlides,
+        references: [],
+      });
+      vi.mocked(presentationApi.listReferences).mockResolvedValue({
+        items: [],
+        total: 0,
+      });
+      vi.mocked(presentationApi.getGenerationStatus).mockResolvedValue({
+        project_id: "proj-101",
+        status: "idle",
+        is_generating: false,
+        total_slides: 2,
+        completed_slides: 0,
+        failed_slides: 0,
+        pending_slides: 2,
+        current_slide_index: null,
+        slides_progress: [],
+        last_updated_at: new Date().toISOString(),
+      });
+      vi.mocked(presentationApi.lookupReference).mockResolvedValue({
+        article: {
+          title: "Retrieved Crossref Title",
+          authors: ["Author One"],
+          year: 2022,
+          journal: "NEJM",
+          doi: "10.1056/first-doi",
+          pmid: null,
+          url: "https://doi.org/10.1056/first-doi",
+          abstract: "Retrieved abstract text.",
+          source_provider: "crossref",
+          has_abstract: true,
+        },
+      });
+      vi.mocked(presentationApi.createReference).mockResolvedValue({
+        reference: {
+          id: "ref-new",
+          project_id: "proj-101",
+          document_id: null,
+          type: "doi",
+          title: "عنوان دستی کاربر",
+          source_identifier: "10.1056/second-doi",
+          access_status: "manual_text_provided",
+          bibliographic_metadata: {},
+          extracted_content: "متن دستی کاربر",
+          created_at: new Date().toISOString(),
+          updated_at: new Date().toISOString(),
+        },
+      });
+
+      renderWithProviders(
+        <Routes>
+          <Route
+            path="/presentations/:projectId"
+            element={<PresentationWorkspacePage />}
+          />
+        </Routes>,
+        { initialEntries: ["/presentations/proj-101"] },
+      );
+
+      await waitFor(() => {
+        expect(
+          screen.getByRole("heading", { name: "درمان‌های نوین در نارسایی قلبی" }),
+        ).toBeInTheDocument();
+      });
+
+      fireEvent.click(screen.getByRole("button", { name: /منابع علمی/i }));
+      await waitFor(() => {
+        expect(screen.getByRole("button", { name: /افزودن منبع علمی جدید/i })).toBeInTheDocument();
+      });
+      fireEvent.click(screen.getByRole("button", { name: /افزودن منبع علمی جدید/i }));
+
+      // Switch type to DOI via AvanaSelect
+      const typeTrigger = screen.getByRole("combobox");
+      fireEvent.click(typeTrigger);
+      fireEvent.click(screen.getByText("شناسه مقاله بین‌المللی DOI"));
+
+      // Enter manual title and manual content BEFORE lookup
+      const titleInput = screen.getByPlaceholderText(/Harrison's Principles/i);
+      fireEvent.change(titleInput, { target: { value: "عنوان دستی کاربر" } });
+
+      const contentInput = screen.getByPlaceholderText(/چکیده، نکات کلیدی/i);
+      fireEvent.change(contentInput, { target: { value: "متن دستی کاربر" } });
+
+      // Enter first DOI and trigger Lookup
+      const doiInput = screen.getByPlaceholderText("10.1016/j.card.2023.01.002");
+      fireEvent.change(doiInput, { target: { value: "10.1056/first-doi" } });
+      fireEvent.click(screen.getByRole("button", { name: /دریافت اطلاعات/i }));
+
+      await waitFor(() => {
+        expect(screen.getByText(/اطلاعات بازیابی‌شده از Crossref/)).toBeInTheDocument();
+      });
+
+      // Manual title & content must NOT be overwritten by lookup
+      expect((titleInput as HTMLInputElement).value).toBe("عنوان دستی کاربر");
+      expect((contentInput as HTMLTextAreaElement).value).toBe("متن دستی کاربر");
+
+      // Change DOI after successful lookup -> must invalidate lookupResult preview
+      fireEvent.change(doiInput, { target: { value: "10.1056/second-doi" } });
+      expect(screen.queryByText(/اطلاعات بازیابی‌شده از Crossref/)).not.toBeInTheDocument();
+
+      // Save -> bibliographic_metadata from first-doi must NOT be sent
+      fireEvent.click(screen.getByRole("button", { name: /ذخیره منبع/i }));
+
+      await waitFor(() => {
+        expect(presentationApi.createReference).toHaveBeenCalledWith(
+          "proj-101",
+          expect.objectContaining({
+            type: "doi",
+            title: "عنوان دستی کاربر",
+            source_identifier: "10.1056/second-doi",
+            bibliographic_metadata: undefined,
+            extracted_content: "متن دستی کاربر",
+          }),
+        );
+      });
     });
   });
 });

@@ -21,6 +21,7 @@ import type { GenerationJobId } from "@avana/domain";
 import type {
   GenerationQueue,
   GenerationJobPayload,
+  AudioExtractionJobPayload,
   EnqueueGenerationResult,
 } from "./generation-queue.js";
 import type { GenerationJobStore } from "./generation-jobs-store.js";
@@ -111,6 +112,61 @@ export class BullMqGenerationQueue implements GenerationQueue {
     });
 
     return { generationJobId, jobId: generationJobId, status: "queued" };
+  }
+
+  /**
+   * Enqueue an audio document for background transcription and chunking
+   * on the existing `content_generate` BullMQ queue.
+   */
+  async enqueueAudioExtractionJob(
+    payload: AudioExtractionJobPayload,
+  ): Promise<{ jobId: string; status: "pending_extraction" }> {
+    const bullJobId = payload.jobId ?? `extract-audio:${payload.documentId}`;
+    const existingJob = await this.queue.getJob(bullJobId);
+    if (existingJob) {
+      const state = await existingJob.getState();
+      if (state === "active" || state === "waiting" || state === "delayed") {
+        return { jobId: bullJobId, status: "pending_extraction" };
+      }
+      // Remove completed/failed job with same ID so retry/reprocess can re-enqueue cleanly.
+      await existingJob.remove().catch(() => {});
+    }
+
+    await this.queue.add(
+      "extract_audio",
+      {
+        jobId: bullJobId,
+        requestId: payload.requestId,
+        actorUserId: payload.actorUserId,
+        actorRole: payload.actorRole,
+        actorGlobalRole: payload.actorGlobalRole ?? null,
+        organizationId: payload.organizationId,
+        documentId: payload.documentId,
+        reprocess: Boolean(payload.reprocess),
+      },
+      {
+        jobId: bullJobId,
+        attempts: 2,
+        backoff: {
+          type: "exponential",
+          delay: 5000,
+        },
+        removeOnComplete: {
+          count: 1000,
+          age: 7 * 24 * 3600,
+        },
+        removeOnFail: {
+          count: 5000,
+          age: 14 * 24 * 3600,
+        },
+      },
+    );
+
+    process.stdout.write(
+      `[AUDIO_EXTRACTION] job enqueued: ${bullJobId} (doc: ${payload.documentId}, reprocess: ${Boolean(payload.reprocess)})\n`,
+    );
+
+    return { jobId: bullJobId, status: "pending_extraction" };
   }
 
   private toBullPayload(

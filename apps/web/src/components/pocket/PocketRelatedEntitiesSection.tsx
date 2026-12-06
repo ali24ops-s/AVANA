@@ -32,7 +32,6 @@ export const PocketRelatedEntitiesSection: React.FC<PocketRelatedEntitiesSection
       {/* Section Header */}
       <div className="flex items-center justify-between mb-5 flex-wrap gap-2">
         <div className="flex items-center gap-2">
-          <Network className="w-5 h-5 text-[#008080]" />
           <h2 className="text-lg font-bold text-[var(--color-text-primary)]">
             موجودیت‌های بالینی مرتبط (Related Clinical Entities)
           </h2>

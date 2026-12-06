@@ -132,7 +132,7 @@ describe("Daily Study Planner API (Phase 3)", () => {
 
     // Seed learning content for candidate generation
     const orgId = "00000000-0000-0000-0000-000000000001" as OrganizationId;
-    const courseId = "c1111111-1111-1111-1111-111111111111" as CourseId;
+    const courseId = "c1111111-1111-4111-8111-111111111111" as CourseId;
     const moduleId = "m1111111-1111-1111-1111-111111111111" as ModuleId;
     const lesson1Id = "l1111111-1111-1111-1111-111111111111" as LessonId;
     const lesson2Id = "l2222222-2222-2222-2222-222222222222" as LessonId;
@@ -225,9 +225,9 @@ describe("Daily Study Planner API (Phase 3)", () => {
       expect(json.plan.id).toBeDefined();
       expect(json.plan.planDate).toMatch(/^\d{4}-\d{2}-\d{2}$/);
       expect(json.plan.status).toBe("in_progress");
-      expect(json.plan.targetDurationMinutes).toBe(120);
+      expect(json.plan.targetDurationMinutes).toBe(75);
       expect(json.plan.completedDurationMinutes).toBe(0);
-      expect(json.plan.remainingDurationMinutes).toBe(120);
+      expect(json.plan.remainingDurationMinutes).toBe(75);
       expect(json.plan.tasks.length).toBeGreaterThan(0);
 
       const firstTask = json.plan.tasks[0];
@@ -552,7 +552,7 @@ describe("Daily Study Planner API (Phase 3)", () => {
   describe("Phase 5: Exam-Aware Daily Study Planning End-to-End API", () => {
     it("16. updates course exam_date & exam_scope and regenerates daily plan with exam urgency", async () => {
       // 1. Update course with upcoming exam in 2 days and scoped to module
-      const courseId = "c1111111-1111-1111-1111-111111111111";
+      const courseId = "c1111111-1111-4111-8111-111111111111";
       const moduleId = "m1111111-1111-1111-1111-111111111111";
       const target = new Date();
       target.setDate(target.getDate() + 2);
@@ -591,7 +591,8 @@ describe("Daily Study Planner API (Phase 3)", () => {
 
       expect(regenRes.statusCode).toBe(200);
       const regenJson: DailyStudyPlanResponse = JSON.parse(regenRes.payload);
-      expect(regenJson.plan.targetDurationMinutes).toBe(360); // Critical urgency budget (< 3 days)
+      // Gradual boost (+40% of 75m = 30m -> 105m) with 100% remaining content, never 360m
+      expect(regenJson.plan.targetDurationMinutes).toBe(105);
       expect(regenJson.plan.tasks.length).toBeGreaterThan(0);
 
       const examTask = regenJson.plan.tasks[0];
@@ -602,7 +603,7 @@ describe("Daily Study Planner API (Phase 3)", () => {
   });
 
   describe("Active Learning Streams API Integration", () => {
-    const courseId = "c1111111-1111-1111-1111-111111111111" as CourseId;
+    const courseId = "c1111111-1111-4111-8111-111111111111" as CourseId;
 
     it("17. starting chapter 6 explicitly prioritizes chapter 6 over chapter 1 in daily plan", async () => {
       // 1. Seed chapter 6 with two lessons
@@ -803,6 +804,107 @@ describe("Daily Study Planner API (Phase 3)", () => {
       // Both lesson 12.2 and lesson 6.2 should be present
       expect(suggestedLessonIds).toContain(l12_2);
       expect(suggestedLessonIds).toContain(l6_2);
+    });
+  });
+
+  describe("Daily Study Planner Preferences API", () => {
+    it("19. persists dailyTargetMinutes via PUT /v1/study/daily-plan/preferences without altering past plans", async () => {
+      const currentUser = await userStore.findByEmail(testUser.email);
+      const yesterdayPlan = await dailyPlanStore.createPlanWithTasks(
+        {
+          id: "past-plan-1",
+          userId: currentUser!.id,
+          planDate: "2020-01-01",
+          status: "completed",
+          targetDurationMinutes: 45,
+          completedDurationMinutes: 45,
+        },
+        [],
+      );
+
+      const putRes = await app.inject({
+        method: "PUT",
+        url: "/v1/study/daily-plan/preferences",
+        headers: {
+          cookie: sessionCookie,
+          "content-type": "application/json",
+        },
+        body: JSON.stringify({ dailyTargetMinutes: 30 }),
+      });
+      expect(putRes.statusCode).toBe(200);
+      expect(JSON.parse(putRes.payload).dailyTargetMinutes).toBe(30);
+
+      const getPrefRes = await app.inject({
+        method: "GET",
+        url: "/v1/study/daily-plan/preferences",
+        headers: { cookie: sessionCookie },
+      });
+      expect(getPrefRes.statusCode).toBe(200);
+      expect(JSON.parse(getPrefRes.payload).dailyTargetMinutes).toBe(30);
+
+      const planRes = await app.inject({
+        method: "GET",
+        url: "/v1/study/daily-plan",
+        headers: { cookie: sessionCookie },
+      });
+      expect(planRes.statusCode).toBe(200);
+      expect(JSON.parse(planRes.payload).plan.targetDurationMinutes).toBe(30);
+
+      const pastPlanAfter = await dailyPlanStore.findById(yesterdayPlan.plan.id);
+      expect(pastPlanAfter?.targetDurationMinutes).toBe(45);
+    });
+
+    it("20. validates dailyTargetMinutes bounds on PUT /v1/study/daily-plan/preferences", async () => {
+      const badRes = await app.inject({
+        method: "PUT",
+        url: "/v1/study/daily-plan/preferences",
+        headers: {
+          cookie: sessionCookie,
+          "content-type": "application/json",
+        },
+        body: JSON.stringify({ dailyTargetMinutes: 5 }),
+      });
+      expect(badRes.statusCode).toBe(400);
+    });
+
+    it("21. persists restDays (max 2) and returns weekly overview via GET /v1/study/daily-plan/weekly", async () => {
+      // Reject > 2 rest days
+      const tooManyRes = await app.inject({
+        method: "PUT",
+        url: "/v1/study/daily-plan/preferences",
+        headers: {
+          cookie: sessionCookie,
+          "content-type": "application/json",
+        },
+        body: JSON.stringify({ restDays: [0, 3, 6] }),
+      });
+      expect(tooManyRes.statusCode).toBe(400);
+
+      // Save 2 rest days (Thu=5, Fri=6)
+      const okRes = await app.inject({
+        method: "PUT",
+        url: "/v1/study/daily-plan/preferences",
+        headers: {
+          cookie: sessionCookie,
+          "content-type": "application/json",
+        },
+        body: JSON.stringify({ restDays: [5, 6] }),
+      });
+      expect(okRes.statusCode).toBe(200);
+      expect(JSON.parse(okRes.payload).restDays).toEqual([5, 6]);
+
+      // Fetch weekly overview
+      const weeklyRes = await app.inject({
+        method: "GET",
+        url: "/v1/study/daily-plan/weekly?timezone=Asia/Tehran",
+        headers: { cookie: sessionCookie },
+      });
+      expect(weeklyRes.statusCode).toBe(200);
+      const weeklyJson = JSON.parse(weeklyRes.payload);
+      expect(weeklyJson.days).toHaveLength(7);
+      expect(weeklyJson.days[5].isRestDay).toBe(true);
+      expect(weeklyJson.days[6].isRestDay).toBe(true);
+      expect(weeklyJson.consistency).toBeDefined();
     });
   });
 });

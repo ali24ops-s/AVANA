@@ -1,5 +1,5 @@
 import React, { useState, useEffect, useMemo, useRef } from "react";
-import { useNavigate, useSearchParams } from "react-router-dom";
+import { useSearchParams } from "react-router-dom";
 import {
   Pill,
   Activity,
@@ -14,14 +14,16 @@ import {
   Loader2,
   ChevronDown,
   X,
+  Tag,
 } from "lucide-react";
 import { PocketPageHeader, PocketDiscoveryCard } from "../../components/pocket/index.js";
-import { Button, Input } from "../../components/ui/index.js";
+import { PocketFilterSelect } from "../../components/pocket/PocketFilterSelect.js";
+import { toPersianDigits } from "@avana/domain";
+import { Button } from "../../components/ui/index.js";
 import { usePocketDiscovery } from "../../hooks/usePocketDiscovery.js";
 import { usePocketSearch } from "../../hooks/usePocketSearch.js";
 import {
   type ClinicalSearchAggregateType,
-  type ClinicalPillarType,
   type DiscoverySortOption,
   type PocketDiscoveryItem,
   type PocketDiscoveryQueryParams,
@@ -45,14 +47,13 @@ const PAGE_LIMIT = 20;
 const PILLARS: Array<{
   type: ClinicalSearchAggregateType;
   label: string;
-  enLabel: string;
   icon: React.ComponentType<{ className?: string }>;
 }> = [
-  { type: "all", label: "همه", enLabel: "All", icon: Layers },
-  { type: "drug", label: "داروها", enLabel: "Drugs", icon: Pill },
-  { type: "disease", label: "بیماری‌ها", enLabel: "Diseases", icon: Activity },
-  { type: "treatment", label: "درمان‌ها", enLabel: "Treatments", icon: Stethoscope },
-  { type: "emergency", label: "اورژانس‌ها", enLabel: "Emergencies", icon: AlertTriangle },
+  { type: "all", label: "همه", icon: Layers },
+  { type: "drug", label: "داروها", icon: Pill },
+  { type: "disease", label: "بیماری‌ها", icon: Activity },
+  { type: "treatment", label: "درمان‌ها", icon: Stethoscope },
+  { type: "emergency", label: "اورژانس‌ها", icon: AlertTriangle },
 ];
 
 const SORT_OPTIONS: Array<{
@@ -65,7 +66,6 @@ const SORT_OPTIONS: Array<{
 ];
 
 export function PocketExplorerPage() {
-  const navigate = useNavigate();
   const [searchParams, setSearchParams] = useSearchParams();
 
   // Read URL search params
@@ -82,6 +82,8 @@ export function PocketExplorerPage() {
       ? (paramSort as DiscoverySortOption)
       : "recent";
 
+  const paramCategory = (searchParams.get("category") ?? "").trim();
+
   const cleanQ = cleanSearchQuery(paramQ);
   const isSearchMode = cleanQ.length > 0;
 
@@ -90,10 +92,16 @@ export function PocketExplorerPage() {
 
   const [selectedType, setSelectedType] = useState<ClinicalSearchAggregateType>(validParamType);
   const [selectedSort, setSelectedSort] = useState<DiscoverySortOption>(validParamSort);
+  const [selectedCategory, setSelectedCategory] = useState<string>(paramCategory);
+  const categoriesByPillarRef = useRef<Record<string, string[]>>({});
+  const [availableCategories, setAvailableCategories] = useState<string[]>([]);
 
   // Canonical Session Key & Filter Key
-  const currentSessionKey = buildExplorerSessionKey(paramQ, selectedType, selectedSort);
-  const currentFilterKey = `${selectedType}:${selectedSort}:${PAGE_LIMIT}${cleanQ ? `:${cleanQ}` : ""}`;
+  const baseSessionKey = buildExplorerSessionKey(paramQ, selectedType, selectedSort);
+  const currentSessionKey = selectedCategory
+    ? `${baseSessionKey}:cat=${selectedCategory}`
+    : baseSessionKey;
+  const currentFilterKey = `${selectedType}:${selectedSort}:${PAGE_LIMIT}${cleanQ ? `:${cleanQ}` : ""}${selectedCategory ? `:cat=${selectedCategory}` : ""}`;
 
   // Synchronous mount hydration from explorerSessionCache
   const initialSession = getExplorerSession(currentSessionKey);
@@ -151,6 +159,17 @@ export function PocketExplorerPage() {
     }
   }, [paramQ]);
 
+  useEffect(() => {
+    if (paramCategory !== selectedCategory) {
+      setSelectedCategory(paramCategory);
+      setOffset(0);
+      setAccumulatedItems([]);
+      setLoadedFilterKey("");
+      setServerTotal(undefined);
+      setServerHasMore(false);
+    }
+  }, [paramCategory, selectedCategory]);
+
   // Hook Branching: Search Mode vs Discovery Mode
   const searchQueryHook = usePocketSearch(
     {
@@ -164,10 +183,11 @@ export function PocketExplorerPage() {
 
   const discoveryQueryParams: PocketDiscoveryQueryParams = useMemo(() => ({
     type: selectedType,
+    category: selectedCategory || undefined,
     sort: selectedSort,
     limit: PAGE_LIMIT,
     offset,
-  }), [selectedType, selectedSort, offset]);
+  }), [selectedType, selectedCategory, selectedSort, offset]);
 
   const discoveryHook = usePocketDiscovery(
     discoveryQueryParams,
@@ -204,6 +224,23 @@ export function PocketExplorerPage() {
 
     setServerTotal(activeData.total);
     setServerHasMore(activeData.hasMore);
+
+    if (!isSearchMode && !selectedCategory && "items" in activeData) {
+      const cats = Array.from(
+        new Set(
+          (activeData.items as PocketDiscoveryItem[])
+            .map((item) => item.category?.trim())
+            .filter((c): c is string => Boolean(c)),
+        ),
+      );
+      if (cats.length > 0) {
+        const merged = Array.from(
+          new Set([...(categoriesByPillarRef.current[selectedType] ?? []), ...cats]),
+        );
+        categoriesByPillarRef.current[selectedType] = merged;
+        setAvailableCategories(merged);
+      }
+    }
 
     if (offset === 0) {
       setAccumulatedItems(activeData.items);
@@ -244,6 +281,8 @@ export function PocketExplorerPage() {
   const handlePillarChange = (newType: ClinicalSearchAggregateType) => {
     if (newType === selectedType) return;
     setSelectedType(newType);
+    setSelectedCategory("");
+    setAvailableCategories(categoriesByPillarRef.current[newType] ?? []);
     setOffset(0);
     setAccumulatedItems([]);
     setLoadedFilterKey("");
@@ -260,6 +299,34 @@ export function PocketExplorerPage() {
       nextParams.delete("type");
     } else {
       nextParams.set("type", newType);
+    }
+    nextParams.delete("category");
+    nextParams.delete("offset");
+    setSearchParams(nextParams);
+  };
+
+  // Category filter change handler
+  const handleCategoryChange = (newCategory: string) => {
+    const trimmed = newCategory.trim();
+    if (trimmed === selectedCategory) return;
+    setSelectedCategory(trimmed);
+    setOffset(0);
+    setAccumulatedItems([]);
+    setLoadedFilterKey("");
+    setServerTotal(undefined);
+    setServerHasMore(false);
+
+    const baseKey = buildExplorerSessionKey(paramQ, selectedType, selectedSort);
+    const nextSessionKey = trimmed ? `${baseKey}:cat=${trimmed}` : baseKey;
+    activeSessionKeyRef.current = nextSessionKey;
+    const { generation } = startExplorerSession(nextSessionKey);
+    sessionGenerationRef.current = generation;
+
+    const nextParams = new URLSearchParams(searchParams);
+    if (trimmed) {
+      nextParams.set("category", trimmed);
+    } else {
+      nextParams.delete("category");
     }
     nextParams.delete("offset");
     setSearchParams(nextParams);
@@ -346,22 +413,6 @@ export function PocketExplorerPage() {
     setOffset(nextOffset);
   };
 
-  // Quick direct UUID lookup state
-  const [identifierInput, setIdentifierInput] = useState("");
-  const [identifierType, setIdentifierType] = useState<ClinicalPillarType>("drug");
-  const [lookupError, setLookupError] = useState<string | null>(null);
-
-  const handleDirectLookup = (e: React.FormEvent) => {
-    e.preventDefault();
-    const trimmed = identifierInput.trim();
-    if (!trimmed) {
-      setLookupError("لطفاً شناسه یکتای موجودیت (UUID) را وارد نمایید.");
-      return;
-    }
-    setLookupError(null);
-    navigate(`/pocket/${identifierType}/${trimmed}`);
-  };
-
   // State calculations
   const isInitialOrFilterLoading =
     (isLoading && offset === 0) || (isFetching && accumulatedItems.length === 0) || isFilterKeyStale;
@@ -375,7 +426,14 @@ export function PocketExplorerPage() {
     <div className="max-w-6xl mx-auto px-4 py-6" dir="rtl">
       {/* Page Header */}
       <PocketPageHeader
-        title="کاوشگر بالینی (Clinical Explorer)"
+        title={
+          <>
+            کاوشگر بالینی{" "}
+            <bdi dir="ltr" className="inline-block [unicode-bidi:isolate]">
+              (Clinical Explorer)
+            </bdi>
+          </>
+        }
         subtitle="مرور ساختاریافته پایگاه دانش بالینی در چهار رکن پزشکی و کشف موجودیت‌های علمی معتبر."
         breadcrumbs={[
           { label: "خانه پاکت", to: "/pocket" },
@@ -399,8 +457,10 @@ export function PocketExplorerPage() {
               type="text"
               value={searchQueryInput}
               onChange={(e) => setSearchQueryInput(e.target.value)}
-              placeholder="جستجو در تمام ارکان بالینی (مثلاً: آتورواستاتین، فشار خون، تریاژ)..."
-              className="w-full pl-10 pr-10 py-2.5 rounded-[12px] bg-[var(--color-surface)] border border-[var(--color-border)] text-sm text-[var(--color-text-primary)] placeholder-[var(--color-text-muted)] focus:outline-none focus:border-[#008080] shadow-xs"
+              placeholder="جستجو در ارکان بالینی..."
+              className={`w-full ${
+                searchQueryInput ? "pl-10" : "pl-3"
+              } pr-10 py-2.5 rounded-[12px] bg-[var(--color-surface)] border border-[var(--color-border)] text-sm text-[var(--color-text-primary)] placeholder-[var(--color-text-muted)] focus:outline-none focus:border-[#008080] shadow-xs`}
               data-testid="explorer-search-input"
             />
             {searchQueryInput && (
@@ -430,7 +490,7 @@ export function PocketExplorerPage() {
       <div className="mb-6">
         <div
           aria-label="ستون‌های بالینی"
-          className="flex items-center gap-2 overflow-x-auto pb-2 border-b border-[var(--color-border)] no-scrollbar"
+          className="flex flex-wrap lg:flex-nowrap items-center gap-2 lg:overflow-x-auto pb-2 border-b border-[var(--color-border)] [scrollbar-width:none] [&::-webkit-scrollbar]:hidden"
         >
           {PILLARS.map((p) => {
             const Icon = p.icon;
@@ -441,7 +501,7 @@ export function PocketExplorerPage() {
                 type="button"
                 aria-pressed={isSelected}
                 onClick={() => handlePillarChange(p.type)}
-                className={`min-h-[44px] px-4 py-2.5 rounded-[12px] text-xs font-semibold inline-flex items-center gap-2 shrink-0 border transition-all ${
+                className={`min-h-[40px] sm:min-h-[44px] px-3 sm:px-4 py-2 sm:py-2.5 rounded-[12px] text-xs font-semibold inline-flex items-center gap-1.5 sm:gap-2 shrink-0 border transition-all ${
                   isSelected
                     ? "bg-[#008080] text-white border-[#008080] shadow-xs"
                     : "bg-[var(--color-surface)] text-[var(--color-text-secondary)] border-[var(--color-border)] hover:border-slate-300 dark:hover:border-slate-700"
@@ -449,14 +509,6 @@ export function PocketExplorerPage() {
               >
                 <Icon className="w-4 h-4 shrink-0" />
                 <span>{p.label}</span>
-                <span
-                  className={`text-[11px] font-mono ${
-                    isSelected ? "text-teal-100" : "text-slate-400"
-                  }`}
-                  dir="ltr"
-                >
-                  ({p.enLabel})
-                </span>
               </button>
             );
           })}
@@ -470,12 +522,12 @@ export function PocketExplorerPage() {
           {hasValidTotal && !isInitialOrFilterLoading ? (
             <div className="inline-flex items-center gap-1.5 bg-slate-100 dark:bg-slate-800/80 px-3 py-1.5 rounded-full border border-[var(--color-border)] font-medium">
               <span>نمایش</span>
-              <strong className="font-bold text-[var(--color-text-primary)] font-mono">
-                {accumulatedItems.length}
+              <strong className="font-bold text-[var(--color-text-primary)]">
+                {toPersianDigits(accumulatedItems.length)}
               </strong>
               <span>از</span>
-              <strong className="font-bold text-[var(--color-text-primary)] font-mono">
-                {effectiveTotal}
+              <strong className="font-bold text-[var(--color-text-primary)]">
+                {toPersianDigits(effectiveTotal)}
               </strong>
               <span>موجودیت بالینی</span>
             </div>
@@ -490,28 +542,48 @@ export function PocketExplorerPage() {
           )}
         </div>
 
-        {/* Sort Controls (Enabled in Discovery Mode, or informative in Search) */}
+        {/* Category & Sort Controls (Enabled in Discovery Mode) */}
         {!isSearchMode && (
-          <div className="flex items-center gap-2">
-            <label
-              htmlFor="discovery-sort-select"
-              className="text-xs text-[var(--color-text-secondary)] font-medium shrink-0 flex items-center gap-1"
-            >
-              <ArrowUpDown className="w-3.5 h-3.5 text-[#008080]" />
-              <span>مرتب‌سازی:</span>
-            </label>
-            <select
-              id="discovery-sort-select"
-              value={selectedSort}
-              onChange={(e) => handleSortChange(e.target.value as DiscoverySortOption)}
-              className="text-xs h-9 px-3 rounded-[10px] bg-[var(--color-surface)] border border-[var(--color-border)] text-[var(--color-text-primary)] font-medium focus:outline-none focus:ring-1 focus:ring-[#008080] shadow-xs cursor-pointer"
-            >
-              {SORT_OPTIONS.map((opt) => (
-                <option key={opt.value} value={opt.value}>
-                  {opt.label}
-                </option>
-              ))}
-            </select>
+          <div className="flex flex-col sm:flex-row sm:items-center gap-2.5 sm:gap-3 w-full sm:w-auto">
+            {availableCategories.length > 0 && (
+              <div className="flex items-center gap-2 w-full sm:w-auto">
+                <label
+                  htmlFor="discovery-category-select"
+                  className="text-xs text-[var(--color-text-secondary)] font-medium shrink-0 flex items-center gap-1"
+                >
+                  <Tag className="w-3.5 h-3.5 text-[#008080]" />
+                  <span>دسته‌بندی:</span>
+                </label>
+                <PocketFilterSelect
+                  id="discovery-category-select"
+                  testId="discovery-category-select"
+                  value={selectedCategory}
+                  onChange={handleCategoryChange}
+                  className="flex-1 sm:flex-initial"
+                  options={[
+                    { value: "", label: "همه دسته‌بندی‌ها" },
+                    ...availableCategories.map((cat) => ({ value: cat, label: cat })),
+                  ]}
+                />
+              </div>
+            )}
+
+            <div className="flex items-center gap-2 w-full sm:w-auto">
+              <label
+                htmlFor="discovery-sort-select"
+                className="text-xs text-[var(--color-text-secondary)] font-medium shrink-0 flex items-center gap-1"
+              >
+                <ArrowUpDown className="w-3.5 h-3.5 text-[#008080]" />
+                <span>مرتب‌سازی:</span>
+              </label>
+              <PocketFilterSelect
+                id="discovery-sort-select"
+                value={selectedSort}
+                onChange={(val) => handleSortChange(val as DiscoverySortOption)}
+                className="flex-1 sm:flex-initial"
+                options={SORT_OPTIONS}
+              />
+            </div>
           </div>
         )}
       </div>
@@ -653,65 +725,6 @@ export function PocketExplorerPage() {
           )}
         </div>
       )}
-
-      {/* Direct UUID Lookup */}
-      <details className="mt-8 rounded-[16px] bg-[var(--color-surface)] border border-[var(--color-border)] p-5 text-xs group shadow-xs">
-        <summary className="font-semibold text-[var(--color-text-secondary)] cursor-pointer hover:text-[#008080] transition-colors flex items-center justify-between">
-          <span className="flex items-center gap-2">
-            <Search className="w-4 h-4 text-[#008080]" />
-            <span>استعلام مستقیم با شناسه یکتا (Direct UUID Lookup)</span>
-          </span>
-          <span className="text-[11px] text-[var(--color-text-muted)] group-open:rotate-180 transition-transform">
-            ▼
-          </span>
-        </summary>
-        <div className="pt-4 mt-3 border-t border-[var(--color-border)]">
-          <p className="text-xs text-[var(--color-text-secondary)] leading-relaxed mb-4">
-            اگر شناسه یکتا (UUID) یک موجودیت بالینی را در دست دارید، می‌توانید مستقیماً به شناسنامه علمی و بیانیه‌های تاییدشده آن دسترسی پیدا کنید.
-          </p>
-          <form
-            onSubmit={handleDirectLookup}
-            className="flex flex-col sm:flex-row items-stretch sm:items-center gap-3"
-          >
-            <div className="w-full sm:w-36">
-              <select
-                value={identifierType}
-                onChange={(e) => setIdentifierType(e.target.value as ClinicalPillarType)}
-                className="w-full text-xs h-11 px-3 rounded-[10px] bg-[var(--color-surface)] border border-[var(--color-border)] text-[var(--color-text-primary)] font-medium focus:outline-none focus:ring-1 focus:ring-[#008080]"
-              >
-                <option value="drug">داروها</option>
-                <option value="disease">بیماری‌ها</option>
-                <option value="treatment">درمان‌ها</option>
-                <option value="emergency">اورژانس‌ها</option>
-              </select>
-            </div>
-            <div className="flex-1">
-              <Input
-                type="text"
-                placeholder="مثال: c8b0a514-4fb9-4f80-b747-91f1a5ff6818"
-                value={identifierInput}
-                onChange={(e) => {
-                  setIdentifierInput(e.target.value);
-                  if (lookupError) setLookupError(null);
-                }}
-                className="font-mono text-xs h-11"
-              />
-            </div>
-            <Button
-              type="submit"
-              variant="primary"
-              className="h-11 px-6 font-semibold shrink-0"
-            >
-              استعلام سند
-            </Button>
-          </form>
-          {lookupError && (
-            <p className="text-xs text-rose-600 dark:text-rose-400 mt-2 font-medium">
-              {lookupError}
-            </p>
-          )}
-        </div>
-      </details>
     </div>
   );
 }

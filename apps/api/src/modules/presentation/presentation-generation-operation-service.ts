@@ -34,6 +34,7 @@ export interface ExecuteSlideGenerationParams {
   nextSlideTitle?: string | null;
   allSlidesOutline?: Array<{ slideIndex: number; title: string | null }>;
   coveredKeyConcepts?: string[];
+  pinnedModel?: string;
   onSnapshotNeeded?: () => Promise<void>;
 }
 
@@ -53,6 +54,11 @@ export interface StaleOperationRecoveryStats {
 }
 
 export class PresentationGenerationOperationService {
+  private readonly inProcessBatchPins = new Map<
+    string,
+    { pinnedModel?: string; lockToken?: string; lockExpiresAtMs: number }
+  >();
+
   constructor(
     private readonly operationStore: PresentationGenerationOperationStore,
     private readonly slideStore: PresentationSlideStore,
@@ -60,6 +66,87 @@ export class PresentationGenerationOperationService {
     private readonly walletService?: WalletService,
     private readonly layoutService?: PresentationLayoutService,
   ) {}
+
+  private async acquireBatchSlot(
+    batchId: PresentationBatchId,
+    projectId: PresentationProjectId,
+    userId: Actor["userId"],
+    leaseSeconds = 120,
+  ): Promise<{ role: "pinned"; model: string } | { role: "leader"; lockToken: string } | { role: "wait" }> {
+    if (typeof this.operationStore.acquireBatchModelSlot === "function") {
+      return await this.operationStore.acquireBatchModelSlot({
+        batchId,
+        projectId,
+        userId,
+        leaseSeconds,
+      });
+    }
+
+    const nowMs = Date.now();
+    const entry = this.inProcessBatchPins.get(batchId);
+    if (entry?.pinnedModel) {
+      return { role: "pinned", model: entry.pinnedModel };
+    }
+    if (entry?.lockToken && entry.lockExpiresAtMs > nowMs) {
+      return { role: "wait" };
+    }
+    const lockToken = randomUUID();
+    this.inProcessBatchPins.set(batchId, {
+      lockToken,
+      lockExpiresAtMs: nowMs + leaseSeconds * 1000,
+    });
+    return { role: "leader", lockToken };
+  }
+
+  private async pinBatchModelDurable(
+    batchId: PresentationBatchId,
+    projectId: PresentationProjectId,
+    userId: Actor["userId"],
+    model: string,
+    lockToken?: string,
+  ): Promise<string> {
+    const trimmed = model.trim();
+    if (!trimmed) return trimmed;
+    if (typeof this.operationStore.pinBatchModel === "function") {
+      return await this.operationStore.pinBatchModel({
+        batchId,
+        projectId,
+        userId,
+        model: trimmed,
+        lockToken,
+      });
+    }
+
+    const entry = this.inProcessBatchPins.get(batchId);
+    if (entry?.pinnedModel) {
+      return entry.pinnedModel;
+    }
+    if (lockToken && entry?.lockToken && entry.lockToken !== lockToken) {
+      throw new DomainError(
+        "conflict",
+        "قفل انتخاب مدل این دسته توسط پردازشگر دیگری تصاحب شده است.",
+      );
+    }
+    this.inProcessBatchPins.set(batchId, {
+      pinnedModel: trimmed,
+      lockExpiresAtMs: 0,
+    });
+    return trimmed;
+  }
+
+  private async releaseBatchLock(
+    batchId: PresentationBatchId,
+    lockToken: string,
+  ): Promise<void> {
+    if (typeof this.operationStore.releaseBatchModelLock === "function") {
+      await this.operationStore.releaseBatchModelLock(batchId, lockToken);
+      return;
+    }
+    const entry = this.inProcessBatchPins.get(batchId);
+    if (entry && !entry.pinnedModel && entry.lockToken === lockToken) {
+      this.inProcessBatchPins.set(batchId, { lockExpiresAtMs: 0 });
+    }
+  }
 
   /**
    * Executes slide generation with complete financial lifecycle management:
@@ -163,7 +250,76 @@ export class PresentationGenerationOperationService {
       }
     }
 
-    // STEP 5: Invoke Gemini Generation
+    // STEP 5: Resolve durable pinned model atomically at batchId level (or single-slide retry) & invoke Gemini
+    let resolvedPinnedModel =
+      typeof params.pinnedModel === "string" && params.pinnedModel.trim().length > 0
+        ? params.pinnedModel.trim()
+        : undefined;
+    let isBatchModelLeader = false;
+    let batchLockToken: string | undefined;
+
+    if (resolvedPinnedModel && batchId) {
+      resolvedPinnedModel = await this.pinBatchModelDurable(
+        batchId,
+        projectId,
+        actor.userId,
+        resolvedPinnedModel,
+      );
+    } else if (!resolvedPinnedModel && batchId) {
+      const waitDeadline = Date.now() + 60_000;
+      while (Date.now() < waitDeadline) {
+        const slot = await this.acquireBatchSlot(batchId, projectId, actor.userId, 120);
+        if (slot.role === "pinned") {
+          resolvedPinnedModel = slot.model;
+          break;
+        }
+        if (slot.role === "leader") {
+          batchLockToken = slot.lockToken;
+          try {
+            const projectSlides = await this.slideStore.findByProjectId(projectId);
+            const batchPinned = projectSlides.find(
+              (s) =>
+                s.extractionMetadata?.pinnedBatchId === batchId &&
+                typeof s.extractionMetadata?.pinnedModel === "string" &&
+                s.extractionMetadata.pinnedModel.trim().length > 0,
+            );
+            if (batchPinned) {
+              resolvedPinnedModel = await this.pinBatchModelDurable(
+                batchId,
+                projectId,
+                actor.userId,
+                String(batchPinned.extractionMetadata.pinnedModel).trim(),
+                batchLockToken,
+              );
+            } else {
+              isBatchModelLeader = true;
+            }
+          } catch (lookupErr) {
+            isBatchModelLeader = true;
+            void lookupErr;
+          }
+          break;
+        }
+        await new Promise((resolve) => setTimeout(resolve, 50));
+      }
+      if (!resolvedPinnedModel && !isBatchModelLeader) {
+        throw new DomainError(
+          "service_unavailable",
+          "زمان انتظار برای قفل انتخاب مدل دسته به پایان رسید.",
+        );
+      }
+    } else if (
+      !resolvedPinnedModel &&
+      !batchId &&
+      typeof slide.extractionMetadata?.pinnedModel === "string" &&
+      slide.extractionMetadata.pinnedModel.trim().length > 0 &&
+      (slide.extractionMetadata?.generationStatus === "failed" ||
+        slide.extractionMetadata?.generationStatus === "needs_review" ||
+        slide.extractionMetadata?.generationStatus === "generating")
+    ) {
+      resolvedPinnedModel = slide.extractionMetadata.pinnedModel.trim();
+    }
+
     try {
       const generationResult = await this.generationService.generateSlide({
         actor,
@@ -174,10 +330,24 @@ export class PresentationGenerationOperationService {
         nextSlideTitle: params.nextSlideTitle,
         allSlidesOutline: params.allSlidesOutline,
         coveredKeyConcepts: params.coveredKeyConcepts,
+        pinnedModel: resolvedPinnedModel,
+        batchId,
+        onModelResolved: async (actualModel: string) => {
+          if (batchId && !resolvedPinnedModel) {
+            resolvedPinnedModel = await this.pinBatchModelDurable(
+              batchId,
+              projectId,
+              actor.userId,
+              actualModel,
+              batchLockToken,
+            );
+            isBatchModelLeader = false;
+          }
+        },
       });
 
       if (generationResult.status === "accepted") {
-        // STEP 6: Success Path — Persist content and payment info
+        // STEP 6: Success Path — Persist content, pinned model, and payment info
         const nowIso = new Date().toISOString();
         const finalPaymentTxId = isAlreadyPaid
           ? slide.paymentTransactionId
@@ -192,6 +362,9 @@ export class PresentationGenerationOperationService {
             generationStatus: "accepted",
             lastError: null,
             speechContent: generationResult.speechContent,
+            model: generationResult.model,
+            pinnedModel: generationResult.model,
+            ...(batchId ? { pinnedBatchId: batchId } : {}),
           },
         });
 
@@ -229,6 +402,10 @@ export class PresentationGenerationOperationService {
         );
       }
     } catch (genErr) {
+      if (isBatchModelLeader && batchId && batchLockToken && !resolvedPinnedModel) {
+        await this.releaseBatchLock(batchId, batchLockToken).catch(() => {});
+      }
+
       // STEP 7: Failure Path — Automatic Idempotent Refund
       const errMsg = genErr instanceof Error ? genErr.message : String(genErr);
 
@@ -277,13 +454,24 @@ export class PresentationGenerationOperationService {
         }).catch(() => {});
       }
 
-      // Mark slide as failed
+      // Mark slide as failed while preserving any pinnedModel / pinnedBatchId for retries
+      const failedMetadata: Record<string, unknown> = {
+        ...(slide.extractionMetadata || {}),
+        generationStatus: "failed",
+        lastError: errMsg,
+      };
+      if (resolvedPinnedModel) {
+        failedMetadata.pinnedModel = resolvedPinnedModel;
+        if (batchId) {
+          failedMetadata.pinnedBatchId = batchId;
+        }
+      } else if (batchId && failedMetadata.pinnedBatchId !== batchId) {
+        delete failedMetadata.pinnedModel;
+        delete failedMetadata.pinnedBatchId;
+      }
+
       await this.slideStore.updateSlide(slideId, projectId, {
-        extractionMetadata: {
-          ...(slide.extractionMetadata || {}),
-          generationStatus: "failed",
-          lastError: errMsg,
-        },
+        extractionMetadata: failedMetadata,
         paymentTransactionId: isAlreadyPaid ? slide.paymentTransactionId : null,
         paidAt: isAlreadyPaid ? slide.paidAt : null,
       }).catch(() => {});

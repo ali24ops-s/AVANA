@@ -458,6 +458,11 @@ export function buildSessionBlueprintPayload(blueprint: ContentPlan["sessions"][
 // Service
 // ---------------------------------------------------------------------------
 
+export interface GeminiBatchConfig {
+  enabled: boolean;
+  batchSize: number;
+}
+
 export class GenerationService {
   private readonly chunkRecordStore: GenerationChunkStore;
   private readonly generationJobStore?: GenerationJobStore;
@@ -472,6 +477,7 @@ export class GenerationService {
   private readonly entitlementService?: EntitlementService;
   private questionPatternStore?: QuestionPatternStore;
   private sourcePackStore?: SourcePackStore;
+  private geminiBatchConfig: GeminiBatchConfig;
 
   constructor(
     private readonly generatedContentStore: GeneratedContentStore,
@@ -500,7 +506,17 @@ export class GenerationService {
     pricingConfig?: ModelPricingConfig,
     referencePricingProvider?: () => Promise<ReferencePricingBaseline>,
     entitlementService?: EntitlementService,
+    geminiBatchConfig?: Partial<GeminiBatchConfig>,
   ) {
+    const envBatchEnabled = process.env.GEMINI_BATCH_GENERATION_ENABLED === "true";
+    const envBatchSize = Number(process.env.GEMINI_BATCH_SIZE);
+    const rawBatchSize =
+      geminiBatchConfig?.batchSize ??
+      (Number.isFinite(envBatchSize) && envBatchSize > 0 ? envBatchSize : 3);
+    this.geminiBatchConfig = {
+      enabled: geminiBatchConfig?.enabled ?? envBatchEnabled,
+      batchSize: Math.max(1, Math.min(5, Math.floor(rawBatchSize))),
+    };
     this.pricingConfig = pricingConfig;
     this.referencePricingProvider = referencePricingProvider;
     this.entitlementService = entitlementService;
@@ -655,6 +671,30 @@ export class GenerationService {
     }
 
     return fullActor;
+  }
+
+  public setGeminiBatchConfig(config: Partial<GeminiBatchConfig>): void {
+    if (typeof config.enabled === "boolean") {
+      this.geminiBatchConfig.enabled = config.enabled;
+    }
+    if (typeof config.batchSize === "number" && Number.isFinite(config.batchSize) && config.batchSize > 0) {
+      this.geminiBatchConfig.batchSize = Math.max(1, Math.min(5, Math.floor(config.batchSize)));
+    }
+  }
+
+  private isGeminiBatchEnabled(): boolean {
+    return (
+      !isDeepSeekProvider(this.gateway) &&
+      (this.gateway.provider === "gemini" || this.gateway.provider === "mock") &&
+      this.geminiBatchConfig.enabled
+    );
+  }
+
+  private isBatchCancellationError(err: unknown): boolean {
+    if (err instanceof DomainError && (err.code === "conflict" || err.code === "not_found")) {
+      return err.message.includes("لغو") || err.message.includes("cancel");
+    }
+    return err instanceof Error && err.name === "AbortError";
   }
 
   /**
@@ -1031,6 +1071,7 @@ export class GenerationService {
           );
           const completion = await this.gateway.complete({
             promptVersion,
+            routeKey: "generation.planning",
             messages: [
               {
                 role: "system",
@@ -1267,6 +1308,82 @@ export class GenerationService {
    * independently in a dedicated API/Model call.
    * Each call receives ONLY the blueprint and relevant source chunks for that specific session.
    */
+  private buildStageModelPinKey(
+    stage: "lesson" | "flashcard" | "quiz",
+    jobId?: string,
+  ): string {
+    const trimmedJobId = typeof jobId === "string" ? jobId.trim() : "";
+    return trimmedJobId.length > 0
+      ? `stage_model_pin:${stage}:${trimmedJobId}`
+      : `stage_model_pin:${stage}`;
+  }
+
+  private async loadPinnedStageModel(
+    documentId: DocumentId,
+    organizationId: OrganizationId,
+    stage: "lesson" | "flashcard" | "quiz",
+    jobId?: string,
+  ): Promise<string | undefined> {
+    if (typeof this.chunkRecordStore?.findByDocumentAndKey !== "function") {
+      return undefined;
+    }
+    const pinKey = this.buildStageModelPinKey(stage, jobId);
+    const existing = await this.chunkRecordStore.findByDocumentAndKey(
+      documentId,
+      pinKey,
+      organizationId,
+    );
+    const payload = existing?.payload as { model?: unknown } | null | undefined;
+    return typeof payload?.model === "string" && payload.model.trim().length > 0
+      ? payload.model.trim()
+      : undefined;
+  }
+
+  private async persistPinnedStageModel(
+    documentId: DocumentId,
+    organizationId: OrganizationId,
+    courseId: CourseId | null | undefined,
+    stage: "lesson" | "flashcard" | "quiz",
+    model: string,
+    jobId?: string,
+  ): Promise<void> {
+    if (typeof this.chunkRecordStore?.upsert !== "function" || !model.trim()) {
+      return;
+    }
+    const pinKey = this.buildStageModelPinKey(stage, jobId);
+    if (typeof this.chunkRecordStore.findByDocumentAndKey === "function") {
+      const existing = await this.chunkRecordStore.findByDocumentAndKey(
+        documentId,
+        pinKey,
+        organizationId,
+      );
+      const existingPayload = existing?.payload as { model?: unknown } | null | undefined;
+      if (typeof existingPayload?.model === "string" && existingPayload.model.trim().length > 0) {
+        return;
+      }
+    }
+    const now = new Date().toISOString();
+    await this.chunkRecordStore.upsert({
+      id: randomUUID(),
+      organizationId,
+      documentId,
+      courseId: courseId ?? null,
+      stage,
+      chunkIndex: 999999,
+      chunkKey: pinKey,
+      status: "completed",
+      payload: {
+        model: model.trim(),
+        ...(jobId ? { jobId } : {}),
+        pinnedAt: now,
+      },
+      attempts: 1,
+      createdAt: now,
+      updatedAt: now,
+      completedAt: now,
+    });
+  }
+
   private async generateSessionsBatched(
     doc: DocumentRecord,
     sessionBlueprints: ContentPlan["sessions"],
@@ -1296,6 +1413,12 @@ export class GenerationService {
       citationChunkIds: string[];
     }> = [];
     const totalUsage = { inputTokens: 0, outputTokens: 0 };
+    let pinnedStageModel = await this.loadPinnedStageModel(
+      documentId,
+      organizationId,
+      "lesson",
+      jobId,
+    );
 
     await this.progressService.startStage(
       documentId,
@@ -1304,11 +1427,12 @@ export class GenerationService {
       sessionBlueprints.length,
     );
 
-    if (isDeepSeekProvider(this.gateway)) {
+    const isGeminiBatch = this.isGeminiBatchEnabled();
+    if (isDeepSeekProvider(this.gateway) || isGeminiBatch) {
       // -----------------------------------------------------------------------
-      // DeepSeek Batch Processing (batchSize = 3)
+      // Batch Processing (DeepSeek or Feature-Flagged Gemini, batchSize = 3)
       // -----------------------------------------------------------------------
-      const BATCH_SIZE = 3;
+      const BATCH_SIZE = isGeminiBatch ? this.geminiBatchConfig.batchSize : 3;
       for (let batchStart = 0; batchStart < sessionBlueprints.length; batchStart += BATCH_SIZE) {
         await this.checkCancellation(jobId, organizationId, documentId);
         const batchBlueprints = sessionBlueprints.slice(batchStart, batchStart + BATCH_SIZE);
@@ -1458,66 +1582,133 @@ export class GenerationService {
           `[generation-service] Stage 2: Generating DeepSeek Batch (${validPendingItems.length} lessons: ${validPendingItems.map((v) => `"${v.blueprint.title}"`).join(", ")})...\n`,
         );
 
-        const batchResult = await this.executeWithChunkRetry(
-          batchKey,
-          async () => {
-            const completion = await this.gateway.complete({
-              promptVersion,
-              messages: [
-                {
-                  role: "system",
-                  content: LESSON_GENERATION_SYSTEM_PROMPT,
-                },
-                { role: "user", content: batchPrompt },
-              ],
-              jsonSchema: { type: "lesson_batch" },
-              correlationId,
+        let batchResult:
+          | {
+              results: Array<{
+                sessionIndex?: number;
+                index?: number;
+                sessionTitle?: string;
+                title?: string;
+                contentMarkdown?: string;
+                citationChunkIds?: string[];
+              }>;
+              usage: { inputTokens: number; outputTokens: number };
+            }
+          | undefined;
+
+        try {
+          batchResult = await this.executeWithChunkRetry(
+            batchKey,
+            async () => {
+              const completion = await this.gateway.complete({
+                promptVersion,
+                routeKey: "generation.lesson",
+                model: pinnedStageModel,
+                disableModelFallback: Boolean(pinnedStageModel),
+                messages: [
+                  {
+                    role: "system",
+                    content: LESSON_GENERATION_SYSTEM_PROMPT,
+                  },
+                  { role: "user", content: batchPrompt },
+                ],
+                jsonSchema: { type: isGeminiBatch ? "sessions_batch" : "lesson_batch" },
+                correlationId,
+                organizationId,
+                documentId,
+                stage: "lesson",
+              });
+              if (!pinnedStageModel && completion.model) {
+                pinnedStageModel = completion.model;
+                await this.persistPinnedStageModel(
+                  documentId,
+                  organizationId,
+                  targetCourseId ?? doc.courseId,
+                  "lesson",
+                  completion.model,
+                  jobId,
+                );
+              }
+              await this.checkCancellation(jobId, organizationId, documentId);
+
+              if (
+                completion.finishReason === "length" ||
+                completion.finishReason === "MAX_TOKENS"
+              ) {
+                throw new DomainError(
+                  "unprocessable",
+                  "GEMINI_RESPONSE_TRUNCATED: Batch lesson response was truncated.",
+                );
+              }
+
+              const parsed = this.cleanAndParseJson<{
+                results?: Array<{
+                  sessionIndex?: number;
+                  index?: number;
+                  sessionTitle?: string;
+                  title?: string;
+                  contentMarkdown?: string;
+                  citationChunkIds?: string[];
+                }>;
+                sessions?: Array<{
+                  sessionIndex?: number;
+                  index?: number;
+                  sessionTitle?: string;
+                  title?: string;
+                  contentMarkdown?: string;
+                  citationChunkIds?: string[];
+                }>;
+              }>(completion.text, isGeminiBatch ? "sessions_batch" : "lesson_batch");
+
+              const rawResults = Array.isArray(parsed?.results)
+                ? parsed.results
+                : Array.isArray(parsed?.sessions)
+                  ? parsed.sessions
+                  : Array.isArray(parsed)
+                    ? (parsed as unknown[])
+                    : [];
+
+              return {
+                results: rawResults as Array<{
+                  sessionIndex?: number;
+                  index?: number;
+                  sessionTitle?: string;
+                  title?: string;
+                  contentMarkdown?: string;
+                  citationChunkIds?: string[];
+                }>,
+                usage: completion.usage,
+              };
+            },
+          );
+        } catch (batchErr) {
+          if (!isGeminiBatch || this.isBatchCancellationError(batchErr)) {
+            throw batchErr;
+          }
+          process.stderr.write(
+            `[generation-service] Stage 2 Gemini batch (${batchKey}) failed: ${batchErr instanceof Error ? batchErr.message : String(batchErr)}. Falling back to single-session generation for batch items.\n`,
+          );
+          const failedAt = new Date().toISOString();
+          for (const item of validPendingItems) {
+            await this.chunkRecordStore.upsert({
+              id: randomUUID(),
               organizationId,
               documentId,
+              courseId: targetCourseId ?? doc.courseId,
               stage: "lesson",
+              chunkIndex: item.blueprint.index,
+              chunkKey: `lesson:${item.blueprint.index}`,
+              status: "failed",
+              payload: null,
+              errorCode: "STAGE2_BATCH_FALLBACK",
+              errorMessage: batchErr instanceof Error ? batchErr.message : String(batchErr),
+              attempts: 1,
+              createdAt: failedAt,
+              updatedAt: failedAt,
             });
-            await this.checkCancellation(jobId, organizationId, documentId);
-
-            const parsed = this.cleanAndParseJson<{
-              results?: Array<{
-                sessionIndex?: number;
-                index?: number;
-                sessionTitle?: string;
-                title?: string;
-                contentMarkdown?: string;
-                citationChunkIds?: string[];
-              }>;
-              sessions?: Array<{
-                sessionIndex?: number;
-                index?: number;
-                sessionTitle?: string;
-                title?: string;
-                contentMarkdown?: string;
-                citationChunkIds?: string[];
-              }>;
-            }>(completion.text, "lesson_batch");
-
-            const rawResults = Array.isArray(parsed?.results)
-              ? parsed.results
-              : Array.isArray(parsed?.sessions)
-                ? parsed.sessions
-                : Array.isArray(parsed)
-                  ? (parsed as unknown[])
-                  : [];
-
-            return {
-              results: rawResults as Array<{
-                sessionIndex?: number;
-                index?: number;
-                sessionTitle?: string;
-                title?: string;
-                contentMarkdown?: string;
-                citationChunkIds?: string[];
-              }>,
-              usage: completion.usage,
-            };
-          },
-        );
+          }
+          continue;
+        }
 
         totalUsage.inputTokens += batchResult.usage.inputTokens;
         totalUsage.outputTokens += batchResult.usage.outputTokens;
@@ -1644,22 +1835,31 @@ export class GenerationService {
         .filter((b, i) => !generatedSessions[b.index] && !generatedSessions[i])
         .map((b) => b.index);
       if (missingLessonIndices.length > 0) {
-        throw new DomainError(
-          "unprocessable",
-          `DeepSeek batch generation failed to produce valid lessons for session indices: ${missingLessonIndices.join(", ")}`,
+        if (isGeminiBatch) {
+          process.stderr.write(
+            `[generation-service] Stage 2 Gemini batch falling back to single-session generation for indices: ${missingLessonIndices.join(", ")}\n`,
+          );
+          generatedSessions.length = 0;
+          totalUsage.inputTokens = 0;
+          totalUsage.outputTokens = 0;
+        } else {
+          throw new DomainError(
+            "unprocessable",
+            `DeepSeek batch generation failed to produce valid lessons for session indices: ${missingLessonIndices.join(", ")}`,
+          );
+        }
+      } else {
+        await this.progressService.completeStage(
+          documentId,
+          organizationId,
+          "lesson",
         );
+
+        return {
+          sessions: sessionBlueprints.map((b, i) => generatedSessions[b.index] || generatedSessions[i]),
+          usage: totalUsage,
+        };
       }
-
-      await this.progressService.completeStage(
-        documentId,
-        organizationId,
-        "lesson",
-      );
-
-      return {
-        sessions: sessionBlueprints.map((b, i) => generatedSessions[b.index] || generatedSessions[i]),
-        usage: totalUsage,
-      };
     }
 
     // -------------------------------------------------------------------------
@@ -1791,6 +1991,9 @@ export class GenerationService {
             );
             const completion = await this.gateway.complete({
               promptVersion,
+              routeKey: "generation.lesson",
+              model: pinnedStageModel,
+              disableModelFallback: Boolean(pinnedStageModel),
               messages: [
                 {
                   role: "system",
@@ -1804,6 +2007,17 @@ export class GenerationService {
               documentId,
               stage: "lesson",
             });
+            if (!pinnedStageModel && completion.model) {
+              pinnedStageModel = completion.model;
+              await this.persistPinnedStageModel(
+                documentId,
+                organizationId,
+                targetCourseId ?? doc.courseId,
+                "lesson",
+                completion.model,
+                jobId,
+              );
+            }
 
             process.stdout.write(
               `[GENERATION] provider_response_received: stage=lesson chunkKey=${chunkKey} correlationId=${correlationId} inputTokens=${completion.usage?.inputTokens ?? 0} outputTokens=${completion.usage?.outputTokens ?? 0}\n`,
@@ -2000,6 +2214,12 @@ export class GenerationService {
     >();
     const allCitations = new Set<string>();
     const totalUsage = { inputTokens: 0, outputTokens: 0 };
+    let pinnedStageModel = await this.loadPinnedStageModel(
+      documentId,
+      organizationId,
+      "flashcard",
+      jobId,
+    );
 
     await this.progressService.startStage(
       documentId,
@@ -2008,11 +2228,12 @@ export class GenerationService {
       sessionBlueprints.length,
     );
 
-    if (isDeepSeekProvider(this.gateway)) {
+    const isGeminiBatch = this.isGeminiBatchEnabled();
+    if (isDeepSeekProvider(this.gateway) || isGeminiBatch) {
       // -----------------------------------------------------------------------
-      // DeepSeek Batch Processing (batchSize = 3)
+      // Batch Processing (DeepSeek or Feature-Flagged Gemini, batchSize = 3)
       // -----------------------------------------------------------------------
-      const BATCH_SIZE = 3;
+      const BATCH_SIZE = isGeminiBatch ? this.geminiBatchConfig.batchSize : 3;
       for (let batchStart = 0; batchStart < sessionBlueprints.length; batchStart += BATCH_SIZE) {
         await this.checkCancellation(jobId, organizationId, documentId);
         const batchBlueprints = sessionBlueprints.slice(batchStart, batchStart + BATCH_SIZE);
@@ -2193,84 +2414,175 @@ export class GenerationService {
           `[generation-service] Stage 3: Generating DeepSeek Batch (${validPendingItems.length} session flashcard sets: ${validPendingItems.map((v) => `"${v.blueprint.title}"`).join(", ")})...\n`,
         );
 
-        const batchResult = await this.executeWithChunkRetry(
-          batchKey,
-          async () => {
-            const completion = await this.gateway.complete({
-              promptVersion,
-              messages: [
-                {
-                  role: "system",
-                  content: FLASHCARD_GENERATION_SYSTEM_PROMPT,
-                },
-                { role: "user", content: batchPrompt },
-              ],
-              jsonSchema: { type: "flashcards_batch" },
-              correlationId,
+        let batchResult:
+          | {
+              results: Array<{
+                sessionIndex?: number;
+                index?: number;
+                sessionTitle?: string;
+                title?: string;
+                cards?: Array<{
+                  sessionIndex?: number;
+                  question: string;
+                  answer: string;
+                  explanation?: string;
+                  cardType?: "definition" | "mechanism" | "comparison" | "key_fact" | "application" | "clinical_reasoning" | "cloze";
+                  difficulty?: "easy" | "medium" | "hard";
+                  citationChunkIds?: string[];
+                }>;
+                citationChunkIds?: string[];
+              }>;
+              usage: { inputTokens: number; outputTokens: number };
+            }
+          | undefined;
+
+        try {
+          batchResult = await this.executeWithChunkRetry(
+            batchKey,
+            async () => {
+              const completion = await this.gateway.complete({
+                promptVersion,
+                routeKey: "generation.flashcard",
+                model: pinnedStageModel,
+                disableModelFallback: Boolean(pinnedStageModel),
+                messages: [
+                  {
+                    role: "system",
+                    content: FLASHCARD_GENERATION_SYSTEM_PROMPT,
+                  },
+                  { role: "user", content: batchPrompt },
+                ],
+                jsonSchema: { type: "flashcards_batch" },
+                correlationId,
+                organizationId,
+                documentId,
+                stage: "flashcard",
+              });
+              if (!pinnedStageModel && completion.model) {
+                pinnedStageModel = completion.model;
+                await this.persistPinnedStageModel(
+                  documentId,
+                  organizationId,
+                  targetCourseId ?? doc.courseId,
+                  "flashcard",
+                  completion.model,
+                  jobId,
+                );
+              }
+              await this.checkCancellation(jobId, organizationId, documentId);
+
+              if (
+                completion.finishReason === "length" ||
+                completion.finishReason === "MAX_TOKENS"
+              ) {
+                throw new DomainError(
+                  "unprocessable",
+                  "GEMINI_RESPONSE_TRUNCATED: Batch flashcard response was truncated.",
+                );
+              }
+
+              const parsed = this.cleanAndParseJson<{
+                results?: Array<{
+                  sessionIndex?: number;
+                  index?: number;
+                  sessionTitle?: string;
+                  title?: string;
+                  cards?: Array<{
+                    sessionIndex?: number;
+                    question: string;
+                    answer: string;
+                    explanation?: string;
+                    cardType?: "definition" | "mechanism" | "comparison" | "key_fact" | "application" | "clinical_reasoning" | "cloze";
+                    difficulty?: "easy" | "medium" | "hard";
+                    citationChunkIds?: string[];
+                  }>;
+                  citationChunkIds?: string[];
+                }>;
+                cards?: Array<{
+                  sessionIndex?: number;
+                  question: string;
+                  answer: string;
+                  explanation?: string;
+                  cardType?: "definition" | "mechanism" | "comparison" | "key_fact" | "application" | "clinical_reasoning" | "cloze";
+                  difficulty?: "easy" | "medium" | "hard";
+                  citationChunkIds?: string[];
+                }>;
+                citationChunkIds?: string[];
+              }>(completion.text, "flashcards_batch");
+
+              let rawResults: unknown[];
+              if (Array.isArray(parsed?.results)) {
+                rawResults = parsed.results;
+              } else if (Array.isArray(parsed?.cards)) {
+                const grouped = new Map<number, typeof parsed.cards>();
+                const fallbackIdx = validPendingItems[0]?.blueprint.index ?? 0;
+                for (const card of parsed.cards) {
+                  const sIdx =
+                    typeof card.sessionIndex === "number" ? card.sessionIndex : fallbackIdx;
+                  const bucket = grouped.get(sIdx) ?? [];
+                  bucket.push(card);
+                  grouped.set(sIdx, bucket);
+                }
+                rawResults = Array.from(grouped.entries()).map(([sIdx, cards]) => ({
+                  sessionIndex: sIdx,
+                  cards,
+                  citationChunkIds: parsed.citationChunkIds,
+                }));
+              } else if (Array.isArray(parsed)) {
+                rawResults = parsed as unknown[];
+              } else {
+                rawResults = [];
+              }
+
+              return {
+                results: rawResults as Array<{
+                  sessionIndex?: number;
+                  index?: number;
+                  sessionTitle?: string;
+                  title?: string;
+                  cards?: Array<{
+                    sessionIndex?: number;
+                    question: string;
+                    answer: string;
+                    explanation?: string;
+                    cardType?: "definition" | "mechanism" | "comparison" | "key_fact" | "application" | "clinical_reasoning" | "cloze";
+                    difficulty?: "easy" | "medium" | "hard";
+                    citationChunkIds?: string[];
+                  }>;
+                  citationChunkIds?: string[];
+                }>,
+                usage: completion.usage,
+              };
+            },
+          );
+        } catch (batchErr) {
+          if (!isGeminiBatch || this.isBatchCancellationError(batchErr)) {
+            throw batchErr;
+          }
+          process.stderr.write(
+            `[generation-service] Stage 3 Gemini batch (${batchKey}) failed: ${batchErr instanceof Error ? batchErr.message : String(batchErr)}. Falling back to single-session generation for batch items.\n`,
+          );
+          const failedAt = new Date().toISOString();
+          for (const item of validPendingItems) {
+            await this.chunkRecordStore.upsert({
+              id: randomUUID(),
               organizationId,
               documentId,
+              courseId: targetCourseId ?? doc.courseId,
               stage: "flashcard",
+              chunkIndex: item.blueprint.index,
+              chunkKey: `flashcard:${item.blueprint.index}`,
+              status: "failed",
+              payload: null,
+              errorCode: "STAGE3_BATCH_FALLBACK",
+              errorMessage: batchErr instanceof Error ? batchErr.message : String(batchErr),
+              attempts: 1,
+              createdAt: failedAt,
+              updatedAt: failedAt,
             });
-            await this.checkCancellation(jobId, organizationId, documentId);
-
-            const parsed = this.cleanAndParseJson<{
-              results?: Array<{
-                sessionIndex?: number;
-                index?: number;
-                sessionTitle?: string;
-                title?: string;
-                cards?: Array<{
-                  sessionIndex?: number;
-                  question: string;
-                  answer: string;
-                  explanation?: string;
-                  cardType?: "definition" | "mechanism" | "comparison" | "key_fact" | "application" | "clinical_reasoning" | "cloze";
-                  difficulty?: "easy" | "medium" | "hard";
-                  citationChunkIds?: string[];
-                }>;
-                citationChunkIds?: string[];
-              }>;
-              cards?: Array<{
-                sessionIndex?: number;
-                question: string;
-                answer: string;
-                explanation?: string;
-                cardType?: "definition" | "mechanism" | "comparison" | "key_fact" | "application" | "clinical_reasoning" | "cloze";
-                difficulty?: "easy" | "medium" | "hard";
-                citationChunkIds?: string[];
-              }>;
-              citationChunkIds?: string[];
-            }>(completion.text, "flashcards_batch");
-
-            const rawResults = Array.isArray(parsed?.results)
-              ? parsed.results
-              : Array.isArray(parsed?.cards)
-                ? [{ sessionIndex: validPendingItems[0]?.blueprint.index, cards: parsed.cards, citationChunkIds: parsed.citationChunkIds }]
-                : Array.isArray(parsed)
-                  ? (parsed as unknown[])
-                  : [];
-
-            return {
-              results: rawResults as Array<{
-                sessionIndex?: number;
-                index?: number;
-                sessionTitle?: string;
-                title?: string;
-                cards?: Array<{
-                  sessionIndex?: number;
-                  question: string;
-                  answer: string;
-                  explanation?: string;
-                  cardType?: "definition" | "mechanism" | "comparison" | "key_fact" | "application" | "clinical_reasoning" | "cloze";
-                  difficulty?: "easy" | "medium" | "hard";
-                  citationChunkIds?: string[];
-                }>;
-                citationChunkIds?: string[];
-              }>,
-              usage: completion.usage,
-            };
-          },
-        );
+          }
+          continue;
+        }
 
         totalUsage.inputTokens += batchResult.usage.inputTokens;
         totalUsage.outputTokens += batchResult.usage.outputTokens;
@@ -2376,23 +2688,33 @@ export class GenerationService {
         .filter((b) => !flashcardsBySession.has(b.index) || flashcardsBySession.get(b.index)!.length === 0)
         .map((b) => b.index);
       if (missingFlashcardIndices.length > 0) {
-        throw new DomainError(
-          "unprocessable",
-          `DeepSeek batch generation failed to produce valid flashcards for session indices: ${missingFlashcardIndices.join(", ")}`,
+        if (isGeminiBatch) {
+          process.stderr.write(
+            `[generation-service] Stage 3 Gemini batch falling back to single-session generation for indices: ${missingFlashcardIndices.join(", ")}\n`,
+          );
+          flashcardsBySession.clear();
+          allCitations.clear();
+          totalUsage.inputTokens = 0;
+          totalUsage.outputTokens = 0;
+        } else {
+          throw new DomainError(
+            "unprocessable",
+            `DeepSeek batch generation failed to produce valid flashcards for session indices: ${missingFlashcardIndices.join(", ")}`,
+          );
+        }
+      } else {
+        await this.progressService.completeStage(
+          documentId,
+          organizationId,
+          "flashcard",
         );
+
+        return {
+          flashcardsBySession,
+          allCitations,
+          usage: totalUsage,
+        };
       }
-
-      await this.progressService.completeStage(
-        documentId,
-        organizationId,
-        "flashcard",
-      );
-
-      return {
-        flashcardsBySession,
-        allCitations,
-        usage: totalUsage,
-      };
     }
 
     // -------------------------------------------------------------------------
@@ -2551,6 +2873,9 @@ export class GenerationService {
             );
             const completion = await this.gateway.complete({
               promptVersion,
+              routeKey: "generation.flashcard",
+              model: pinnedStageModel,
+              disableModelFallback: Boolean(pinnedStageModel),
               messages: [
                 {
                   role: "system",
@@ -2564,6 +2889,17 @@ export class GenerationService {
               documentId,
               stage: "flashcard",
             });
+            if (!pinnedStageModel && completion.model) {
+              pinnedStageModel = completion.model;
+              await this.persistPinnedStageModel(
+                documentId,
+                organizationId,
+                targetCourseId ?? doc.courseId,
+                "flashcard",
+                completion.model,
+                jobId,
+              );
+            }
 
             process.stdout.write(
               `[GENERATION] provider_response_received: stage=flashcard chunkKey=${chunkKey} correlationId=${correlationId} inputTokens=${completion.usage?.inputTokens ?? 0} outputTokens=${completion.usage?.outputTokens ?? 0}\n`,
@@ -2719,6 +3055,7 @@ export class GenerationService {
     jobId?: string,
     pattern?: QuestionPatternDefinition | null,
     patterns?: QuestionPatternDefinition[] | null,
+    generationContext?: GenerationContext,
   ): Promise<{
     quizzesBySession: Map<
       number,
@@ -2754,6 +3091,14 @@ export class GenerationService {
     >();
     const allCitations = new Set<string>();
     const totalUsage = { inputTokens: 0, outputTokens: 0 };
+    const quizRouteKey =
+      generationContext === "public" ? "user_file_quiz" : "generation.quiz";
+    let pinnedStageModel = await this.loadPinnedStageModel(
+      documentId,
+      organizationId,
+      "quiz",
+      jobId,
+    );
 
     await this.progressService.startStage(
       documentId,
@@ -2762,11 +3107,12 @@ export class GenerationService {
       sessionBlueprints.length,
     );
 
-    if (isDeepSeekProvider(this.gateway)) {
+    const isGeminiBatch = this.isGeminiBatchEnabled();
+    if (isDeepSeekProvider(this.gateway) || isGeminiBatch) {
       // -----------------------------------------------------------------------
-      // DeepSeek Batch Processing (batchSize = 3)
+      // Batch Processing (DeepSeek or Feature-Flagged Gemini, batchSize = 3)
       // -----------------------------------------------------------------------
-      const BATCH_SIZE = 3;
+      const BATCH_SIZE = isGeminiBatch ? this.geminiBatchConfig.batchSize : 3;
       for (let batchStart = 0; batchStart < sessionBlueprints.length; batchStart += BATCH_SIZE) {
         await this.checkCancellation(jobId, organizationId, documentId);
         const batchBlueprints = sessionBlueprints.slice(batchStart, batchStart + BATCH_SIZE);
@@ -2967,87 +3313,183 @@ export class GenerationService {
           `[generation-service] Stage 4: Generating DeepSeek Batch (${validPendingItems.length} session quiz sets: ${validPendingItems.map((v) => `"${v.blueprint.title}"`).join(", ")})...\n`,
         );
 
-        const batchResult = await this.executeWithChunkRetry(
-          batchKey,
-          async () => {
-            const completion = await this.gateway.complete({
-              promptVersion,
-              messages: [
-                {
-                  role: "system",
-                  content: QUIZ_GENERATION_SYSTEM_PROMPT,
-                },
-                { role: "user", content: batchPrompt },
-              ],
-              jsonSchema: { type: "quizzes_batch" },
-              correlationId,
+        let batchResult:
+          | {
+              results: Array<{
+                sessionIndex?: number;
+                index?: number;
+                sessionTitle?: string;
+                title?: string;
+                questions?: Array<{
+                  sessionIndex?: number;
+                  question: string;
+                  questionType?: "multiple_choice";
+                  difficulty?: "easy" | "medium" | "hard";
+                  category?: string;
+                  choices?: string[];
+                  correctAnswer?: string;
+                  explanation?: string;
+                  citationChunkIds?: string[];
+                }>;
+                citationChunkIds?: string[];
+              }>;
+              usage: { inputTokens: number; outputTokens: number };
+            }
+          | undefined;
+
+        try {
+          batchResult = await this.executeWithChunkRetry(
+            batchKey,
+            async () => {
+              const completion = await this.gateway.complete({
+                promptVersion,
+                routeKey: quizRouteKey,
+                model: pinnedStageModel,
+                disableModelFallback: Boolean(pinnedStageModel),
+                messages: [
+                  {
+                    role: "system",
+                    content: QUIZ_GENERATION_SYSTEM_PROMPT,
+                  },
+                  { role: "user", content: batchPrompt },
+                ],
+                jsonSchema: { type: "quizzes_batch" },
+                correlationId,
+                organizationId,
+                documentId,
+                stage: "quiz",
+              });
+              if (!pinnedStageModel && completion.model) {
+                pinnedStageModel = completion.model;
+                await this.persistPinnedStageModel(
+                  documentId,
+                  organizationId,
+                  targetCourseId ?? doc.courseId,
+                  "quiz",
+                  completion.model,
+                  jobId,
+                );
+              }
+              await this.checkCancellation(jobId, organizationId, documentId);
+
+              if (
+                completion.finishReason === "length" ||
+                completion.finishReason === "MAX_TOKENS"
+              ) {
+                throw new DomainError(
+                  "unprocessable",
+                  "GEMINI_RESPONSE_TRUNCATED: Batch quiz response was truncated.",
+                );
+              }
+
+              const parsed = this.cleanAndParseJson<{
+                results?: Array<{
+                  sessionIndex?: number;
+                  index?: number;
+                  sessionTitle?: string;
+                  title?: string;
+                  questions?: Array<{
+                    sessionIndex?: number;
+                    question: string;
+                    questionType?: "multiple_choice";
+                    difficulty?: "easy" | "medium" | "hard";
+                    category?: string;
+                    choices?: string[];
+                    correctAnswer?: string;
+                    explanation?: string;
+                    citationChunkIds?: string[];
+                  }>;
+                  citationChunkIds?: string[];
+                }>;
+                questions?: Array<{
+                  sessionIndex?: number;
+                  question: string;
+                  questionType?: "multiple_choice";
+                  difficulty?: "easy" | "medium" | "hard";
+                  category?: string;
+                  choices?: string[];
+                  correctAnswer?: string;
+                  explanation?: string;
+                  citationChunkIds?: string[];
+                }>;
+                citationChunkIds?: string[];
+              }>(completion.text, "quizzes_batch");
+
+              let rawResults: unknown[];
+              if (Array.isArray(parsed?.results)) {
+                rawResults = parsed.results;
+              } else if (Array.isArray(parsed?.questions)) {
+                const grouped = new Map<number, typeof parsed.questions>();
+                const fallbackIdx = validPendingItems[0]?.blueprint.index ?? 0;
+                for (const q of parsed.questions) {
+                  const sIdx =
+                    typeof q.sessionIndex === "number" ? q.sessionIndex : fallbackIdx;
+                  const bucket = grouped.get(sIdx) ?? [];
+                  bucket.push(q);
+                  grouped.set(sIdx, bucket);
+                }
+                rawResults = Array.from(grouped.entries()).map(([sIdx, questions]) => ({
+                  sessionIndex: sIdx,
+                  questions,
+                  citationChunkIds: parsed.citationChunkIds,
+                }));
+              } else if (Array.isArray(parsed)) {
+                rawResults = parsed as unknown[];
+              } else {
+                rawResults = [];
+              }
+
+              return {
+                results: rawResults as Array<{
+                  sessionIndex?: number;
+                  index?: number;
+                  sessionTitle?: string;
+                  title?: string;
+                  questions?: Array<{
+                    sessionIndex?: number;
+                    question: string;
+                    questionType?: "multiple_choice";
+                    difficulty?: "easy" | "medium" | "hard";
+                    category?: string;
+                    choices?: string[];
+                    correctAnswer?: string;
+                    explanation?: string;
+                    citationChunkIds?: string[];
+                  }>;
+                  citationChunkIds?: string[];
+                }>,
+                usage: completion.usage,
+              };
+            },
+          );
+        } catch (batchErr) {
+          if (!isGeminiBatch || this.isBatchCancellationError(batchErr)) {
+            throw batchErr;
+          }
+          process.stderr.write(
+            `[generation-service] Stage 4 Gemini batch (${batchKey}) failed: ${batchErr instanceof Error ? batchErr.message : String(batchErr)}. Falling back to single-session generation for batch items.\n`,
+          );
+          const failedAt = new Date().toISOString();
+          for (const item of validPendingItems) {
+            await this.chunkRecordStore.upsert({
+              id: randomUUID(),
               organizationId,
               documentId,
+              courseId: targetCourseId ?? doc.courseId,
               stage: "quiz",
+              chunkIndex: item.blueprint.index,
+              chunkKey: `quiz:${item.blueprint.index}`,
+              status: "failed",
+              payload: null,
+              errorCode: "STAGE4_BATCH_FALLBACK",
+              errorMessage: batchErr instanceof Error ? batchErr.message : String(batchErr),
+              attempts: 1,
+              createdAt: failedAt,
+              updatedAt: failedAt,
             });
-            await this.checkCancellation(jobId, organizationId, documentId);
-
-            const parsed = this.cleanAndParseJson<{
-              results?: Array<{
-                sessionIndex?: number;
-                index?: number;
-                sessionTitle?: string;
-                title?: string;
-                questions?: Array<{
-                  question: string;
-                  questionType?: "multiple_choice";
-                  difficulty?: "easy" | "medium" | "hard";
-                  category?: string;
-                  choices?: string[];
-                  correctAnswer?: string;
-                  explanation?: string;
-                  citationChunkIds?: string[];
-                }>;
-                citationChunkIds?: string[];
-              }>;
-              questions?: Array<{
-                question: string;
-                questionType?: "multiple_choice";
-                difficulty?: "easy" | "medium" | "hard";
-                category?: string;
-                choices?: string[];
-                correctAnswer?: string;
-                explanation?: string;
-                citationChunkIds?: string[];
-              }>;
-              citationChunkIds?: string[];
-            }>(completion.text, "quizzes_batch");
-
-            const rawResults = Array.isArray(parsed?.results)
-              ? parsed.results
-              : Array.isArray(parsed?.questions)
-                ? [{ sessionIndex: validPendingItems[0]?.blueprint.index, questions: parsed.questions, citationChunkIds: parsed.citationChunkIds }]
-                : Array.isArray(parsed)
-                  ? (parsed as unknown[])
-                  : [];
-
-            return {
-              results: rawResults as Array<{
-                sessionIndex?: number;
-                index?: number;
-                sessionTitle?: string;
-                title?: string;
-                questions?: Array<{
-                  question: string;
-                  questionType?: "multiple_choice";
-                  difficulty?: "easy" | "medium" | "hard";
-                  category?: string;
-                  choices?: string[];
-                  correctAnswer?: string;
-                  explanation?: string;
-                  citationChunkIds?: string[];
-                }>;
-                citationChunkIds?: string[];
-              }>,
-              usage: completion.usage,
-            };
-          },
-        );
+          }
+          continue;
+        }
 
         totalUsage.inputTokens += batchResult.usage.inputTokens;
         totalUsage.outputTokens += batchResult.usage.outputTokens;
@@ -3254,23 +3696,33 @@ export class GenerationService {
         .filter((b) => !quizzesBySession.has(b.index) || quizzesBySession.get(b.index)!.length === 0)
         .map((b) => b.index);
       if (missingQuizIndices.length > 0) {
-        throw new DomainError(
-          "unprocessable",
-          `DeepSeek batch generation failed to produce valid quizzes for session indices: ${missingQuizIndices.join(", ")}`,
+        if (isGeminiBatch) {
+          process.stderr.write(
+            `[generation-service] Stage 4 Gemini batch falling back to single-session generation for indices: ${missingQuizIndices.join(", ")}\n`,
+          );
+          quizzesBySession.clear();
+          allCitations.clear();
+          totalUsage.inputTokens = 0;
+          totalUsage.outputTokens = 0;
+        } else {
+          throw new DomainError(
+            "unprocessable",
+            `DeepSeek batch generation failed to produce valid quizzes for session indices: ${missingQuizIndices.join(", ")}`,
+          );
+        }
+      } else {
+        await this.progressService.completeStage(
+          documentId,
+          organizationId,
+          "quiz",
         );
+
+        return {
+          quizzesBySession,
+          allCitations,
+          usage: totalUsage,
+        };
       }
-
-      await this.progressService.completeStage(
-        documentId,
-        organizationId,
-        "quiz",
-      );
-
-      return {
-        quizzesBySession,
-        allCitations,
-        usage: totalUsage,
-      };
     }
 
     // -------------------------------------------------------------------------
@@ -3451,6 +3903,9 @@ export class GenerationService {
             );
             const completion = await this.gateway.complete({
               promptVersion,
+              routeKey: quizRouteKey,
+              model: pinnedStageModel,
+              disableModelFallback: Boolean(pinnedStageModel),
               messages: [
                 {
                   role: "system",
@@ -3464,6 +3919,17 @@ export class GenerationService {
               documentId,
               stage: "quiz",
             });
+            if (!pinnedStageModel && completion.model) {
+              pinnedStageModel = completion.model;
+              await this.persistPinnedStageModel(
+                documentId,
+                organizationId,
+                targetCourseId ?? doc.courseId,
+                "quiz",
+                completion.model,
+                jobId,
+              );
+            }
 
             process.stdout.write(
               `[GENERATION] provider_response_received: stage=quiz chunkKey=${chunkKey} correlationId=${correlationId} inputTokens=${completion.usage?.inputTokens ?? 0} outputTokens=${completion.usage?.outputTokens ?? 0}\n`,
@@ -5029,6 +5495,7 @@ export class GenerationService {
           input.jobId,
           resolvedPattern,
           resolvedPatterns,
+          input.generationContext,
         );
         quizzesBySession = qzRes.quizzesBySession;
         allQuizCitations = qzRes.allCitations;
@@ -5242,6 +5709,7 @@ export class GenerationService {
                   );
                   const res = await this.gateway.complete({
                     promptVersion,
+                    routeKey: "generation.review_summary",
                     messages: [
                       {
                         role: "system",
@@ -5288,6 +5756,15 @@ export class GenerationService {
                           comparisons = (s.comparisons as ReviewSummaryComparison[]).map((cmp) => ({
                             ...cmp,
                             keyDifferences: normalizeEducationalContent(cmp.keyDifferences),
+                            ...(Array.isArray(cmp.axes) && cmp.axes.length > 0
+                              ? {
+                                  axes: cmp.axes.map((ax) => ({
+                                    criterion: normalizeEducationalContent(ax.criterion),
+                                    valueA: normalizeEducationalContent(ax.valueA),
+                                    valueB: normalizeEducationalContent(ax.valueB),
+                                  })),
+                                }
+                              : {}),
                           }));
                         }
                       }
@@ -5986,6 +6463,7 @@ export class GenerationService {
 
       const response = await this.gateway.complete({
         promptVersion,
+        routeKey: "generation.review_summary",
         messages: [
           {
             role: "system",

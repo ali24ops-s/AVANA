@@ -19,15 +19,20 @@ import { createGenerationApi } from "../../lib/api/generation.js";
 import { createSourcePacksApi } from "../../lib/api/source-packs.js";
 import { getUserFriendlyErrorMessage } from "../../lib/api/error-mapper.js";
 import { useAuth } from "../../providers/AuthProvider.js";
-import { DocumentUploader } from "./DocumentUploader.js";
+import {
+  DocumentUploader,
+  SUPPORTED_EXTENSIONS,
+  SUPPORTED_ACCEPT_ATTR,
+  MAX_FILE_SIZE_BYTES,
+  MAX_AUDIO_FILE_SIZE_BYTES,
+  getFileExtension,
+  isAudioFileName,
+} from "./DocumentUploader.js";
 import { DocumentStatusCard } from "./DocumentStatusCard.js";
 import { SourcePackCard } from "./SourcePackCard.js";
 import { ContentGenerationGuideModal } from "./ContentGenerationGuideModal.js";
 import type { DocumentResource, SourcePackRole } from "@avana/contracts";
 import { toPersianDigits, type SourceRole } from "@avana/domain";
-
-const SUPPORTED_EXTENSIONS = [".pdf", ".docx", ".doc", ".pptx", ".ppt"];
-const MAX_FILE_SIZE_BYTES = 50 * 1024 * 1024; // 50MB
 
 interface PendingMultiDoc {
   file: File;
@@ -267,14 +272,18 @@ export function CourseDocumentsView({
         break;
       }
 
-      const ext = "." + (file.name.split(".").pop()?.toLowerCase() ?? "");
+      const ext = getFileExtension(file.name);
       if (!SUPPORTED_EXTENSIONS.includes(ext)) {
         setMultiValidationError(`فرمت فایل ${file.name} پشتیبانی نمی‌شود.`);
         continue;
       }
 
-      if (file.size > MAX_FILE_SIZE_BYTES) {
-        setMultiValidationError(`حجم فایل ${file.name} بیشتر از سقف ۵۰ مگابایت است.`);
+      const maxBytes = isAudioFileName(file.name)
+        ? MAX_AUDIO_FILE_SIZE_BYTES
+        : MAX_FILE_SIZE_BYTES;
+      if (file.size > maxBytes) {
+        const limitLabel = isAudioFileName(file.name) ? "۲۰۰ مگابایت" : "۵۰ مگابایت";
+        setMultiValidationError(`حجم فایل ${file.name} بیشتر از سقف ${limitLabel} است.`);
         continue;
       }
 
@@ -522,7 +531,7 @@ export function CourseDocumentsView({
                 </span>
               </div>
               <p className="text-xs text-gray-500 mt-1 leading-relaxed">
-                چندین فایل جزوه، اسلاید یا سرفصل را انتخاب کنید تا به صورت یکپارچه پردازش شوند (حداکثر ۱۰ فایل، تا ۵۰ مگابایت برای هر فایل)
+                چندین فایل جزوه، اسلاید، سرفصل یا فایل صوتی را انتخاب کنید تا به صورت یکپارچه پردازش شوند (حداکثر ۱۰ فایل، تا ۵۰ مگابایت برای هر فایل)
               </p>
             </div>
 
@@ -556,7 +565,7 @@ export function CourseDocumentsView({
             ref={multiFileInputRef}
             type="file"
             multiple
-            accept=".pdf,.docx,.doc,.pptx,.ppt"
+            accept={SUPPORTED_ACCEPT_ATTR}
             className="hidden"
             onChange={handleMultiFileInputChange}
           />
@@ -592,7 +601,7 @@ export function CourseDocumentsView({
                     برای انتخاب حداقل دو فایل کلیک کنید یا فایل‌ها را به اینجا بکشید
                   </p>
                   <p className="text-[11px] sm:text-xs text-gray-500 font-mono" dir="ltr">
-                    PDF, PPTX, DOCX, PPT, DOC (Max 50MB per file)
+                    PDF, PPTX, DOCX, PPT, DOC, MP3, M4A, WAV, AAC, OGG, FLAC, WEBM (Max 50MB per file)
                   </p>
                 </div>
                 <button

@@ -36,6 +36,11 @@ import { FILES_ENABLED } from "../../config/features.js";
 import { NotificationDropdown } from "../notifications/NotificationDropdown.js";
 import { EditProfileModal } from "./EditProfileModal.js";
 import { AppErrorBoundary } from "../error/index.js";
+import {
+  getConsentStatus,
+  CONSENT_CHANGE_EVENT,
+  type ConsentStatus,
+} from "../../lib/tracker/consent.js";
 
 const ACCOUNT_HINT_KEY = "avana_account_menu_hint_seen";
 
@@ -48,6 +53,9 @@ export function AuthenticatedShell() {
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
   const [userMenuOpen, setUserMenuOpen] = useState(false);
   const [editProfileOpen, setEditProfileOpen] = useState(false);
+  const [isConsentPending, setIsConsentPending] = useState<boolean>(() =>
+    typeof window !== "undefined" ? getConsentStatus() === "pending" : false,
+  );
   const [showAccountHint, setShowAccountHint] = useState<boolean>(() => {
     if (typeof window === "undefined" || !window.localStorage) return false;
     try {
@@ -106,6 +114,20 @@ export function AuthenticatedShell() {
     setMobileMenuOpen(false);
   }, [location.pathname]);
 
+  // Reserve bottom padding when Privacy/Consent banner is visible
+  useEffect(() => {
+    const syncConsent = (event?: Event) => {
+      const detail = (event as CustomEvent<{ status?: ConsentStatus }> | undefined)?.detail;
+      if (detail?.status) {
+        setIsConsentPending(detail.status === "pending");
+      } else {
+        setIsConsentPending(getConsentStatus() === "pending");
+      }
+    };
+    window.addEventListener(CONSENT_CHANGE_EVENT, syncConsent);
+    return () => window.removeEventListener(CONSENT_CHANGE_EVENT, syncConsent);
+  }, []);
+
   const { data: subData, isLoading: isSubLoading } = useMySubscription();
   const subscription = subData?.subscription;
   const chipInfo = getUserChipSubscriptionInfo(subscription);
@@ -162,7 +184,7 @@ export function AuthenticatedShell() {
       >
         <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 h-16 sm:h-20 flex items-center justify-between gap-2 sm:gap-4">
           {/* Brand & Desktop Horizontal Menu */}
-          <div className="flex items-center gap-4 xl:gap-8 min-w-0">
+          <div className="flex items-center gap-2 xl:gap-5 min-w-0 flex-1">
             <BrandLogo
               linkTo="/home"
               variant="logo-only"
@@ -170,7 +192,7 @@ export function AuthenticatedShell() {
             />
 
             {/* Desktop Navigation Links */}
-            <nav className="hidden lg:flex items-center gap-1" aria-label="منوی اصلی">
+            <nav className="hidden lg:flex items-center gap-0.5 xl:gap-1 min-w-0 flex-1 overflow-x-auto [scrollbar-width:none] [&::-webkit-scrollbar]:hidden" aria-label="منوی اصلی">
               {headerNavItems.map((item) => {
                 const Icon = item.icon;
                 return (
@@ -180,7 +202,7 @@ export function AuthenticatedShell() {
                     active={item.isActive(location.pathname)}
                     dataTour={item.dataTour}
                   >
-                    <Icon className="w-4 h-4" />
+                    <Icon className="w-4 h-4 lg:hidden xl:block shrink-0" />
                     <span>{item.label}</span>
                   </HeaderNavLink>
                 );
@@ -189,7 +211,7 @@ export function AuthenticatedShell() {
           </div>
 
           {/* Controls & User Profile */}
-          <div className="flex items-center gap-1.5 sm:gap-3 min-w-0">
+          <div className="flex items-center gap-1.5 sm:gap-2.5 shrink-0">
             {/* Global Generation Status Indicator (Admin only) */}
             {isAdmin && <GlobalGenerationIndicator className="hidden sm:flex" />}
 
@@ -268,7 +290,7 @@ export function AuthenticatedShell() {
                   }`}
                 >
                   <User className="w-4 h-4 text-[#008080] shrink-0" />
-                  <span className="hidden sm:inline text-xs font-semibold truncate max-w-[90px] xl:max-w-[120px] text-[var(--color-text)]">
+                  <span className="hidden sm:inline text-xs font-semibold truncate max-w-[72px] xl:max-w-[120px] text-[var(--color-text)]">
                     {userName}
                   </span>
                   {isSubLoading ? (
@@ -405,7 +427,7 @@ export function AuthenticatedShell() {
                 leftIcon={<LogOut className="w-3.5 h-3.5 text-red-500" />}
                 className="shrink-0 px-2 sm:px-3"
               >
-                <span className="hidden sm:inline text-xs text-red-500 font-semibold">خروج</span>
+                <span className="hidden sm:inline lg:hidden xl:inline text-xs text-red-500 font-semibold">خروج</span>
               </Button>
             )}
 
@@ -494,7 +516,11 @@ export function AuthenticatedShell() {
       )}
 
       {/* Main Content Area (Full Width max-w-7xl Container) */}
-      <main className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-6 sm:py-8 pb-24 md:pb-8 min-h-screen w-full relative z-10">
+      <main
+        className={`max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-6 sm:py-8 ${
+          isConsentPending ? "pb-64 sm:pb-48 md:pb-32" : "pb-24 md:pb-8"
+        } min-h-screen w-full relative z-10`}
+      >
         <AppErrorBoundary>
           <Outlet />
         </AppErrorBoundary>
@@ -550,7 +576,7 @@ function HeaderNavLink({
     <Link
       to={to}
       data-tour={dataTour}
-      className={`flex items-center gap-1.5 xl:gap-2 px-2.5 xl:px-3 py-1.5 xl:py-2 rounded-xl text-xs xl:text-sm font-semibold transition-all shrink-0 ${
+      className={`flex items-center gap-1 xl:gap-1.5 px-1.5 xl:px-2.5 py-1.5 rounded-xl text-[11px] xl:text-[13px] font-semibold transition-all shrink-0 whitespace-nowrap ${
         active
           ? "text-[#008080] bg-[#008080]/15 border border-[#008080]/30 shadow-sm"
           : "text-[var(--color-text-muted)] hover:text-[var(--color-text)] hover:bg-[var(--color-surface-warm)]"

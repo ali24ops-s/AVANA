@@ -210,4 +210,63 @@ describe("Clinical Reviewer Workbench Backend Endpoints (Phase 2.4)", () => {
     expect(revOk.statusCode).toBe(200);
     expect(revOk.json().data.items).toHaveLength(2);
   });
+
+  it("supports real pagination beyond 100 eligible assertions without truncation", async () => {
+    const reviewerStore = new InMemoryReviewerStore();
+    const reviewerService = new ReviewerService({ reviewerStore });
+    await reviewerStore.create({
+      userId: "rev-active",
+      medicalLicenseNumber: "IR-1",
+      specialty: "داروسازی",
+      licensingAuthority: "نظام پزشکی",
+      grantedBy: "admin-1",
+      licenseExpiresAt: new Date(Date.now() + 86_400_000 * 30),
+    });
+
+    const bulkAssertions = Array.from({ length: 125 }, (_, i) => ({
+      id: `a-${i + 1}`,
+      assertionKey: `key-${i + 1}`,
+      statementText: `Statement ${i + 1}`,
+      status: i % 3 === 0 ? "reviewed" : i % 3 === 1 ? "verified" : "published",
+      aggregateType: "drug" as const,
+      aggregateId: "drug-1",
+      assertionType: "dosing",
+      updatedAt: new Date(Date.UTC(2026, 0, 1) + i * 1000),
+    }));
+
+    const adminStore = new InMemoryPocketAdminStore({
+      assertions: [
+        ...bulkAssertions,
+        {
+          id: "a-draft-excluded",
+          assertionKey: "draft-excluded",
+          statementText: "Draft",
+          status: "draft",
+          aggregateType: "drug",
+          aggregateId: "drug-1",
+          assertionType: "dosing",
+        },
+      ],
+    });
+
+    const service = new PocketAdminService({
+      adminStore,
+      reviewerService,
+      verificationStore: new InMemoryAssertionVerificationStore(),
+    });
+
+    const page6 = await service.listReviewerAssertions(ACTIVE_REVIEWER, {
+      limit: 20,
+      offset: 100,
+    });
+    expect(page6.totalCount).toBe(125);
+    expect(page6.items).toHaveLength(20);
+
+    const page7 = await service.listReviewerAssertions(ACTIVE_REVIEWER, {
+      limit: 20,
+      offset: 120,
+    });
+    expect(page7.totalCount).toBe(125);
+    expect(page7.items).toHaveLength(5);
+  });
 });

@@ -43,6 +43,10 @@ import { AdminAlertService } from "@avana/api/observability/admin-alert-service"
 import { DrizzleAssertionPublishingStore } from "@avana/api/pocket/drizzle-assertion-publishing-store";
 import { PocketEventHandlerRegistry } from "@avana/api/pocket/pocket-event-handler";
 import { AssertionPublishedHandler } from "@avana/api/pocket/assertion-published-handler";
+import { DocumentProcessingService } from "@avana/api/documents/document-processing-service";
+import type { AudioTranscriber } from "@avana/api/documents/extraction/audio-extractor";
+import { LocalStorageProvider } from "@avana/api/storage";
+import type { OrganizationId } from "@avana/domain";
 import { DrizzleStudioExamStore } from "./processors/studio-exam-processor.js";
 import type { WorkerConfig } from "./config.js";
 
@@ -64,6 +68,7 @@ export interface WorkerDependencies {
   pocketPublishingStore: DrizzleAssertionPublishingStore;
   pocketHandlerRegistry: PocketEventHandlerRegistry;
   studioExamStore: DrizzleStudioExamStore;
+  documentProcessingService: DocumentProcessingService;
   close: () => Promise<void>;
 }
 
@@ -225,6 +230,26 @@ export async function composeWorker(
   );
   userGenerationService.setNotificationService(notificationService);
 
+  const storageProvider = new LocalStorageProvider(config.storage.local.directory);
+  const audioTranscriber =
+    "transcribeAudio" in adminGateway && typeof adminGateway.transcribeAudio === "function"
+      ? (adminGateway as AudioTranscriber)
+      : undefined;
+
+  const documentProcessingService = new DocumentProcessingService(
+    documentStore,
+    documentChunkStore,
+    storageProvider,
+    defaultPolicy,
+    auditService,
+    undefined,
+    generationProgressService,
+    generationChunkStore,
+    generatedContentStore,
+    config.systemOrganizationId as OrganizationId | undefined,
+    audioTranscriber,
+  );
+
   const workerClose = async () => {
     if ("destroy" in adminGateway && typeof adminGateway.destroy === "function") {
       adminGateway.destroy();
@@ -253,6 +278,7 @@ export async function composeWorker(
     pocketPublishingStore,
     pocketHandlerRegistry,
     studioExamStore,
+    documentProcessingService,
     close: workerClose,
   };
 }

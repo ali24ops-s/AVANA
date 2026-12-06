@@ -36,6 +36,7 @@ export interface ExamStagingReviewDrawerProps {
   quizId?: string;
   quizTitle?: string;
   chapterTitles?: Record<string, string>;
+  documentTitles?: Record<string, string>;
   onTransferSuccess?: (result: TransferExamQuestionsResponse) => void;
   studioApi?: ReturnType<typeof getStudioApi>;
 }
@@ -142,6 +143,7 @@ export const ExamStagingReviewDrawer: React.FC<ExamStagingReviewDrawerProps> = (
   quizId,
   quizTitle,
   chapterTitles = {},
+  documentTitles = {},
   onTransferSuccess,
   studioApi,
 }) => {
@@ -558,7 +560,11 @@ export const ExamStagingReviewDrawer: React.FC<ExamStagingReviewDrawerProps> = (
               const meta = statusMeta[status];
               const isTransferred = status === "transferred";
               const isSelected = selectedIds.includes(q.id);
-              const chapterTitle = chapterTitles[q.moduleId] ?? q.topic;
+              const chapterTitle = q.moduleId
+                ? (chapterTitles[q.moduleId] ?? q.topic)
+                : q.documentId
+                  ? (documentTitles[q.documentId] ?? chapterTitles[q.documentId] ?? q.topic ?? "فایل شخصی")
+                  : q.topic;
 
               return (
                 <div

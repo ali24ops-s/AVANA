@@ -368,4 +368,45 @@ describe("AVANA Educational Markdown Table Responsive Suite", () => {
     expect(tds[0]).toHaveStyle({ textAlign: "right" });
     expect(tds[1]).toHaveStyle({ textAlign: "center" });
   });
+
+  // 14. جدول LTR با متن انگلیسی، جدول Compact و ترکیب با Horizontal Rule و Blockquote HR
+  it("14. renders LTR English table, compact table, standalone HR, blockquote HR, and combined table+HR cleanly", () => {
+    const md = [
+      "متن آموزشی قبل از جدول.",
+      "",
+      "---",
+      "",
+      "| Drug | Half-life | Formula |",
+      "| --- | --- | --- |",
+      "| Warfarin | 40 h | $t_{1/2} = \\frac{0.693 \\cdot V_d}{CL}$ |",
+      "| Heparin | 1.5 h | $CL = k_e \\cdot V_d$ |",
+      "",
+      "---",
+      "",
+      "> نکته نقل‌قول قبل از خط",
+      "> ---",
+      "> ادامه نکته داخل نقل‌قول",
+    ].join("\n");
+
+    const { container } = render(<MarkdownRenderer content={md} dir="ltr" compactTables />);
+
+    const wrapper = container.querySelector(".table-scroll-container");
+    expect(wrapper).toHaveClass("compact-table");
+    expect(wrapper).toHaveAttribute("dir", "ltr");
+
+    const table = container.querySelector("table.content-table");
+    expect(table).toHaveClass("compact-table");
+    expect(table).toHaveAttribute("dir", "ltr");
+
+    const hrs = container.querySelectorAll("hr");
+    expect(hrs).toHaveLength(3);
+    hrs.forEach((hr) => {
+      expect(hr).toHaveClass("border-0");
+      expect(hr).toHaveClass("border-t");
+    });
+
+    const blockquote = container.querySelector("blockquote");
+    expect(blockquote?.querySelectorAll("hr")).toHaveLength(1);
+    expect(container.querySelectorAll(".katex")).toHaveLength(2);
+  });
 });

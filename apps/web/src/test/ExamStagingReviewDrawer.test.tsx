@@ -483,4 +483,88 @@ describe("ExamStagingReviewDrawer (Phase 2.3)", () => {
     // Both questions should have their correct answer highlighted once each
     expect(screen.getAllByText("پاسخ صحیح")).toHaveLength(2);
   });
+
+  it("renders document-sourced staging questions with moduleId = null safely with title and fallback", async () => {
+    const docQuestions: StagingQuestionRecord[] = [
+      {
+        id: "q-doc-1",
+        operationId: "op-doc",
+        taskId: "t-doc-1",
+        batchId: "b-doc-1",
+        courseId: null,
+        moduleId: null,
+        documentId: "doc-111",
+        questionIndex: 1,
+        question: "سؤال استخراج‌شده از فایل اول چیست؟",
+        choices: [
+          { id: "c1", text: "گزینه اول" },
+          { id: "c2", text: "گزینه دوم" },
+          { id: "c3", text: "گزینه سوم" },
+          { id: "c4", text: "گزینه چهارم" },
+        ],
+        correctAnswer: { choiceId: "c1" },
+        explanation: "توضیح فایل اول",
+        difficulty: "medium",
+        topic: null,
+        questionType: "multiple_choice",
+        isAccepted: false,
+        reviewStatus: "pending_review",
+        createdAt: "2026-11-25T12:00:00Z",
+      },
+      {
+        id: "q-doc-2",
+        operationId: "op-doc",
+        taskId: "t-doc-2",
+        batchId: "b-doc-2",
+        courseId: null,
+        moduleId: null,
+        documentId: "doc-222",
+        questionIndex: 1,
+        question: "سؤال استخراج‌شده از فایل دوم بدون عنوان چیست؟",
+        choices: [
+          { id: "c1", text: "گزینه اول" },
+          { id: "c2", text: "گزینه دوم" },
+          { id: "c3", text: "گزینه سوم" },
+          { id: "c4", text: "گزینه چهارم" },
+        ],
+        correctAnswer: { choiceId: "c2" },
+        explanation: "توضیح فایل دوم",
+        difficulty: "easy",
+        topic: null,
+        questionType: "multiple_choice",
+        isAccepted: false,
+        reviewStatus: "pending_review",
+        createdAt: "2026-11-25T12:01:00Z",
+      },
+    ];
+
+    const mockApi = {
+      getExamOperationQuestions: vi.fn().mockResolvedValue({ questions: docQuestions }),
+      getExamOperationDetails: vi.fn().mockResolvedValue({
+        operation: { id: "op-doc", status: "completed", totalRequestedQuestions: 2, totalGeneratedQuestions: 2 },
+        tasks: [],
+        batches: [],
+      }),
+    } as unknown as MockStudioApi;
+
+    const { wrapper } = createTestHarness();
+    render(
+      <ExamStagingReviewDrawer
+        isOpen={true}
+        onClose={vi.fn()}
+        operationId="op-doc"
+        quizId="quiz-1"
+        documentTitles={{ "doc-111": "فایل قلب و عروق.pdf" }}
+        studioApi={mockApi}
+      />,
+      { wrapper },
+    );
+
+    await waitFor(() => {
+      expect(screen.getByText("سؤال استخراج‌شده از فایل اول چیست؟")).toBeInTheDocument();
+    });
+
+    expect(screen.getByText("فایل قلب و عروق.pdf")).toBeInTheDocument();
+    expect(screen.getByText("فایل شخصی")).toBeInTheDocument();
+  });
 });

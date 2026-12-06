@@ -3,6 +3,7 @@ export * from "./drizzle-presentation-store.js";
 export * from "./in-memory-presentation-store.js";
 export * from "./presentation-reference-service.js";
 export * from "./presentation-reference-routes.js";
+export * from "./scientific-article-lookup-service.js";
 export * from "./semantic-chunker.js";
 export * from "./reference-integration-service.js";
 export * from "./token-budget-estimator.js";

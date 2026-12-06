@@ -255,7 +255,9 @@ describe("AVANA Pocket UI-4.2 Phase 3: PocketExplorerPage Revamp", () => {
       const { container } = renderExplorer();
 
       expect(container.querySelector("[dir='rtl']")).toBeInTheDocument();
-      expect(screen.getByText("کاوشگر بالینی (Clinical Explorer)")).toBeInTheDocument();
+      expect(screen.getByRole("heading", { level: 1 })).toHaveTextContent(
+        "کاوشگر بالینی (Clinical Explorer)",
+      );
       expect(
         screen.getByText(/مرور ساختاریافته پایگاه دانش بالینی در چهار رکن پزشکی/)
       ).toBeInTheDocument();
@@ -272,7 +274,7 @@ describe("AVANA Pocket UI-4.2 Phase 3: PocketExplorerPage Revamp", () => {
       renderExplorer();
 
       expect(screen.getByText("نمایش")).toBeInTheDocument();
-      expect(screen.getAllByText("4").length).toBeGreaterThanOrEqual(2);
+      expect(screen.getAllByText("۴").length).toBeGreaterThanOrEqual(2);
       expect(screen.getByText("موجودیت بالینی")).toBeInTheDocument();
     });
 
@@ -292,27 +294,28 @@ describe("AVANA Pocket UI-4.2 Phase 3: PocketExplorerPage Revamp", () => {
 
       // Drug Card
       expect(screen.getByText("آتورواستاتین")).toBeInTheDocument();
-      expect(screen.getByText("(Atorvastatin)")).toBeInTheDocument();
-      expect(screen.getByText("Statin / Lipid Lowering")).toBeInTheDocument();
-      expect(screen.getByText("نسخه 2")).toBeInTheDocument();
-      expect(screen.getByText("4 از 5 بیانیه")).toBeInTheDocument();
+      expect(screen.getByText("Atorvastatin")).toBeInTheDocument();
+      expect(screen.getAllByText("Statin / Lipid Lowering").length).toBeGreaterThan(0);
+      expect(screen.queryByText("نسخه ۲")).not.toBeInTheDocument();
+      expect(screen.queryByText("۴ از ۵ بیانیه")).not.toBeInTheDocument();
+      expect(screen.getAllByTestId("verification-badge-verified").length).toBeGreaterThan(0);
       expect(
         screen.getByText("داروی کاهنده کلسترول و خط اول پیشگیری از حوادث قلبی-عروقی.")
       ).toBeInTheDocument();
 
       // Disease Card
       expect(screen.getByText("پرفشاری خون")).toBeInTheDocument();
-      expect(screen.getByText("(Hypertension)")).toBeInTheDocument();
+      expect(screen.getByText("Hypertension")).toBeInTheDocument();
       expect(screen.getByText("در انتظار داوری نهایی")).toBeInTheDocument();
 
       // Treatment Card
       expect(screen.getByText("اصلاح سبک زندگی")).toBeInTheDocument();
-      expect(screen.getByText("(Lifestyle Modification)")).toBeInTheDocument();
+      expect(screen.getByText("Lifestyle Modification")).toBeInTheDocument();
 
       // Emergency Card
       expect(screen.getByText("شوک آنافیلاکسی")).toBeInTheDocument();
-      expect(screen.getByText("(Anaphylaxis)")).toBeInTheDocument();
-      expect(screen.getByText("6 از 6 بیانیه")).toBeInTheDocument();
+      expect(screen.getByText("Anaphylaxis")).toBeInTheDocument();
+      expect(screen.queryByText("۶ از ۶ بیانیه")).not.toBeInTheDocument();
     });
   });
 
@@ -352,7 +355,8 @@ describe("AVANA Pocket UI-4.2 Phase 3: PocketExplorerPage Revamp", () => {
       renderExplorer("/pocket/explorer?type=treatment");
 
       const select = screen.getByLabelText(/مرتب‌سازی:/);
-      fireEvent.change(select, { target: { value: "name_asc" } });
+      fireEvent.click(select);
+      fireEvent.click(screen.getByRole("option", { name: "عنوان: الف - ی" }));
 
       expect(capturedQueryParams?.type).toBe("treatment");
       expect(capturedQueryParams?.sort).toBe("name_asc");
@@ -363,7 +367,8 @@ describe("AVANA Pocket UI-4.2 Phase 3: PocketExplorerPage Revamp", () => {
       renderExplorer();
 
       const select = screen.getByLabelText(/مرتب‌سازی:/);
-      fireEvent.change(select, { target: { value: "name_desc" } });
+      fireEvent.click(select);
+      fireEvent.click(screen.getByRole("option", { name: "عنوان: ی - الف" }));
 
       expect(capturedQueryParams?.sort).toBe("name_desc");
       expect(capturedQueryParams?.offset).toBe(0);
@@ -503,7 +508,7 @@ describe("AVANA Pocket UI-4.2 Phase 3: PocketExplorerPage Revamp", () => {
     it("contains link targeting /pocket/:type/:id for each discovery card", () => {
       renderExplorer();
 
-      const detailLinks = screen.getAllByRole("link", { name: /مشاهده اسناد و بیانیه‌ها/ });
+      const detailLinks = screen.getAllByRole("link", { name: /مشاهده اطلاعات و شواهد/ });
       expect(detailLinks[0]).toHaveAttribute("href", "/pocket/drug/drug-1");
       expect(detailLinks[1]).toHaveAttribute("href", "/pocket/disease/dis-1");
       expect(detailLinks[2]).toHaveAttribute("href", "/pocket/treatment/treat-1");
@@ -511,16 +516,17 @@ describe("AVANA Pocket UI-4.2 Phase 3: PocketExplorerPage Revamp", () => {
     });
   });
 
-  describe("8. Direct UUID Lookup Utility", () => {
-    it("validates empty UUID input and displays warning", () => {
+  describe("8. Category Filter from Real API Data", () => {
+    it("populates category filter from real discovery items and passes selected category to query", () => {
       renderExplorer();
 
-      const submitButton = screen.getByRole("button", { name: /استعلام سند/ });
-      fireEvent.click(submitButton);
+      const categorySelect = screen.getByTestId("discovery-category-select");
+      expect(categorySelect).toBeInTheDocument();
+      fireEvent.click(categorySelect);
+      fireEvent.click(screen.getByRole("option", { name: "Statin / Lipid Lowering" }));
 
-      expect(
-        screen.getByText("لطفاً شناسه یکتای موجودیت (UUID) را وارد نمایید.")
-      ).toBeInTheDocument();
+      expect(capturedQueryParams?.category).toBe("Statin / Lipid Lowering");
+      expect(capturedQueryParams?.offset).toBe(0);
     });
   });
 
@@ -542,7 +548,8 @@ describe("AVANA Pocket UI-4.2 Phase 3: PocketExplorerPage Revamp", () => {
       renderExplorer();
 
       const select = screen.getByLabelText(/مرتب‌سازی:/);
-      fireEvent.change(select, { target: { value: "name_desc" } });
+      fireEvent.click(select);
+      fireEvent.click(screen.getByRole("option", { name: "عنوان: ی - الف" }));
 
       expect(capturedQueryParams?.sort).toBe("name_desc");
       expect(capturedQueryParams?.offset).toBe(0);
@@ -776,7 +783,8 @@ describe("AVANA Pocket UI-4.2 Phase 3: PocketExplorerPage Revamp", () => {
 
       // 3. Before page 2 returns, user changes sort to 'name_asc'
       const sortSelect = screen.getByLabelText(/مرتب‌سازی:/);
-      fireEvent.change(sortSelect, { target: { value: "name_asc" } });
+      fireEvent.click(sortSelect);
+      fireEvent.click(screen.getByRole("option", { name: "عنوان: الف - ی" }));
 
       // Offset resets to 0 for new sort
       expect(capturedQueryParams?.sort).toBe("name_asc");
@@ -848,7 +856,7 @@ describe("AVANA Pocket UI-4.2 Phase 3: PocketExplorerPage Revamp", () => {
       expect(screen.queryByText(/جستجو برای:/)).not.toBeInTheDocument();
       const sortSelect = screen.getByLabelText(/مرتب‌سازی:/) as HTMLSelectElement;
       expect(sortSelect).toBeInTheDocument();
-      expect(sortSelect.value).toBe("name_asc");
+      expect(sortSelect).toHaveTextContent("عنوان: الف - ی");
       expect(drugPillarBtn).toHaveAttribute("aria-pressed", "true");
     });
 

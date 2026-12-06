@@ -76,8 +76,11 @@ import { eq, and, isNull, inArray, ne } from "drizzle-orm";
 // Validation constants
 // ---------------------------------------------------------------------------
 
-/** Max accepted upload size in bytes (50 MB). */
+/** Max accepted upload size in bytes for standard documents (50 MB). */
 export const MAX_DOCUMENT_SIZE_BYTES = 50 * 1024 * 1024;
+
+/** Max accepted upload size in bytes for audio recordings (200 MB, e.g. 1-hour+ voice). */
+export const MAX_AUDIO_SIZE_BYTES = 200 * 1024 * 1024;
 
 /** Allowed MIME types and their canonical form. */
 const ALLOWED_MIME_TYPES = new Set([
@@ -91,6 +94,20 @@ const ALLOWED_MIME_TYPES = new Set([
   "text/x-markdown",
   "text/csv",
   "application/json",
+  "audio/mp4",
+  "audio/x-m4a",
+  "audio/m4a",
+  "audio/mpeg",
+  "audio/mp3",
+  "audio/wav",
+  "audio/x-wav",
+  "audio/wave",
+  "audio/aac",
+  "audio/x-aac",
+  "audio/ogg",
+  "audio/flac",
+  "audio/x-flac",
+  "audio/webm",
 ]);
 
 const MIME_TO_EXTENSION: Record<string, string> = {
@@ -106,6 +123,20 @@ const MIME_TO_EXTENSION: Record<string, string> = {
   "text/x-markdown": "md",
   "text/csv": "csv",
   "application/json": "json",
+  "audio/mp4": "m4a",
+  "audio/x-m4a": "m4a",
+  "audio/m4a": "m4a",
+  "audio/mpeg": "mp3",
+  "audio/mp3": "mp3",
+  "audio/wav": "wav",
+  "audio/x-wav": "wav",
+  "audio/wave": "wav",
+  "audio/aac": "aac",
+  "audio/x-aac": "aac",
+  "audio/ogg": "ogg",
+  "audio/flac": "flac",
+  "audio/x-flac": "flac",
+  "audio/webm": "webm",
 };
 
 /**
@@ -126,6 +157,13 @@ export function normalizeMimeType(originalName: string, mimeType: string): strin
   if (ext === "md" || ext === "markdown") return "text/markdown";
   if (ext === "csv") return "text/csv";
   if (ext === "json") return "application/json";
+  if (ext === "m4a") return "audio/mp4";
+  if (ext === "mp3") return "audio/mpeg";
+  if (ext === "wav") return "audio/wav";
+  if (ext === "aac") return "audio/aac";
+  if (ext === "ogg") return "audio/ogg";
+  if (ext === "flac") return "audio/flac";
+  if (ext === "webm") return "audio/webm";
   return norm;
 }
 
@@ -212,8 +250,15 @@ export function validateUploadMetadata(input: {
   if (input.sizeBytes <= 0) {
     throw new DomainError("bad_request", "Cannot upload an empty file");
   }
-  if (input.sizeBytes > MAX_DOCUMENT_SIZE_BYTES) {
-    throw new DomainError("bad_request", "File exceeds the 50 MB maximum size");
+  const maxBytes = input.mimeType.toLowerCase().startsWith("audio/")
+    ? MAX_AUDIO_SIZE_BYTES
+    : MAX_DOCUMENT_SIZE_BYTES;
+  if (input.sizeBytes > maxBytes) {
+    const maxMb = Math.round(maxBytes / (1024 * 1024));
+    throw new DomainError(
+      "bad_request",
+      `File exceeds the ${maxMb} MB maximum size`,
+    );
   }
 }
 

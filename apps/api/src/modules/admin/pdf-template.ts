@@ -1,6 +1,7 @@
 import * as fs from "node:fs";
 import * as path from "node:path";
-import { fileURLToPath } from "node:url";
+import { createRequire } from "node:module";
+import { fileURLToPath, pathToFileURL } from "node:url";
 import React from "react";
 import ReactDOMServer from "react-dom/server";
 import ReactMarkdown from "react-markdown";
@@ -24,6 +25,44 @@ import {
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
+const require = createRequire(import.meta.url);
+
+// Register KaTeX mhchem extension (\ce{...}) on the exact KaTeX instance used by rehype-katex
+async function loadKatexMhchemExtension(): Promise<void> {
+  const candidates: string[] = [];
+  try {
+    const rehypeKatexEntry = require.resolve("rehype-katex");
+    const rehypeRequire = createRequire(rehypeKatexEntry);
+    candidates.push(rehypeRequire.resolve("katex/dist/contrib/mhchem.mjs"));
+  } catch {
+    // Fallback to direct resolution below
+  }
+  try {
+    const directMhchem = require.resolve("katex/dist/contrib/mhchem.mjs");
+    if (!candidates.includes(directMhchem)) {
+      candidates.push(directMhchem);
+    }
+  } catch {
+    // Ignore if not directly resolvable
+  }
+
+  if (candidates.length === 0) {
+    // eslint-disable-next-line no-console
+    console.warn("[PDF Generation] KaTeX mhchem extension (katex/dist/contrib/mhchem.mjs) could not be resolved; \\ce{} formulas may not render.");
+    return;
+  }
+
+  for (const mhchemPath of candidates) {
+    try {
+      await import(pathToFileURL(mhchemPath).href);
+    } catch (err) {
+      // eslint-disable-next-line no-console
+      console.warn(`[PDF Generation] Failed to load KaTeX mhchem extension from ${mhchemPath}:`, err);
+    }
+  }
+}
+
+await loadKatexMhchemExtension();
 
 export interface LessonPdfData {
   title: string;
@@ -203,22 +242,55 @@ export function getAvanaLogoBase64(): string {
 export function getInlinedKatexCss(): string {
   if (cachedKatexCss) return cachedKatexCss;
   try {
-    const candidates = [
+    const candidates: string[] = [];
+
+    // 1. Prefer the exact katex instance used by rehype-katex (handles nested or hoisted node_modules)
+    try {
+      const rehypeKatexEntry = require.resolve("rehype-katex");
+      const rehypeRequire = createRequire(rehypeKatexEntry);
+      candidates.push(rehypeRequire.resolve("katex/dist/katex.min.css"));
+    } catch {
+      // Fall through to direct resolution
+    }
+
+    // 2. Direct package resolution (independent of process.cwd())
+    try {
+      candidates.push(require.resolve("katex/dist/katex.min.css"));
+    } catch {
+      // Fall through to filesystem candidates
+    }
+
+    // 3. Filesystem fallbacks for custom packaging layouts
+    candidates.push(
+      path.resolve(__dirname, "../../../../../node_modules/katex/dist/katex.min.css"),
+      path.resolve(__dirname, "../../../../node_modules/katex/dist/katex.min.css"),
       path.resolve(process.cwd(), "node_modules/katex/dist/katex.min.css"),
-      path.resolve(__dirname, "../../../../../../node_modules/katex/dist/katex.min.css"),
-    ];
+    );
+
     let resolvedCssPath: string | null = null;
     for (const p of candidates) {
-      if (fs.existsSync(p)) {
+      if (p && fs.existsSync(p)) {
         resolvedCssPath = p;
         break;
       }
     }
 
-    if (!resolvedCssPath) return "";
+    if (!resolvedCssPath) {
+      // eslint-disable-next-line no-console
+      console.error(
+        `[PDF Generation] CRITICAL: katex.min.css not found across candidates: ${candidates.join(", ")}. Math formulas in PDF will not render properly.`,
+      );
+      return "";
+    }
 
     const fontsDir = path.resolve(path.dirname(resolvedCssPath), "fonts");
+    if (!fs.existsSync(fontsDir)) {
+      // eslint-disable-next-line no-console
+      console.warn(`[PDF Generation] WARNING: KaTeX fonts directory not found at ${fontsDir}`);
+    }
+
     let css = fs.readFileSync(resolvedCssPath, "utf-8");
+    const missingFonts: string[] = [];
 
     // Replace fonts with inline base64 data URIs
     css = css.replace(/src:\s*url\((['"]?)fonts\/([^)'"]+\.woff2)\1\)[^;]+;/g, (_m, _q, filename) => {
@@ -227,12 +299,20 @@ export function getInlinedKatexCss(): string {
         const b64 = fs.readFileSync(fontFile).toString("base64");
         return `src: url("data:font/woff2;base64,${b64}") format("woff2");`;
       }
+      missingFonts.push(fontFile);
       return _m;
     });
 
+    if (missingFonts.length > 0) {
+      // eslint-disable-next-line no-console
+      console.warn(`[PDF Generation] WARNING: Missing KaTeX font files: ${missingFonts.join(", ")}`);
+    }
+
     cachedKatexCss = css;
     return cachedKatexCss;
-  } catch {
+  } catch (err) {
+    // eslint-disable-next-line no-console
+    console.error("[PDF Generation] CRITICAL: Failed to load or inline KaTeX CSS:", err);
     return "";
   }
 }
@@ -463,21 +543,21 @@ const CALLOUT_THEMES: Record<CalloutType, CalloutTheme> = {
  * Renders rich educational markdown into high-fidelity, print-optimized HTML.
  * Supports: GFM tables, KaTeX math, AVANA 11 callouts, chemical structures, charts, lists, and safe HTML.
  */
-export function markdownToSafeHtml(markdown: string): string {
+export function markdownToSafeHtml(
+  markdown: string,
+  options?: { enableCallouts?: boolean },
+): string {
   if (!markdown || typeof markdown !== "string") return "";
 
-  // 1. Run canonical domain normalization (fixes JSON, math delimiters, tab corruption, etc.)
-  let normalized = normalizeRichContent(markdown);
-  // Sanitize non-printable encoding artifacts: soft hyphen (\u00AD), BOM (\uFEFF), replacement char (\uFFFD)
-  normalized = normalized.replace(/[\u00AD\uFEFF\uFFFD]/g, "");
-  // Normalize standalone single-line $$ math $$ into multiline display math blocks
-  normalized = normalized.replace(/^([ \t]*)\$\$(?!\$)([^\n]+?)\$\$([ \t]*)$/gm, "$1$$$$\n$1$2\n$1$$$$$3");
-  // Remove decorative divider lines (---) immediately preceding section headings
-  normalized = normalized.replace(/^([ \t]*---[ \t]*\n+)+(?=[ \t]*#{1,6}\s)/gm, "");
+  // 1. Run canonical domain normalization (fixes JSON, math delimiters, encoding artifacts, horizontal rules, etc.)
+  const normalized = normalizeRichContent(markdown);
 
   // 2. Render ReactMarkdown tree into static HTML string with custom print components
-  const remarkPlugins: any[] = [remarkGfm, remarkMath, remarkLessonCallouts];
-  const rehypePlugins: any[] = [[rehypeKatex, { throwOnError: false, strict: false }]];
+  const remarkPlugins: any[] =
+    options?.enableCallouts === false
+      ? [remarkGfm, remarkMath]
+      : [remarkGfm, remarkMath, remarkLessonCallouts];
+  const rehypePlugins: any[] = [[rehypeKatex, { output: "html", throwOnError: false, strict: false }]];
 
   const element = React.createElement(ReactMarkdown as any, {
     remarkPlugins,
@@ -893,7 +973,7 @@ export function getBaseStyles(fontBase64: string, katexCss: string): string {
     }
 
     body {
-      font-family: 'Estedad', 'Vazirmatn', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
+      font-family: 'Estedad', 'Vazirmatn', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, 'Noto Sans Math', 'STIX Two Math', 'Cambria Math', 'DejaVu Sans', 'Apple Symbols', sans-serif;
       direction: rtl;
       text-align: right;
       color: #1e293b;
@@ -1168,6 +1248,7 @@ export function getBaseStyles(fontBase64: string, katexCss: string): string {
       margin: 0 0 10px 0;
       text-align: justify;
       text-justify: inter-word;
+      white-space: pre-line;
       unicode-bidi: isolate;
     }
     strong {
@@ -1225,9 +1306,15 @@ export function getBaseStyles(fontBase64: string, katexCss: string): string {
       overflow-x: auto;
       direction: rtl;
     }
+    @media print {
+      .table-container {
+        overflow-x: visible !important;
+      }
+    }
     .content-table {
       width: 100%;
       border-collapse: collapse;
+      border: 1px solid #cbd5e1;
       font-size: 8.2pt;
       line-height: 1.55;
       page-break-inside: auto;
@@ -1256,6 +1343,7 @@ export function getBaseStyles(fontBase64: string, katexCss: string): string {
       font-size: 8.5pt;
       line-height: 1.55;
       border: 1px solid #005555;
+      border-bottom: 2px solid #004d4d;
       direction: rtl;
     }
     .content-table td {
@@ -1272,6 +1360,7 @@ export function getBaseStyles(fontBase64: string, katexCss: string): string {
       margin: 0;
       line-height: inherit;
       text-align: inherit;
+      white-space: normal;
     }
     .content-table code,
     .content-table .katex,
@@ -1331,7 +1420,7 @@ export function getBaseStyles(fontBase64: string, katexCss: string): string {
       display: inline-block;
       font-size: 1.05em;
       line-height: 1.2;
-      vertical-align: -0.1em;
+      white-space: normal;
       color: currentColor;
       overflow-wrap: normal !important;
       word-break: normal !important;
@@ -1358,15 +1447,15 @@ export function getBaseStyles(fontBase64: string, katexCss: string): string {
       break-inside: avoid;
       box-sizing: border-box;
     }
+    @media print {
+      .katex-display {
+        overflow-x: visible !important;
+      }
+    }
     .katex-display > .katex {
       display: inline-block !important;
       margin: 4px 0 !important;
       max-width: 100%;
-    }
-    /* KaTeX Fraction Line Definition for high-resolution print */
-    .katex .mfrac .frac-line {
-      min-height: 0.05em;
-      border-bottom-width: 0.05em !important;
     }
 
     /* Chemical & Chart Cards */
@@ -1609,8 +1698,14 @@ export function getBaseStyles(fontBase64: string, katexCss: string): string {
     }
     .content-hr, hr {
       border: 0;
-      border-top: 1px solid #e2e8f0;
+      border-top: 1px solid #cbd5e1;
       margin: 16px 0;
+      height: 0;
+    }
+    .content-blockquote hr,
+    blockquote hr {
+      border-top-color: #94a3b8;
+      margin: 10px 0;
     }
     .content-blockquote {
       margin: 12px 0;

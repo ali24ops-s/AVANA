@@ -162,6 +162,7 @@ export class DrizzlePocketAdminStore implements PocketAdminStore {
         .where(
           sql`${pocketClinicalReviewerCredentials.isActive} = true
             AND ${pocketClinicalReviewerCredentials.suspendedAt} IS NULL
+            AND ${pocketClinicalReviewerCredentials.revokedAt} IS NULL
             AND ${pocketClinicalReviewerCredentials.licenseExpiresAt} > NOW()`,
         ),
       this.db
@@ -189,6 +190,8 @@ export class DrizzlePocketAdminStore implements PocketAdminStore {
 
     if (query.status) {
       conditions.push(eq(pocketScientificAssertions.status, query.status));
+    } else if (query.statuses && query.statuses.length > 0) {
+      conditions.push(inArray(pocketScientificAssertions.status, [...query.statuses]));
     }
 
     if (query.aggregateType === "drug") {

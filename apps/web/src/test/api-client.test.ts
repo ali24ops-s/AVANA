@@ -126,6 +126,46 @@ describe("API Client", () => {
       expect(apiErr.message).toBe("مهلت زمانی درخواست به پایان رسید. لطفاً دوباره تلاش کنید.");
     });
 
+    it("rethrows original AbortError when request signal is aborted", async () => {
+      const controller = new AbortController();
+      const abortError = new DOMException("The user aborted a request.", "AbortError");
+      vi.spyOn(globalThis, "fetch").mockRejectedValue(abortError);
+      controller.abort();
+
+      const client = createApiClient({ baseUrl: "" });
+      let thrownError: unknown;
+      try {
+        await client.get("/v1/pocket/search/suggestions", {
+          params: { q: "asp" },
+          signal: controller.signal,
+        });
+      } catch (err) {
+        thrownError = err;
+      }
+
+      expect(thrownError).toBe(abortError);
+      expect(thrownError).not.toBeInstanceOf(ApiError);
+      expect((thrownError as DOMException).name).toBe("AbortError");
+    });
+
+    it("maps TimeoutError DOMException to ApiError with timeout code", async () => {
+      const timeoutError = new DOMException("The operation timed out.", "TimeoutError");
+      vi.spyOn(globalThis, "fetch").mockRejectedValue(timeoutError);
+
+      const client = createApiClient({ baseUrl: "" });
+      let thrownError: unknown;
+      try {
+        await client.get("/v1/courses");
+      } catch (err) {
+        thrownError = err;
+      }
+
+      expect(thrownError).toBeInstanceOf(ApiError);
+      const apiErr = thrownError as ApiError;
+      expect(apiErr.code).toBe("timeout");
+      expect(apiErr.isTimeout).toBe(true);
+    });
+
     it("maps fetch network disconnect or failure to ApiError with service_unavailable code and isNetworkError helper", async () => {
       const networkError = new TypeError("Failed to fetch");
       vi.spyOn(globalThis, "fetch").mockRejectedValue(networkError);

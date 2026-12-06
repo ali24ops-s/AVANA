@@ -1048,7 +1048,8 @@ describe("Presentation Slide Generation & Gemini Citation Grounding (Phase 2A-2.
 
         const result = ensureKeyPointsInSpeech(speechContent, "fa");
         expect(result.speechText).toContain(speechContent.speechText);
-        expect(result.speechText).toContain("همچنین در تکمیل این اسلاید، بر این نکات کلیدی تأکید می‌شود که");
+        expect(result.speechText).toContain("در همین راستا،");
+        expect(result.speechText).not.toContain("همچنین در تکمیل این اسلاید");
         expect(result.speechText).toContain("کاهش مورتالیتی قلبی");
         expect(result.speechText).toContain("بهبود عملکرد کلیوی");
 
@@ -1117,6 +1118,211 @@ describe("Presentation Slide Generation & Gemini Citation Grounding (Phase 2A-2.
         expect(metadata.speechContent).toBeDefined();
         expect(metadata.speechContent.speechText).toContain("مهار ویتامین کا اپوکسید ردوکتاز");
         expect(metadata.speechContent.keyPoints).toContain("مهار ویتامین کا اپوکسید ردوکتاز");
+      });
+    });
+
+    describe("Independent Key Points Coverage & Safe Repair", () => {
+      it("does NOT trigger repair when citations are valid and keyPoints are covered", async () => {
+        await attachSnapshot([
+          { chunkId: validChunk1Id, content: validChunk1Content, contentHash: validChunk1Hash },
+        ]);
+
+        let callCount = 0;
+        gateway.complete = async () => {
+          callCount++;
+          return {
+            text: JSON.stringify({
+              speechText:
+                "وارفارین با مهار آنزیم ویتامین کا اپوکسید ردوکتاز باعث کاهش مرگ و میر ناشی از ترومبوز می‌شود.",
+              supplementaryExplanation: "",
+              keyPoints: ["مهار ویتامین کا اپوکسید ردوکتاز", "کاهش مورتالیتی ترومبوز"],
+              examPoints: [],
+              suggestedDurationSeconds: 70,
+              citations: [{ chunkId: validChunk1Id }],
+              claims: [
+                {
+                  text: "Warfarin inhibits vitamin K epoxide reductase",
+                  chunkIds: [validChunk1Id],
+                  evidenceStatus: "supported",
+                },
+              ],
+            }),
+            model: "gemini-3.5-flash-lite",
+            usage: { inputTokens: 100, outputTokens: 100 },
+            finishReason: "stop",
+          };
+        };
+
+        const result = await service.generateSlide({
+          actor: testActor,
+          projectId: testProjectId,
+          slideId: testSlideId,
+        });
+
+        expect(callCount).toBe(1);
+        expect(result.repairAttempted).toBe(false);
+        expect(result.status).toBe("accepted");
+      });
+
+      it("triggers single repair when citations are valid but keyPoints are missing, preserving citations", async () => {
+        await attachSnapshot([
+          { chunkId: validChunk1Id, content: validChunk1Content, contentHash: validChunk1Hash },
+        ]);
+
+        let callCount = 0;
+        gateway.complete = async () => {
+          callCount++;
+          if (callCount === 1) {
+            return {
+              text: JSON.stringify({
+                speechText: "این دارو برای بیماران قلبی تجویز می‌شود.",
+                supplementaryExplanation: "",
+                keyPoints: ["مهار ویتامین کا اپوکسید ردوکتاز", "پایش منظم INR"],
+                examPoints: [],
+                suggestedDurationSeconds: 60,
+                citations: [{ chunkId: validChunk1Id }],
+                claims: [
+                  {
+                    text: "Warfarin inhibits vitamin K",
+                    chunkIds: [validChunk1Id],
+                    evidenceStatus: "supported",
+                  },
+                ],
+              }),
+              model: "gemini-3.5-flash-lite",
+              usage: { inputTokens: 100, outputTokens: 90 },
+              finishReason: "stop",
+            };
+          }
+          return {
+            text: JSON.stringify({
+              speechText:
+                "این دارو با مهار ویتامین کا اپوکسید ردوکتاز عمل می‌کند و در طول درمان پایش منظم INR ضروری است.",
+              supplementaryExplanation: "",
+              keyPoints: ["مهار ویتامین کا اپوکسید ردوکتاز", "پایش منظم INR"],
+              examPoints: [],
+              suggestedDurationSeconds: 65,
+              citations: [{ chunkId: validChunk1Id }],
+              claims: [
+                {
+                  text: "Warfarin inhibits vitamin K",
+                  chunkIds: [validChunk1Id],
+                  evidenceStatus: "supported",
+                },
+              ],
+            }),
+            model: "gemini-3.5-flash-lite",
+            usage: { inputTokens: 120, outputTokens: 110 },
+            finishReason: "stop",
+          };
+        };
+
+        const result = await service.generateSlide({
+          actor: testActor,
+          projectId: testProjectId,
+          slideId: testSlideId,
+        });
+
+        expect(callCount).toBe(2);
+        expect(result.repairAttempted).toBe(true);
+        expect(result.status).toBe("accepted");
+        expect(result.speechContent?.speechText).toContain("پایش منظم INR");
+        expect(result.speechContent?.citations).toHaveLength(1);
+      });
+
+      it("preserves previous valid speech when Key-Points-only repair fails", async () => {
+        await attachSnapshot([
+          { chunkId: validChunk1Id, content: validChunk1Content, contentHash: validChunk1Hash },
+        ]);
+
+        let callCount = 0;
+        gateway.complete = async () => {
+          callCount++;
+          if (callCount === 1) {
+            return {
+              text: JSON.stringify({
+                speechText: "توضیح اولیه معتبر درباره دارو.",
+                supplementaryExplanation: "",
+                keyPoints: ["مکانیسم اثر کلیوی", "تنظیم دوز بر اساس کراتینین"],
+                examPoints: [],
+                suggestedDurationSeconds: 60,
+                citations: [{ chunkId: validChunk1Id }],
+                claims: [
+                  {
+                    text: "Warfarin inhibits vitamin K",
+                    chunkIds: [validChunk1Id],
+                    evidenceStatus: "supported",
+                  },
+                ],
+              }),
+              model: "gemini-3.5-flash-lite",
+              usage: { inputTokens: 100, outputTokens: 90 },
+              finishReason: "stop",
+            };
+          }
+          throw new Error("Transient repair failure");
+        };
+
+        const result = await service.generateSlide({
+          actor: testActor,
+          projectId: testProjectId,
+          slideId: testSlideId,
+        });
+
+        expect(callCount).toBe(2);
+        expect(result.status).toBe("accepted");
+        expect(result.repairAttempted).toBe(true);
+        expect(result.speechContent?.speechText).toBe("توضیح اولیه معتبر درباره دارو.");
+      });
+
+      it("triggers repair for empty-snapshot slide when keyPoints are missing", async () => {
+        await attachSnapshot([]);
+
+        let callCount = 0;
+        gateway.complete = async () => {
+          callCount++;
+          if (callCount === 1) {
+            return {
+              text: JSON.stringify({
+                speechText: "خوش آمدید به ارائه امروز.",
+                supplementaryExplanation: "",
+                keyPoints: ["اهداف یادگیری جلسه", "مرور کلی مباحث"],
+                examPoints: [],
+                suggestedDurationSeconds: 45,
+                citations: [],
+                claims: [],
+              }),
+              model: "gemini-3.5-flash-lite",
+              usage: { inputTokens: 80, outputTokens: 70 },
+              finishReason: "stop",
+            };
+          }
+          return {
+            text: JSON.stringify({
+              speechText: "خوش آمدید؛ در این جلسه اهداف یادگیری جلسه و مرور کلی مباحث را دنبال می‌کنیم.",
+              supplementaryExplanation: "",
+              keyPoints: ["اهداف یادگیری جلسه", "مرور کلی مباحث"],
+              examPoints: [],
+              suggestedDurationSeconds: 45,
+              citations: [],
+              claims: [],
+            }),
+            model: "gemini-3.5-flash-lite",
+            usage: { inputTokens: 100, outputTokens: 90 },
+            finishReason: "stop",
+          };
+        };
+
+        const result = await service.generateSlide({
+          actor: testActor,
+          projectId: testProjectId,
+          slideId: testSlideId,
+        });
+
+        expect(callCount).toBe(2);
+        expect(result.status).toBe("accepted");
+        expect(result.repairAttempted).toBe(true);
+        expect(result.speechContent?.speechText).toContain("اهداف یادگیری جلسه");
       });
     });
   });

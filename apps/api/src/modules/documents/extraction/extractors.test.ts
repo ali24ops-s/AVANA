@@ -335,7 +335,7 @@ describe("extractor registry", () => {
   });
 
   it("throws for unsupported mime types", () => {
-    expect(() => selectExtractor("audio/mp3")).toThrow(ExtractionError);
+    expect(() => selectExtractor("video/mp4")).toThrow(ExtractionError);
     expect(() => selectExtractor("application/octet-stream")).toThrow(
       ExtractionError,
     );
@@ -346,6 +346,6 @@ describe("extractor registry", () => {
     expect(isSupportedMimeType(DOCX_MIME)).toBe(true);
     expect(isSupportedMimeType(PPTX_MIME)).toBe(true);
     expect(isSupportedMimeType("text/plain")).toBe(true);
-    expect(isSupportedMimeType("audio/mp3")).toBe(false);
+    expect(isSupportedMimeType("video/mp4")).toBe(false);
   });
 });

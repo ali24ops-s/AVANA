@@ -2,6 +2,7 @@ import React, { useEffect, useRef } from "react";
 import { Search, AlertCircle, ArrowLeft, Loader2, CornerDownLeft } from "lucide-react";
 import type { PocketSearchSuggestion } from "../../lib/api/pocket.js";
 import { AggregateTypeBadge } from "./AggregateTypeBadge.js";
+import { sanitizePocketDisplayText } from "./pocketFormatters.js";
 
 export interface PocketSearchDropdownProps {
   isOpen: boolean;
@@ -126,8 +127,8 @@ export const PocketSearchDropdown: React.FC<PocketSearchDropdownProps> = ({
                     <span className="text-sm font-bold text-[var(--color-text-primary)] truncate">
                       {item.titleFa}
                     </span>
-                    <span className="text-xs font-mono text-[var(--color-text-muted)] truncate">
-                      ({item.titleEn})
+                    <span className="text-xs font-mono text-[var(--color-text-muted)] truncate" dir="ltr">
+                      {item.titleEn}
                     </span>
                   </div>
 
@@ -139,7 +140,7 @@ export const PocketSearchDropdown: React.FC<PocketSearchDropdownProps> = ({
                     )}
                     {item.matchedText && item.matchedText !== item.titleFa && (
                       <span className="text-[11px] text-[#008080] dark:text-teal-400 bg-teal-50 dark:bg-teal-950/60 px-1.5 py-0.5 rounded">
-                        منطبق با: {item.matchedText}
+                        منطبق با: {sanitizePocketDisplayText(item.matchedText)}
                       </span>
                     )}
                   </div>

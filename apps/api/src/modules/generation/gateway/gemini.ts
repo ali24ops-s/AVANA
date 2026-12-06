@@ -27,14 +27,38 @@ import {
   type GeminiKeySlot,
   type KeySlotConfig,
 } from "./gemini-key-pool.js";
-import type { GeminiRateLimiterOptions } from "./gemini-rate-limiter.js";
+import {
+  msUntilNextPacificMidnight,
+  type GeminiRateLimiterOptions,
+} from "./gemini-rate-limiter.js";
+import {
+  resolveGeminiModelRoute,
+  normalizeGeminiGenerationConfig,
+} from "./model-routing.js";
 import type { Redis } from "ioredis";
 import { SocksProxyAgent } from "socks-proxy-agent";
 import { createSocksProxyFetch, type SocksProxyFetchOptions } from "./socks-fetch.js";
 
 export const DEFAULT_GEMINI_MODEL = "gemini-3.5-flash-lite";
 export const DEFAULT_REQUEST_TIMEOUT_MS = 180_000;
+export const DEFAULT_AUDIO_TIMEOUT_MS = 300_000;
 export const GEMINI_API_BASE_URL = "https://generativelanguage.googleapis.com/v1beta/models";
+export const GEMINI_FILES_API_BASE_URL = "https://generativelanguage.googleapis.com";
+
+export interface AudioTranscriptionRequest {
+  audioData: Buffer;
+  mimeType: string;
+  displayName?: string;
+  prompt: string;
+  jsonSchema?: unknown;
+  temperature?: number;
+  maxTokens?: number;
+  correlationId: string;
+  organizationId: CompletionRequest["organizationId"];
+  documentId: CompletionRequest["documentId"];
+  signal?: AbortSignal;
+  timeoutMs?: number;
+}
 
 export interface GeminiModelGatewayOptions {
   /** Optional single API key (legacy backward compatibility). */
@@ -396,6 +420,18 @@ export function adaptToGeminiJsonSchema(jsonSchema: unknown): Record<string, unk
                     conceptA: { type: "string" },
                     conceptB: { type: "string" },
                     keyDifferences: { type: "string" },
+                    axes: {
+                      type: "array",
+                      items: {
+                        type: "object",
+                        properties: {
+                          criterion: { type: "string" },
+                          valueA: { type: "string" },
+                          valueB: { type: "string" },
+                        },
+                        required: ["criterion", "valueA", "valueB"],
+                      },
+                    },
                   },
                   required: ["conceptA", "conceptB", "keyDifferences"],
                 },
@@ -756,6 +792,7 @@ export class GeminiModelGateway implements ModelGateway {
   private logRequestEvent(params: {
     event: "attempt" | "retry" | "success" | "failover" | "error";
     slotId: string;
+    model?: string;
     attempt: number;
     maxAttempts: number;
     status?: number;
@@ -772,6 +809,7 @@ export class GeminiModelGateway implements ModelGateway {
     const corrId = params.req.correlationId || "unknown";
     const jobId = params.req.jobId || corrId;
     const stage = params.req.stage || "generation";
+    const loggedModel = params.model || this.modelName;
 
     const statusStr = params.status !== undefined ? `HTTP ${params.status}` : "Network/Timeout";
     const errSnippet = sanitizedMsg
@@ -780,7 +818,7 @@ export class GeminiModelGateway implements ModelGateway {
     const delayStr = params.delayMs !== undefined ? ` in ${(params.delayMs / 1000).toFixed(1)}s` : "";
 
     process.stdout.write(
-      `[gemini-gateway] [provider: ${this.provider}, model: ${this.modelName}, slot: ${params.slotId}] [stage: ${stage}, job: ${jobId}, doc: ${docId}] ${params.event.toUpperCase()} (${statusStr}${errSnippet}, attempt ${params.attempt}/${params.maxAttempts}, ${params.durationMs}ms). Decision: ${params.decision || "none"}${delayStr}\n`,
+      `[gemini-gateway] [provider: ${this.provider}, model: ${loggedModel}, slot: ${params.slotId}] [stage: ${stage}, job: ${jobId}, doc: ${docId}] ${params.event.toUpperCase()} (${statusStr}${errSnippet}, attempt ${params.attempt}/${params.maxAttempts}, ${params.durationMs}ms). Decision: ${params.decision || "none"}${delayStr}\n`,
     );
   }
 
@@ -789,7 +827,7 @@ export class GeminiModelGateway implements ModelGateway {
    */
   private classifyError(err: unknown): {
     type: "switch" | "rethrow";
-    reason?: "invalid" | "quota_exhausted" | "rate_limited" | "server_error";
+    reason?: "invalid" | "quota_exhausted" | "rate_limited" | "server_error" | "model_unavailable";
     cooldownMs?: number;
   } {
     if (!(err instanceof GeminiHttpError)) {
@@ -799,9 +837,18 @@ export class GeminiModelGateway implements ModelGateway {
     const { status, body, geminiStatus, geminiMessage } = err;
     const lower = `${body} ${geminiStatus || ""} ${geminiMessage || ""}`.toLowerCase();
 
-    // 400 Bad Request / 404 Not Found (schema, prompt, or invalid model name) -> non-retryable
-    if (status === 400 || status === 404) {
+    // 400 Bad Request (schema, prompt, invalid request) -> non-retryable, never marks RPD
+    if (status === 400) {
       return { type: "rethrow" };
+    }
+
+    // 404 Not Found -> Model Access / Unknown Model for this project
+    if (status === 404) {
+      return {
+        type: "switch",
+        reason: "model_unavailable",
+        cooldownMs: 60 * 60 * 1000,
+      };
     }
 
     // 401 Unauthorized -> Invalid Key
@@ -809,20 +856,8 @@ export class GeminiModelGateway implements ModelGateway {
       return { type: "switch", reason: "invalid" };
     }
 
-    // 403 Forbidden -> Inspect body for quota vs invalid key vs general permission/location
+    // 403 Forbidden -> Inspect body carefully: API Key Invalid vs RPD Quota vs Model Access vs Permission
     if (status === 403) {
-      if (
-        lower.includes("generaterequestsperday") ||
-        lower.includes("quota") ||
-        lower.includes("ratelimitexceeded") ||
-        lower.includes("resource_exhausted")
-      ) {
-        return {
-          type: "switch",
-          reason: "quota_exhausted",
-          cooldownMs: 24 * 60 * 60 * 1000,
-        };
-      }
       if (
         lower.includes("api_key_invalid") ||
         lower.includes("api key not valid") ||
@@ -832,11 +867,53 @@ export class GeminiModelGateway implements ModelGateway {
       ) {
         return { type: "switch", reason: "invalid" };
       }
+      if (
+        lower.includes("generaterequestsperday") ||
+        lower.includes("generate_requests_per_day") ||
+        lower.includes("requestsperday") ||
+        lower.includes("requests_per_day") ||
+        lower.includes("daily quota")
+      ) {
+        return {
+          type: "switch",
+          reason: "quota_exhausted",
+          cooldownMs: msUntilNextPacificMidnight(),
+        };
+      }
+      if (
+        lower.includes("model") &&
+        (lower.includes("not found") ||
+          lower.includes("not supported") ||
+          lower.includes("not enabled") ||
+          lower.includes("does not have access"))
+      ) {
+        return {
+          type: "switch",
+          reason: "model_unavailable",
+          cooldownMs: 60 * 60 * 1000,
+        };
+      }
+      // General Permission / Billing 403 -> non-retryable, never marks RPD
       return { type: "rethrow" };
     }
 
-    // 429 Too Many Requests -> Inspect body for daily quota vs temporary rate limit
+    // 429 Too Many Requests -> Strictly separate RPD exceeded vs RPM/TPM rate limit
     if (status === 429) {
+      if (
+        lower.includes("generaterequestsperday") ||
+        lower.includes("generate_requests_per_day") ||
+        lower.includes("requestsperday") ||
+        lower.includes("requests_per_day") ||
+        lower.includes("daily quota") ||
+        lower.includes("perday") ||
+        lower.includes("per_day")
+      ) {
+        return {
+          type: "switch",
+          reason: "quota_exhausted",
+          cooldownMs: msUntilNextPacificMidnight(),
+        };
+      }
       const match = body.match(/retry in ([0-9.]+)\s*s/i);
       if (match && match[1]) {
         const cooldownSec = Math.ceil(parseFloat(match[1])) + 2;
@@ -846,20 +923,11 @@ export class GeminiModelGateway implements ModelGateway {
           cooldownMs: cooldownSec * 1000,
         };
       }
-      if (
-        lower.includes("generaterequestsperday") ||
-        lower.includes("daily quota")
-      ) {
-        return {
-          type: "switch",
-          reason: "quota_exhausted",
-          cooldownMs: 24 * 60 * 60 * 1000,
-        };
-      }
+      // RPM / TPM temporary cooldown (does NOT mark RPD exhausted)
       return {
         type: "switch",
         reason: "rate_limited",
-        cooldownMs: 60 * 1000,
+        cooldownMs: 30 * 1000,
       };
     }
 
@@ -940,6 +1008,7 @@ export class GeminiModelGateway implements ModelGateway {
   private parseResponse(
     responseText: string,
     req?: CompletionRequest,
+    modelOverride?: string,
   ): CompletionResult {
     let data: {
       candidates?: Array<{
@@ -1008,13 +1077,14 @@ export class GeminiModelGateway implements ModelGateway {
       );
     }
 
+    const resolvedModel = modelOverride || model;
     process.stdout.write(
-      `[GENERATION] gemini_response_metrics: stage=${req?.stage ?? "unknown"} model=${model} finishReason=${finishReason} inputTokens=${inputTokens} outputTokens=${outputTokens} responseLength=${responseLength}\n`,
+      `[GENERATION] gemini_response_metrics: stage=${req?.stage ?? "unknown"} model=${resolvedModel} finishReason=${finishReason} inputTokens=${inputTokens} outputTokens=${outputTokens} responseLength=${responseLength}\n`,
     );
 
     return {
       text: rawText.trim(),
-      model,
+      model: resolvedModel,
       usage: {
         inputTokens,
         outputTokens,
@@ -1092,17 +1162,6 @@ export class GeminiModelGateway implements ModelGateway {
       generationConfig.responseMimeType = "application/json";
     }
 
-    const requestBody: Record<string, unknown> = {
-      contents,
-      generationConfig,
-    };
-
-    if (systemParts.length > 0) {
-      requestBody.systemInstruction = {
-        parts: systemParts,
-      };
-    }
-
     const promptChars = req.messages.reduce(
       (acc, m) => acc + (m.content ? m.content.length : 0),
       0,
@@ -1111,30 +1170,80 @@ export class GeminiModelGateway implements ModelGateway {
     const isInteractive =
       req.stage === "interactive" ||
       req.stage === "assistant" ||
+      req.routeKey === "assistant" ||
       (req as { priority?: string }).priority === "high";
 
-    const url = `${GEMINI_API_BASE_URL}/${encodeURIComponent(this.modelName)}:generateContent`;
-    const maxTotalAttempts = 3;
+    const route =
+      req.model || req.routeKey || req.stage
+        ? resolveGeminiModelRoute(req.routeKey ?? req.stage, {
+            overrideModel: req.model,
+            overrideFallbackModels: req.fallbackModels,
+            disableFallback: req.disableModelFallback,
+          })
+        : { primaryModel: this.modelName, fallbackModels: [] };
+
+    const candidateModels = Array.from(
+      new Set([route.primaryModel, ...route.fallbackModels]),
+    );
+    const maxTransientRetriesPerModel = 2;
+    const maxProjectSwitchesPerModel = Math.max(3, this.keyPool.getAllKeys().length + 1);
+    const maxTotalAttempts = maxTransientRetriesPerModel + maxProjectSwitchesPerModel + 1;
     let lastError: Error | null = null;
 
-    for (let attempt = 0; attempt < maxTotalAttempts; attempt++) {
-      let slot: GeminiKeySlot;
-      let reservationId: string | undefined;
-      try {
-        const acquired = await this.keyPool.acquireKeySlotAsync({
-          model: this.modelName,
-          isInteractive,
-          estimatedTokens,
-          correlationId: req.correlationId || req.jobId,
-        });
-        slot = acquired.slot;
-        reservationId = acquired.reservationId;
-      } catch (poolErr) {
-        if (lastError && poolErr instanceof DomainError && poolErr.code === "rate_limit_exceeded") {
-          throw lastError;
-        }
-        throw poolErr;
+    for (let modelIdx = 0; modelIdx < candidateModels.length; modelIdx++) {
+      const activeModel = candidateModels[modelIdx];
+      const hasNextModel = modelIdx < candidateModels.length - 1;
+      const normalizedGenConfig = normalizeGeminiGenerationConfig(
+        activeModel,
+        generationConfig,
+      );
+      const requestBody: Record<string, unknown> = {
+        contents,
+        generationConfig: normalizedGenConfig,
+      };
+      if (systemParts.length > 0) {
+        requestBody.systemInstruction = {
+          parts: systemParts,
+        };
       }
+
+      const url = `${GEMINI_API_BASE_URL}/${encodeURIComponent(activeModel)}:generateContent`;
+      let shouldTryNextModel = false;
+      let transientRetriesUsed = 0;
+      let projectSwitchesUsed = 0;
+
+      for (let attempt = 0; attempt < maxTotalAttempts; attempt++) {
+        let slot: GeminiKeySlot;
+        let reservationId: string | undefined;
+        try {
+          const acquired = await this.keyPool.acquireKeySlotAsync({
+            model: activeModel,
+            isInteractive,
+            estimatedTokens,
+            correlationId: req.correlationId || req.jobId,
+          });
+          slot = acquired.slot;
+          reservationId = acquired.reservationId;
+        } catch (poolErr) {
+          if (poolErr instanceof DomainError && poolErr.code === "rate_limit_exceeded") {
+            const detailReason =
+              typeof poolErr.details === "object" && poolErr.details !== null
+                ? (poolErr.details as { reason?: string }).reason
+                : undefined;
+            if (
+              hasNextModel &&
+              (detailReason === "rpd_exceeded" || detailReason === "model_unavailable")
+            ) {
+              lastError = poolErr;
+              shouldTryNextModel = true;
+              break;
+            }
+            if (lastError) {
+              throw lastError;
+            }
+          }
+          throw poolErr;
+        }
 
       const startTime = Date.now();
       const attemptController = new AbortController();
@@ -1214,8 +1323,9 @@ export class GeminiModelGateway implements ModelGateway {
           : (fetchErr instanceof Error ? fetchErr.message : String(fetchErr));
         const sanitizedErr = this.sanitize(rawErr);
 
-        if (attempt < maxTotalAttempts - 1) {
-          const delayMs = this.calculateBackoffMs(attempt);
+        if (transientRetriesUsed < maxTransientRetriesPerModel) {
+          const delayMs = this.calculateBackoffMs(transientRetriesUsed);
+          transientRetriesUsed += 1;
           this.logRequestEvent({
             event: "retry",
             slotId: slot.id,
@@ -1255,11 +1365,11 @@ export class GeminiModelGateway implements ModelGateway {
         }
       }
 
-      // 3. Handle successful HTTP response (200-299)
+          // 3. Handle successful HTTP response (200-299)
       if (response.status >= 200 && response.status < 300) {
         let parsed: CompletionResult;
         try {
-          parsed = this.parseResponse(responseText, req);
+          parsed = this.parseResponse(responseText, req, activeModel);
         } catch (parseErr) {
           if (reservationId) {
             try {
@@ -1270,6 +1380,7 @@ export class GeminiModelGateway implements ModelGateway {
               await this.keyPool.reportSuccessAsync(slot.id, {
                 reservationId,
                 actualTokens: actual > 0 ? actual : undefined,
+                model: activeModel,
               });
             } catch {
               await this.keyPool.releaseReservationAsync(slot.id, reservationId);
@@ -1282,10 +1393,12 @@ export class GeminiModelGateway implements ModelGateway {
         await this.keyPool.reportSuccessAsync(slot.id, {
           reservationId,
           actualTokens: actualTokens > 0 ? actualTokens : undefined,
+          model: activeModel,
         });
         this.logRequestEvent({
           event: "success",
           slotId: slot.id,
+          model: activeModel,
           attempt: attempt + 1,
           maxAttempts: maxTotalAttempts,
           status: response.status,
@@ -1306,10 +1419,12 @@ export class GeminiModelGateway implements ModelGateway {
       if (classification.reason === "server_error") {
         await this.keyPool.reportFailureAsync(slot.id, "server_error", undefined, {
           reservationId,
+          model: activeModel,
         });
 
-        if (attempt < maxTotalAttempts - 1) {
-          const delayMs = this.calculateBackoffMs(attempt);
+        if (transientRetriesUsed < maxTransientRetriesPerModel) {
+          const delayMs = this.calculateBackoffMs(transientRetriesUsed);
+          transientRetriesUsed += 1;
           this.logRequestEvent({
             event: "retry",
             slotId: slot.id,
@@ -1345,17 +1460,18 @@ export class GeminiModelGateway implements ModelGateway {
         this.throwClassifiedError(httpErr);
       }
 
-      // Case B: Key rotation switch (401, 403 quota/invalid, 429 rate/quota)
+      // Case B: Key rotation switch (401, 403 quota/invalid, 429 rate/quota, 404/403 model_unavailable)
       if (classification.type === "switch" && classification.reason) {
         await this.keyPool.reportFailureAsync(
           slot.id,
           classification.reason,
           classification.cooldownMs,
-          { reservationId },
+          { reservationId, model: activeModel },
         );
         this.logRequestEvent({
           event: "failover",
           slotId: slot.id,
+          model: activeModel,
           attempt: attempt + 1,
           maxAttempts: maxTotalAttempts,
           status: httpErr.status,
@@ -1363,30 +1479,41 @@ export class GeminiModelGateway implements ModelGateway {
           geminiStatus: httpErr.geminiStatus,
           geminiMessage: httpErr.geminiMessage || httpErr.statusText,
           durationMs,
-          decision: `Failover: slot marked ${classification.reason}. Switching to next key slot`,
+          decision: `Failover: slot marked ${classification.reason} for model ${activeModel}. Switching to next project/key`,
           req,
         });
 
-        const hasOtherHealthyKeys = await this.keyPool.hasOtherHealthyProjectsAsync(
+        const hasOtherHealthyProjects = await this.keyPool.hasOtherHealthyProjectsForModelAsync(
           slot.id,
-          classification.reason,
+          activeModel,
         );
 
-        if (hasOtherHealthyKeys && attempt < maxTotalAttempts - 1) {
+        if (hasOtherHealthyProjects && projectSwitchesUsed < maxProjectSwitchesPerModel) {
+          projectSwitchesUsed += 1;
           continue;
         }
 
-        // No other key available or attempts exhausted
+        if (
+          hasNextModel &&
+          (classification.reason === "quota_exhausted" ||
+            classification.reason === "model_unavailable")
+        ) {
+          shouldTryNextModel = true;
+          break;
+        }
+
+        // No other project/model available or attempts exhausted
         this.throwClassifiedError(httpErr);
       }
 
-      // Case C: Non-retryable error (400, 403 permission, 404)
+      // Case C: Non-retryable error (400, 403 permission)
       if (reservationId) {
         await this.keyPool.releaseReservationAsync(slot.id, reservationId);
       }
       this.logRequestEvent({
         event: "error",
         slotId: slot.id,
+        model: activeModel,
         attempt: attempt + 1,
         maxAttempts: maxTotalAttempts,
         status: httpErr.status,
@@ -1398,6 +1525,11 @@ export class GeminiModelGateway implements ModelGateway {
         req,
       });
       this.throwClassifiedError(httpErr);
+    }
+
+      if (!shouldTryNextModel) {
+        break;
+      }
     }
 
     if (lastError instanceof GeminiHttpError) {
@@ -1515,6 +1647,257 @@ export class GeminiModelGateway implements ModelGateway {
         reason: isTimeout ? "Gemini request timed out" : `Gemini connection failed: ${this.sanitize(err instanceof Error ? err.message : String(err))}`,
       };
     }
+  }
+
+  /**
+   * Upload an audio buffer to Gemini Files API, poll until ACTIVE, and return { name, uri }.
+   */
+  private async uploadAudioFile(
+    apiKey: string,
+    audioData: Buffer,
+    mimeType: string,
+    signal: AbortSignal,
+  ): Promise<{ name: string; uri: string }> {
+    const uploadUrl = `${GEMINI_FILES_API_BASE_URL}/upload/v1beta/files`;
+    const uploadRes = await this.fetchFn(uploadUrl, {
+      method: "POST",
+      headers: {
+        "x-goog-api-key": apiKey,
+        "Content-Type": mimeType,
+        "X-Goog-Upload-Protocol": "raw",
+      },
+      body: new Uint8Array(audioData),
+      signal,
+    });
+
+    const uploadText = await uploadRes.text();
+    if (!uploadRes.ok) {
+      throw new GeminiHttpError(uploadRes.status, uploadRes.statusText, uploadText);
+    }
+
+    const uploaded = JSON.parse(uploadText) as {
+      file?: { name?: string; uri?: string; state?: string };
+    };
+    const fileName = uploaded.file?.name;
+    const fileUri = uploaded.file?.uri;
+    if (!fileName || !fileUri) {
+      throw new Error("Gemini Files API response missing file name or uri");
+    }
+
+    let state = uploaded.file?.state;
+    let polls = 0;
+    while (state === "PROCESSING" && polls < 30) {
+      await this.sleepFn(2_000);
+      const pollRes = await this.fetchFn(`${GEMINI_FILES_API_BASE_URL}/v1beta/${fileName}`, {
+        method: "GET",
+        headers: { "x-goog-api-key": apiKey },
+        signal,
+      });
+      if (pollRes.ok) {
+        const pollData = (await pollRes.json()) as { state?: string };
+        state = pollData.state;
+      }
+      polls++;
+    }
+
+    if (state && state !== "ACTIVE") {
+      await this.deleteGeminiFile(apiKey, fileName);
+      throw new Error(`Gemini uploaded audio file state is ${state}`);
+    }
+
+    return { name: fileName, uri: fileUri };
+  }
+
+  /**
+   * Best-effort deletion of a temporary file from Gemini Files API.
+   */
+  private async deleteGeminiFile(apiKey: string, fileName: string): Promise<void> {
+    try {
+      await this.fetchFn(`${GEMINI_FILES_API_BASE_URL}/v1beta/${fileName}`, {
+        method: "DELETE",
+        headers: { "x-goog-api-key": apiKey },
+      });
+    } catch {
+      // Best-effort cleanup; never mask primary result or error.
+    }
+  }
+
+  /**
+   * Transcribe an audio file using Gemini Files API + generateContent,
+   * reusing KeyPool rotation, RateLimiter, Retry, and Usage tracking.
+   */
+  async transcribeAudio(req: AudioTranscriptionRequest): Promise<CompletionResult> {
+    if (req.signal?.aborted) {
+      const reason = req.signal.reason;
+      if (reason instanceof Error) throw reason;
+      const abortErr = new Error(
+        typeof reason === "string" ? reason : "Gemini audio request was aborted prior to execution",
+      );
+      abortErr.name = "AbortError";
+      throw abortErr;
+    }
+
+    const adaptedSchema = req.jsonSchema ? adaptToGeminiJsonSchema(req.jsonSchema) : null;
+    const generationConfig: Record<string, unknown> = {
+      temperature: req.temperature ?? 0.1,
+      responseMimeType: "application/json",
+      ...(req.maxTokens ? { maxOutputTokens: req.maxTokens } : {}),
+      ...(adaptedSchema ? { responseSchema: adaptedSchema } : {}),
+    };
+
+    const estimatedTokens = Math.ceil(req.prompt.length / 3.5) + (req.maxTokens ?? 4096);
+    const timeoutMs = req.timeoutMs ?? Math.max(this.timeoutMs, DEFAULT_AUDIO_TIMEOUT_MS);
+    const url = `${GEMINI_API_BASE_URL}/${encodeURIComponent(this.modelName)}:generateContent`;
+    const maxTotalAttempts = 3;
+    let lastError: Error | null = null;
+
+    const syntheticReq: CompletionRequest = {
+      promptVersion: "audio-transcript-v1",
+      messages: [{ role: "user", content: req.prompt }],
+      correlationId: req.correlationId,
+      organizationId: req.organizationId,
+      documentId: req.documentId,
+      stage: "audio_transcription",
+    };
+
+    for (let attempt = 0; attempt < maxTotalAttempts; attempt++) {
+      let slot: GeminiKeySlot;
+      let reservationId: string | undefined;
+      try {
+        const acquired = await this.keyPool.acquireKeySlotAsync({
+          model: this.modelName,
+          isInteractive: false,
+          estimatedTokens,
+          correlationId: req.correlationId,
+        });
+        slot = acquired.slot;
+        reservationId = acquired.reservationId;
+      } catch (poolErr) {
+        if (lastError && poolErr instanceof DomainError && poolErr.code === "rate_limit_exceeded") {
+          throw lastError;
+        }
+        throw poolErr;
+      }
+
+      const startTime = Date.now();
+      const attemptController = new AbortController();
+      const attemptTimer = setTimeout(() => attemptController.abort(), timeoutMs);
+      const abortListener = () => attemptController.abort(req.signal?.reason);
+      if (req.signal) {
+        req.signal.addEventListener("abort", abortListener, { once: true });
+      }
+
+      let uploadedFileName: string | undefined;
+      try {
+        const uploaded = await this.uploadAudioFile(
+          slot.apiKey,
+          req.audioData,
+          req.mimeType,
+          attemptController.signal,
+        );
+        uploadedFileName = uploaded.name;
+
+        const requestBody = {
+          contents: [
+            {
+              role: "user",
+              parts: [
+                { fileData: { mimeType: req.mimeType, fileUri: uploaded.uri } },
+                { text: req.prompt },
+              ],
+            },
+          ],
+          generationConfig,
+        };
+
+        const response = await this.fetchFn(url, {
+          method: "POST",
+          headers: {
+            "x-goog-api-key": slot.apiKey,
+            "Content-Type": "application/json",
+          },
+          body: JSON.stringify(requestBody),
+          signal: attemptController.signal,
+        });
+        const responseText = await response.text();
+        const durationMs = Date.now() - startTime;
+
+        if (response.status >= 200 && response.status < 300) {
+          const parsed = this.parseResponse(responseText, syntheticReq);
+          const actualTokens = (parsed.usage?.inputTokens ?? 0) + (parsed.usage?.outputTokens ?? 0);
+          await this.keyPool.reportSuccessAsync(slot.id, {
+            reservationId,
+            actualTokens: actualTokens > 0 ? actualTokens : undefined,
+          });
+          this.logRequestEvent({
+            event: "success",
+            slotId: slot.id,
+            attempt: attempt + 1,
+            maxAttempts: maxTotalAttempts,
+            status: response.status,
+            durationMs,
+            decision: "Audio transcription completed successfully",
+            req: syntheticReq,
+          });
+          return parsed;
+        }
+
+        const httpErr = new GeminiHttpError(response.status, response.statusText, responseText);
+        lastError = httpErr;
+        const classification = this.classifyError(httpErr);
+        if (classification.reason) {
+          await this.keyPool.reportFailureAsync(slot.id, classification.reason, undefined, {
+            reservationId,
+          });
+        } else {
+          await this.keyPool.releaseReservationAsync(slot.id, reservationId);
+        }
+
+        const isRetryable =
+          classification.reason === "server_error" ||
+          classification.reason === "rate_limited" ||
+          classification.reason === "quota_exhausted";
+        if (isRetryable && attempt < maxTotalAttempts - 1) {
+          const backoffMs = 1_000 * Math.pow(2, attempt);
+          await this.sleepFn(backoffMs);
+          continue;
+        }
+        throw httpErr;
+      } catch (err: unknown) {
+        if (err instanceof GeminiHttpError) {
+          throw err;
+        }
+        const isAbort = err instanceof Error && err.name === "AbortError";
+        const isTimeout = isAbort && !req.signal?.aborted;
+        const wrapped = isTimeout
+          ? new Error(`Gemini audio request timed out after ${timeoutMs}ms`)
+          : err instanceof Error
+            ? err
+            : new Error(String(err));
+        lastError = wrapped;
+
+        if (isTimeout) {
+          await this.keyPool.reportFailureAsync(slot.id, "server_error", undefined, { reservationId });
+          if (attempt < maxTotalAttempts - 1) {
+            await this.sleepFn(1_000 * Math.pow(2, attempt));
+            continue;
+          }
+        } else {
+          await this.keyPool.releaseReservationAsync(slot.id, reservationId);
+        }
+        throw wrapped;
+      } finally {
+        clearTimeout(attemptTimer);
+        if (req.signal) {
+          req.signal.removeEventListener("abort", abortListener);
+        }
+        if (uploadedFileName) {
+          await this.deleteGeminiFile(slot.apiKey, uploadedFileName);
+        }
+      }
+    }
+
+    throw lastError ?? new Error("Gemini audio transcription failed");
   }
 }
 

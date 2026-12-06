@@ -1978,4 +1978,71 @@ $$
       expect(normalized).not.toContain("\\approx");
     });
   });
+
+  describe("Horizontal Rules, Setext Prevention & Preprocessing Parity (Phase 1)", () => {
+    it("renders --- immediately after paragraph as <hr> instead of <h2>", () => {
+      const { container } = render(
+        <RichContent content={"پاراگراف اول فارسی\n---\nپاراگراف دوم"} />,
+      );
+      expect(container.querySelectorAll("hr")).toHaveLength(1);
+      expect(container.querySelectorAll("h2")).toHaveLength(0);
+    });
+
+    it("removes decorative ---, ***, and ___ immediately preceding ATX headings", () => {
+      const { container } = render(
+        <RichContent content={"متن اول\n\n---\n## تیتر دوم\n\n***\n### تیتر سوم"} />,
+      );
+      expect(container.querySelectorAll("hr")).toHaveLength(0);
+      expect(container.querySelectorAll("h2")).toHaveLength(1);
+      expect(container.querySelectorAll("h3")).toHaveLength(1);
+    });
+
+    it("renders indented/invisible-char ***, ___, and consecutive HRs as <hr>", () => {
+      const { container } = render(
+        <RichContent content={"    ***\n\n\u200C___\u200F\n\n---\n---"} />,
+      );
+      expect(container.querySelectorAll("hr")).toHaveLength(4);
+      expect(container.querySelectorAll("pre")).toHaveLength(0);
+    });
+
+    it("renders standalone single-line $$ math $$ as display math (.katex-display)", () => {
+      const { container } = render(
+        <RichContent content={"متن فارسی\n\n$$CL = \\frac{0.693 \\cdot V_d}{t_{1/2}}$$"} />,
+      );
+      expect(container.querySelectorAll(".katex-display")).toHaveLength(1);
+    });
+  });
+
+  describe("KaTeX 10-Case Math & Chemistry Matrix (Phase 2)", () => {
+    it("renders all 10 required formula categories cleanly without KaTeX errors", () => {
+      const md = [
+        "$$\\frac{a}{b}$$",
+        "",
+        "$$\\frac{1}{1+\\frac{a}{b}}$$",
+        "",
+        "$$\\sqrt{x^2+y^2}$$",
+        "",
+        "$$\\int_0^\\infty e^{-x^2}\\,dx = \\sum_{n=0}^{\\infty} \\frac{(-1)^n}{n!(2n+1)}$$",
+        "",
+        "$$x_{i,j}^{n+1} + C_{\\max}^{2+}$$",
+        "",
+        "$$\\ce{H2O + CO2 <=> H2CO3}$$",
+        "",
+        "$$\\text{CL} = \\frac{k_1 V_1 + k_2 V_2 + k_3 V_3 + k_4 V_4 + k_5 V_5 + k_6 V_6}{1 + K_a C_1 + K_b C_2 + K_c C_3 + K_d C_4}$$",
+        "",
+        "غلظت پلاسمایی $\\frac{C_0}{2}$ پس از نیمه‌عمر $t_{1/2}$ در پاراگراف فارسی:",
+        "",
+        "| دارو | فرمول |",
+        "| --- | --- |",
+        "| متفورمین | $t_{1/2} = \\frac{0.693 \\cdot V_d}{CL}$ |",
+      ].join("\n");
+
+      const { container } = render(<RichContent content={md} />);
+      expect(container.querySelectorAll(".katex-error")).toHaveLength(0);
+      expect(container.querySelectorAll(".katex-display")).toHaveLength(7);
+      expect(container.querySelectorAll(".mfrac").length).toBeGreaterThanOrEqual(7);
+      expect(container.querySelectorAll(".sqrt").length).toBeGreaterThanOrEqual(1);
+      expect(container.querySelectorAll("table .katex")).toHaveLength(1);
+    });
+  });
 });

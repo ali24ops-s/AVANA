@@ -532,7 +532,7 @@ export function normalizeRichContent(text: string): string {
         return part;
       }
 
-      let processed = part;
+      let processed = part.replace(/[\u00AD\uFEFF\uFFFD]/g, "");
 
       if (processed.includes("\\[")) {
         processed = processed.replace(/\\\[([\s\S]*?)\\\]/g, (_match, equation) => {
@@ -545,6 +545,12 @@ export function normalizeRichContent(text: string): string {
           return `$${equation}$`;
         });
       }
+
+      // Normalize standalone single-line $$ math $$ into multiline display math blocks
+      processed = processed.replace(
+        /^([ \t]*)\$\$(?!\$)((?:[^$\n]|\$(?!\$))+?)\$\$([ \t]*)$/gm,
+        "$1$$$$\n$1$2\n$1$$$$$3",
+      );
 
       processed = processed.replace(/(\$\$[\s\S]*?\$\$|\$[^$\n]+\$)/g, (mathBlock) => {
         let math = mathBlock
@@ -647,6 +653,8 @@ export function normalizeRichContent(text: string): string {
             .replace(/\\approx\b/g, "≈")
             .replace(/\\neq\b/g, "≠");
 
+          seg = normalizeMarkdownStructure(seg);
+
           return seg;
         })
         .join("");
@@ -654,6 +662,98 @@ export function normalizeRichContent(text: string): string {
       return normalizeMarkdownTables(processed);
     })
     .join("");
+}
+
+/**
+ * Normalizes malformed Markdown headings and horizontal rules outside code and math blocks:
+ * - Splits horizontal rules glued to ATX headings (e.g. "---### ۱. مقدمه‌ای" -> "---\n\n### ۱. مقدمه‌ای")
+ * - Ensures a space after ATX heading hashes ("###۱." -> "### ۱.")
+ * - Cleans invisible/non-ASCII whitespace and excessive indentation on horizontal rule lines ("---", "***", "___")
+ * - Prevents accidental Setext headings when "---" immediately follows a non-blank prose line
+ * - Removes decorative divider lines immediately preceding ATX headings
+ * - Separates 4+ dash rules glued to adjacent prose on the same line
+ * - Upgrades isolated incomplete "--" divider lines between blank lines to "---"
+ */
+export function normalizeMarkdownStructure(seg: string): string {
+  if (!seg) return seg;
+
+  let out = seg.replace(/\r\n/g, "\n");
+
+  // 1. Divider glued to ATX heading at the start of a line (e.g. "---### ۱. مقدمه‌ای", "-------### عنوان")
+  out = out.replace(
+    /^[ \t]*(?:-{3,}|\*{3,}|_{3,})[ \t]*(#{1,6})(?!#)[ \t]*(?=\S)/gm,
+    "---\n\n$1 ",
+  );
+
+  // 2. Divider glued to both preceding text and an ATX heading on the same line (e.g. "متن.---### عنوان")
+  out = out.replace(
+    /([^\s\n-])(-{3,})[ \t]*(#{1,6})(?!#)[ \t]*(?=\S)/gm,
+    "$1\n\n$2\n\n$3 ",
+  );
+
+  // 3. ATX headings (## to ######) missing space after hashes (e.g. "###۱. مقدمه‌ای")
+  out = out.replace(/^([ \t]{0,3})(#{2,6})([^\s#\n])/gm, "$1$2 $3");
+
+  // 4. Standalone horizontal rule lines (---, ***, ___, or spaced variants) with 4+ leading spaces or invisible characters
+  out = out.replace(
+    /^[ \t\u200B-\u200F\uFEFF\u00A0]*((?:-[ \t]*){3,}|(?:\*[ \t]*){3,}|(?:_[ \t]*){3,})[ \t\u200B-\u200F\uFEFF\u00A0]*$/gm,
+    (_match, rule: string) => rule.trim(),
+  );
+
+  // 4.1 Standalone horizontal rule lines prefixed with corrupted newline 'n' (e.g. "n---", "n___", "n***")
+  out = out.replace(
+    /^[ \t]*n(?:-{3,}|_{3,}|\*{3,})[ \t\u200B-\u200F\uFEFF\u00A0]*$/gm,
+    "---",
+  );
+
+  // 4.2 Standalone mixed dash/underscore divider lines (e.g. "---_---", "---___---", "___---___")
+  out = out.replace(
+    /^[ \t]*(?=(?:[^-\n]*-){2,})(?=[^_\n]*_)[-_ \t]{5,}[ \t\u200B-\u200F\uFEFF\u00A0]*$/gm,
+    "---",
+  );
+
+  // 5. 4+ dash horizontal rules glued to text at start or end of a line (excluding table rows)
+  out = out.replace(/^[ \t]*(-{4,})[ \t]*([^\s\-\n|].*)$/gm, "$1\n\n$2");
+  out = out.replace(/^([^|\n]*[^\s|\-\n])[ \t]*(-{4,})[ \t]*$/gm, "$1\n\n$2");
+
+  // 6. Isolated incomplete "--" divider surrounded by blank lines (or start/end of text)
+  out = out.replace(/(^|\n[ \t]*\n)[ \t]*--[ \t]*(?=\n[ \t]*\n|$)/g, "$1---");
+
+  // 7. Prevent accidental Setext heading (<h2>) when a standalone "---" line immediately follows a non-blank line
+  const isStandaloneThematicBreak = (line: string): boolean =>
+    /^[ \t]*(?:(?:-[ \t]*){3,}|(?:\*[ \t]*){3,}|(?:_[ \t]*){3,})$/.test(line);
+
+  const lines = out.split("\n");
+  const separatedLines: string[] = [];
+  for (let i = 0; i < lines.length; i++) {
+    const cur = lines[i];
+    const prev = separatedLines.length > 0 ? separatedLines[separatedLines.length - 1] : null;
+
+    if (
+      prev !== null &&
+      /^[ \t]*-{3,}[ \t]*$/.test(cur) &&
+      prev.trim().length > 0 &&
+      !isStandaloneThematicBreak(prev) &&
+      !prev.includes("|")
+    ) {
+      separatedLines.push("");
+    } else if (
+      prev !== null &&
+      /^[ \t]*>[ \t]*-{3,}[ \t]*$/.test(cur) &&
+      /^[ \t]*>[ \t]*\S/.test(prev) &&
+      !/^[ \t]*>[ \t]*(?:(?:-[ \t]*){3,}|(?:\*[ \t]*){3,}|(?:_[ \t]*){3,})$/.test(prev)
+    ) {
+      separatedLines.push(">");
+    }
+
+    separatedLines.push(cur);
+  }
+  out = separatedLines.join("\n");
+
+  // 8. Remove decorative divider lines (---, ***, ___) immediately preceding ATX headings
+  out = out.replace(/^([ \t]*(?:-{3,}|\*{3,}|_{3,})[ \t]*\n+)+(?=[ \t]*#{1,6}\s)/gm, "");
+
+  return out;
 }
 
 /**

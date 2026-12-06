@@ -93,7 +93,7 @@ export type ApiConfig = {
     queueName: string;
     geminiApiKey?: string;
     geminiApiKeys: string[];
-    geminiKeyConfigs: Array<{ id: string; apiKey: string; projectId: string }>;
+    geminiKeyConfigs: Array<{ id: string; apiKey: string; projectId: string; priority?: number }>;
     geminiQuotas: {
       defaultRpm: number;
       defaultTpm: number;
@@ -193,39 +193,67 @@ function parseGeminiApiKeys(env: NodeJS.ProcessEnv): string[] {
 }
 
 export const CANONICAL_GEMINI_MODEL = "gemini-3.5-flash-lite";
+export const SUPPORTED_GEMINI_MODELS = [
+  "gemini-4-hydrogen",
+  "gemini-3.8-flash",
+  "gemini-3.5-flash-lite",
+] as const;
 
 function parseGeminiModel(env: NodeJS.ProcessEnv): string {
   const envModel = env.GEMINI_MODEL?.trim();
-  if (envModel && envModel !== CANONICAL_GEMINI_MODEL) {
+  if (
+    envModel &&
+    !(SUPPORTED_GEMINI_MODELS as readonly string[]).includes(envModel)
+  ) {
     throw new Error(
-      `Invalid GEMINI_MODEL: "${envModel}". Only "${CANONICAL_GEMINI_MODEL}" is supported for Gemini in AVANA.`,
+      `Invalid GEMINI_MODEL: "${envModel}". Supported Gemini models in AVANA: ${SUPPORTED_GEMINI_MODELS.join(", ")}.`,
     );
   }
-  return CANONICAL_GEMINI_MODEL;
+  return envModel || CANONICAL_GEMINI_MODEL;
 }
 
 function parseGeminiKeyConfigs(
   env: NodeJS.ProcessEnv,
-): Array<{ id: string; apiKey: string; projectId: string }> {
-  const configs: Array<{ id: string; apiKey: string; projectId: string }> = [];
+): Array<{ id: string; apiKey: string; projectId: string; priority: number }> {
+  const configs: Array<{ id: string; apiKey: string; projectId: string; priority: number }> = [];
   const seenKeys = new Set<string>();
   const defaultProjectId = env.GEMINI_PROJECT_ID?.trim() || "default-gemini-project";
+  const isProdGemini =
+    env.NODE_ENV === "production" && env.AI_PROVIDER !== "mock";
+  const allowSharedDefault = env.GEMINI_ALLOW_SHARED_DEFAULT_PROJECT === "true";
 
   // 1. Indexed keys (GEMINI_API_KEY_1..10)
+  const indexedWithoutProjectId: number[] = [];
   for (let i = 1; i <= 10; i++) {
     const key = env[`GEMINI_API_KEY_${i}`];
     if (key && key.trim().length > 0) {
       const trimmedKey = key.trim();
       if (!seenKeys.has(trimmedKey)) {
         seenKeys.add(trimmedKey);
-        const projectId = env[`GEMINI_PROJECT_ID_${i}`]?.trim() || defaultProjectId;
+        const explicitProjectId = env[`GEMINI_PROJECT_ID_${i}`]?.trim();
+        if (!explicitProjectId) {
+          indexedWithoutProjectId.push(i);
+        }
+        const projectId = explicitProjectId || defaultProjectId;
         configs.push({
           id: `key-${i}`,
           apiKey: trimmedKey,
           projectId,
+          priority: i,
         });
       }
     }
+  }
+
+  if (
+    isProdGemini &&
+    !allowSharedDefault &&
+    configs.length > 1 &&
+    indexedWithoutProjectId.length > 0
+  ) {
+    throw new Error(
+      `Configuration error: GEMINI_PROJECT_ID_${indexedWithoutProjectId[0]} is required in production when multiple GEMINI_API_KEY_1..10 are configured.`,
+    );
   }
 
   // 2. Comma-separated keys (GEMINI_API_KEYS)
@@ -245,6 +273,7 @@ function parseGeminiKeyConfigs(
           id: `key-${keyNum}`,
           apiKey: splitKey,
           projectId,
+          priority: keyNum,
         });
       }
     }
@@ -260,6 +289,7 @@ function parseGeminiKeyConfigs(
         id: `key-${configs.length + 1}`,
         apiKey: trimmed,
         projectId,
+        priority: configs.length + 1,
       });
     }
   }

@@ -10,10 +10,12 @@ import {
   type PatternExtractionConfidence,
 } from "@avana/domain";
 import type { ModelGateway, CompletionRequest } from "./gateway/types.js";
-import { randomUUID } from "node:crypto";
+import { randomUUID, createHash } from "node:crypto";
+import type { Redis } from "ioredis";
 
 export interface PatternExtractionServiceDeps {
   gateway: ModelGateway;
+  redis?: Redis;
 }
 
 export interface ExtractPatternOptions {
@@ -25,9 +27,27 @@ export interface ExtractPatternOptions {
 const MAX_SAMPLES = 25;
 const MAX_SAMPLE_LENGTH = 4000;
 const MAX_TOTAL_LENGTH = 40000;
+const PATTERN_EXTRACTION_PROMPT_VERSION = "pattern_extraction_v1";
+const PATTERN_CACHE_TTL_SECONDS = 7 * 24 * 60 * 60; // 7 days
+const PATTERN_IN_MEMORY_CACHE_MAX_ENTRIES = 200;
+
+type CachedPatternPayload = Omit<QuestionPatternExtractionResult, "parsedExamples">;
 
 export class PatternExtractionService {
+  private static readonly sharedMemoryCache = new Map<string, CachedPatternPayload>();
+  private static readonly inFlightExtractions = new Map<string, Promise<CachedPatternPayload>>();
+
   constructor(private readonly deps: PatternExtractionServiceDeps) {}
+
+  private static setInMemoryCache(key: string, value: CachedPatternPayload): void {
+    if (PatternExtractionService.sharedMemoryCache.size >= PATTERN_IN_MEMORY_CACHE_MAX_ENTRIES) {
+      const oldest = PatternExtractionService.sharedMemoryCache.keys().next().value;
+      if (oldest !== undefined) {
+        PatternExtractionService.sharedMemoryCache.delete(oldest);
+      }
+    }
+    PatternExtractionService.sharedMemoryCache.set(key, value);
+  }
 
   async extractPattern(options: ExtractPatternOptions): Promise<QuestionPatternExtractionResult> {
     const rawSamples = options.samples || [];
@@ -157,22 +177,79 @@ export class PatternExtractionService {
       ),
     ].join("\n");
 
-    const completionReq: CompletionRequest = {
-      promptVersion: "pattern_extraction_v1",
-      messages: [
-        { role: "system", content: systemPrompt },
-        { role: "user", content: userPrompt },
-      ],
-      temperature: 0.1,
-      correlationId: options.correlationId || randomUUID(),
-      organizationId: asOrganizationId((options.organizationId || randomUUID()) as UUID),
-      documentId: asDocumentId(randomUUID() as UUID),
-      stage: "pattern_extraction",
-      jsonSchema: { type: "pattern_extraction" },
-    };
+    const cacheKey = `pattern_extract:v1:${createHash("sha256")
+      .update(
+        JSON.stringify({
+          promptVersion: PATTERN_EXTRACTION_PROMPT_VERSION,
+          model: this.deps.gateway.model ?? "default",
+          samples: normalizedSamples,
+        }),
+        "utf8",
+      )
+      .digest("hex")}`;
 
-    const completionRes = await this.deps.gateway.complete(completionReq);
-    const parsed = this.parseAndValidateResponse(completionRes.text);
+    let parsed: CachedPatternPayload | undefined =
+      PatternExtractionService.sharedMemoryCache.get(cacheKey);
+
+    if (!parsed && this.deps.redis) {
+      try {
+        const redisCached = await this.deps.redis.get(cacheKey);
+        if (redisCached) {
+          parsed = JSON.parse(redisCached) as CachedPatternPayload;
+          PatternExtractionService.setInMemoryCache(cacheKey, parsed);
+        }
+      } catch {
+        // Non-fatal Redis read failure
+      }
+    }
+
+    if (!parsed) {
+      let flight = PatternExtractionService.inFlightExtractions.get(cacheKey);
+      if (!flight) {
+        const completionReq: CompletionRequest = {
+          promptVersion: PATTERN_EXTRACTION_PROMPT_VERSION,
+          messages: [
+            { role: "system", content: systemPrompt },
+            { role: "user", content: userPrompt },
+          ],
+          temperature: 0.1,
+          correlationId: options.correlationId || randomUUID(),
+          organizationId: asOrganizationId((options.organizationId || randomUUID()) as UUID),
+          documentId: asDocumentId(randomUUID() as UUID),
+          stage: "pattern_extraction",
+          jsonSchema: { type: "pattern_extraction" },
+        };
+
+        flight = (async () => {
+          try {
+            const completionRes = await this.deps.gateway.complete(completionReq);
+            const result = this.parseAndValidateResponse(completionRes.text);
+            PatternExtractionService.setInMemoryCache(cacheKey, result);
+            if (this.deps.redis) {
+              try {
+                await this.deps.redis.set(
+                  cacheKey,
+                  JSON.stringify(result),
+                  "EX",
+                  PATTERN_CACHE_TTL_SECONDS,
+                );
+              } catch {
+                // Non-fatal Redis write failure
+              }
+            }
+            return result;
+          } finally {
+            if (PatternExtractionService.inFlightExtractions.get(cacheKey) === flight) {
+              PatternExtractionService.inFlightExtractions.delete(cacheKey);
+            }
+          }
+        })();
+
+        PatternExtractionService.inFlightExtractions.set(cacheKey, flight);
+      }
+
+      parsed = await flight;
+    }
 
     // Apply baseline sample count warning if < 3
     const warnings = [...(parsed.warnings || [])];

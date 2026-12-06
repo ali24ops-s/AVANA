@@ -5,6 +5,7 @@ import {
   getInlinedKatexCss,
   getBaseStyles,
   renderClosingPage,
+  markdownToSafeHtml,
   escapeHtml,
   toPersianDigits,
 } from "../admin/pdf-template.js";
@@ -52,6 +53,35 @@ function getAcademicLevelLabel(level?: string): string {
     default:
       return "متوسط (دانشگاهی و عمومی)";
   }
+}
+
+function hasMarkdownOrMathSyntax(text: string): boolean {
+  return (
+    /(?:\*\*[^*\n]+\*\*|__[^_\n]+__|(?<!\*)\*(?!\s)[^*\n]+(?<!\s)\*(?!\*)|(?<!\w)_(?!\s)[^_\n]+(?<!\s)_(?!\w)|`[^`\n]+`|\[[^\]\n]+\]\([^)\n]+\)|\$\$[\s\S]+?\$\$|\$[^$\n]+\$|\\\[[\s\S]+?\\\]|\\\([\s\S]+?\\\))/.test(
+      text,
+    ) ||
+    /^[ \t]*(?:#{1,6}\s|[-*+]\s|\d+\.\s|>\s|-{3,}$|\*{3,}$|_{3,}$)/m.test(text)
+  );
+}
+
+/**
+ * Safely renders presentation text: uses canonical markdownToSafeHtml (XSS-safe, KaTeX-enabled)
+ * when Markdown or LaTeX syntax is present, and preserves plain text via escapeHtml otherwise.
+ */
+function renderPresentationRichText(text: string, inline = false): string {
+  const trimmed = text.trim();
+  if (!trimmed) return "";
+  if (!hasMarkdownOrMathSyntax(trimmed)) {
+    return escapeHtml(trimmed);
+  }
+  const rendered = markdownToSafeHtml(trimmed, { enableCallouts: !inline });
+  if (inline) {
+    const singleParaMatch = rendered.match(/^<p class="content-p">([\s\S]*)<\/p>$/);
+    if (singleParaMatch && !singleParaMatch[1].includes("<p ")) {
+      return singleParaMatch[1];
+    }
+  }
+  return rendered;
 }
 
 function splitSpeechIntoParagraphs(text?: string | null): string[] {
@@ -227,15 +257,18 @@ function getPresentationStyles(): string {
       border-radius: 4px;
     }
 
-    .presentation-speech-para {
+    .presentation-speech-para,
+    .presentation-speech-content .content-p {
       font-size: 9.5pt;
       line-height: 1.85;
       color: #1e293b;
       margin: 0 0 8px 0;
       text-align: justify;
       text-justify: inter-word;
+      white-space: pre-line;
     }
-    .presentation-speech-para:last-child {
+    .presentation-speech-para:last-child,
+    .presentation-speech-content .content-p:last-child {
       margin-bottom: 0;
     }
 
@@ -365,9 +398,13 @@ export function renderPresentationPdfHtml(data: PresentationPdfExportData): stri
               }
             </div>
             <div class="presentation-speech-content">
-              ${paragraphs
-                .map((p) => `<p class="presentation-speech-para">${escapeHtml(p)}</p>`)
-                .join("")}
+              ${
+                hasMarkdownOrMathSyntax(slide.speechText)
+                  ? renderPresentationRichText(slide.speechText)
+                  : paragraphs
+                      .map((p) => `<p class="presentation-speech-para">${escapeHtml(p)}</p>`)
+                      .join("")
+              }
             </div>
           </div>
         `;
@@ -390,7 +427,7 @@ export function renderPresentationPdfHtml(data: PresentationPdfExportData): stri
             </div>
             <div class="callout-content">
               <ul class="content-ul" style="margin: 0; padding-right: 18px;">
-                ${slide.keyPoints.map((kp) => `<li>${escapeHtml(kp)}</li>`).join("")}
+                ${slide.keyPoints.map((kp) => `<li>${renderPresentationRichText(kp, true)}</li>`).join("")}
               </ul>
             </div>
           </div>
@@ -413,7 +450,11 @@ export function renderPresentationPdfHtml(data: PresentationPdfExportData): stri
               <span class="callout-title">توضیحات تکمیلی</span>
             </div>
             <div class="callout-content">
-              <p>${escapeHtml(slide.supplementaryExplanation.trim())}</p>
+              ${
+                hasMarkdownOrMathSyntax(slide.supplementaryExplanation.trim())
+                  ? renderPresentationRichText(slide.supplementaryExplanation.trim())
+                  : `<p>${escapeHtml(slide.supplementaryExplanation.trim())}</p>`
+              }
             </div>
           </div>
         `;

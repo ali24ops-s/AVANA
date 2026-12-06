@@ -24,7 +24,7 @@
  *    - Exactly one batch query per non-empty result page; empty array returns empty Map without querying.
  */
 
-import { and, eq, inArray, sql } from "drizzle-orm";
+import { and, eq, inArray, isNull, sql } from "drizzle-orm";
 import type { DbClient, DbRunner } from "@avana/database/client";
 import {
   pocketDrugs,
@@ -238,6 +238,7 @@ export class DrizzlePocketSearchStore implements PocketSearchStore {
         FROM ${pocketScientificAssertions}
         WHERE ${pocketScientificAssertions.status} = 'published'
           AND ${pocketScientificAssertions.supersededAt} IS NULL
+          AND (${pocketScientificAssertions.validUntilDate} IS NULL OR ${pocketScientificAssertions.validUntilDate} >= CURRENT_DATE)
           AND (${sql.join(filterClauses, sql` OR `)});
       `;
 
@@ -1239,15 +1240,26 @@ export class DrizzlePocketSearchStore implements PocketSearchStore {
         });
       }
 
-      // C. Interacting Drugs via pocketDrugInteractions
+      // C. Interacting Drugs via pocketDrugInteractions (only published + valid verified assertion)
       const interactions = await this.db
         .select({
           otherDrugId: sql<string>`CASE WHEN ${pocketDrugInteractions.drugAId} = ${canonicalId}::uuid THEN ${pocketDrugInteractions.drugBId} ELSE ${pocketDrugInteractions.drugAId} END`,
+          assertionId: pocketDrugInteractions.assertionId,
+          assertionType: pocketScientificAssertions.assertionType,
           severity: pocketDrugInteractions.severity,
           consequenceFa: pocketDrugInteractions.clinicalConsequencePersian,
           managementFa: pocketDrugInteractions.managementActionPersian,
         })
         .from(pocketDrugInteractions)
+        .innerJoin(
+          pocketScientificAssertions,
+          and(
+            eq(pocketDrugInteractions.assertionId, pocketScientificAssertions.id),
+            eq(pocketScientificAssertions.status, "published"),
+            isNull(pocketScientificAssertions.supersededAt),
+            sql`(${pocketScientificAssertions.validUntilDate} IS NULL OR ${pocketScientificAssertions.validUntilDate} >= CURRENT_DATE)`,
+          ),
+        )
         .where(
           and(
             sql`(${pocketDrugInteractions.drugAId} = ${canonicalId}::uuid OR ${pocketDrugInteractions.drugBId} = ${canonicalId}::uuid)`,
@@ -1256,54 +1268,72 @@ export class DrizzlePocketSearchStore implements PocketSearchStore {
         );
 
       if (interactions.length > 0) {
-        const otherDrugIds = interactions.map((i) => i.otherDrugId);
-        const otherDrugRows = await this.db
-          .select({
-            id: pocketDrugs.id,
-            slug: pocketDrugs.slug,
-            titleEn: pocketDrugs.genericNameEn,
-            titleFa: pocketDrugs.genericNameFa,
-            classification: pocketDrugs.drugClass,
-          })
-          .from(pocketDrugs)
-          .where(
-            and(
-              inArray(pocketDrugs.id, otherDrugIds),
-              eq(pocketDrugs.status, "published"),
-            ),
-          );
+        const verificationMap = await resolveAssertionVerificationSummariesFromDb(
+          interactions.map((i) => ({
+            assertionId: i.assertionId,
+            aggregateType: "drug" as const,
+            aggregateId: canonicalId,
+            assertionType: i.assertionType,
+          })),
+          this.db,
+        );
+        const verifiedInteractions = interactions.filter(
+          (i) => verificationMap.get(i.assertionId)?.isClinicallyVerified === true,
+        );
 
-        const drugMap = new Map(otherDrugRows.map((d) => [d.id, d]));
-        const rawEntities: PocketRelatedEntityItem[] = [];
+        if (verifiedInteractions.length > 0) {
+          const otherDrugIds = verifiedInteractions.map((i) => i.otherDrugId);
+          const otherDrugRows = await this.db
+            .select({
+              id: pocketDrugs.id,
+              slug: pocketDrugs.slug,
+              titleEn: pocketDrugs.genericNameEn,
+              titleFa: pocketDrugs.genericNameFa,
+              classification: pocketDrugs.drugClass,
+            })
+            .from(pocketDrugs)
+            .where(
+              and(
+                inArray(pocketDrugs.id, otherDrugIds),
+                eq(pocketDrugs.status, "published"),
+              ),
+            );
 
-        for (const inter of interactions) {
-          const od = drugMap.get(inter.otherDrugId);
-          if (od) {
-            rawEntities.push({
-              id: od.id,
-              slug: od.slug,
-              type: "drug" as const,
-              titleEn: od.titleEn,
-              titleFa: od.titleFa,
-              classification: od.classification,
-              relationshipType: `تداخل: ${inter.severity}`,
-              clinicalNotes: `${inter.consequenceFa} — اقدام: ${inter.managementFa}`,
-              verification: {
-                isClinicallyVerified: false,
-                verifiedAssertionsCount: 0,
-                totalAssertionsCount: 0,
-                lastVerifiedAt: null,
-              },
+          const drugMap = new Map(otherDrugRows.map((d) => [d.id, d]));
+          const rawEntities: PocketRelatedEntityItem[] = [];
+
+          for (const inter of verifiedInteractions) {
+            const od = drugMap.get(inter.otherDrugId);
+            if (od) {
+              rawEntities.push({
+                id: od.id,
+                slug: od.slug,
+                type: "drug" as const,
+                titleEn: od.titleEn,
+                titleFa: od.titleFa,
+                classification: od.classification,
+                relationshipType: `تداخل: ${inter.severity}`,
+                clinicalNotes: `${inter.consequenceFa} — اقدام: ${inter.managementFa}`,
+                interactionSeverity: inter.severity,
+                interactionConsequence: inter.consequenceFa,
+                interactionManagement: inter.managementFa,
+                verification: {
+                  isClinicallyVerified: false,
+                  verifiedAssertionsCount: 0,
+                  totalAssertionsCount: 0,
+                  lastVerifiedAt: null,
+                },
+              });
+            }
+          }
+
+          if (rawEntities.length > 0) {
+            groups.push({
+              relationshipCategory: "interactions",
+              relationshipLabelFa: "تداخلات دارویی مهم",
+              entities: this.deduplicateRelatedEntities(rawEntities),
             });
           }
-        }
-
-        if (rawEntities.length > 0) {
-          groups.push({
-            relationshipCategory: "interactions",
-            relationshipLabelFa: "تداخلات دارویی مهم",
-            entities: this.deduplicateRelatedEntities(rawEntities),
-          });
         }
       }
     } else if (type === "disease") {

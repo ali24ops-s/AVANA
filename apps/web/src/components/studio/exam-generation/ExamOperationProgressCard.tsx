@@ -28,6 +28,7 @@ export interface ExamOperationProgressCardProps {
   quizId?: string;
   courseTitle?: string;
   chapterTitles?: Record<string, string>;
+  documentTitles?: Record<string, string>;
   onReviewQuestions?: (operationId: string) => void;
   onDismiss?: () => void;
   studioApi?: ReturnType<typeof getStudioApi>;
@@ -89,6 +90,7 @@ export const ExamOperationProgressCard: React.FC<ExamOperationProgressCardProps>
   quizId,
   courseTitle,
   chapterTitles = {},
+  documentTitles = {},
   onReviewQuestions,
   onDismiss,
   studioApi,
@@ -297,18 +299,27 @@ export const ExamOperationProgressCard: React.FC<ExamOperationProgressCardProps>
         />
       </div>
 
-      {/* Tasks / Chapters Breakdown */}
+      {/* Tasks / Chapters or Documents Breakdown */}
       {progress?.tasks && progress.tasks.length > 0 && (
         <div className="space-y-2 pt-2 border-t border-[var(--color-border)]">
           <span className="text-[11px] font-bold text-[var(--color-text-muted)]">
-            وضعیت فصول در حال پردازش:
+            {progress.tasks.some((t) => Boolean(t.documentId)) &&
+            progress.tasks.every((t) => !t.moduleId)
+              ? "وضعیت فایل‌های در حال پردازش:"
+              : "وضعیت فصول در حال پردازش:"}
           </span>
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 max-h-44 overflow-y-auto p-0.5">
-            {progress.tasks.map((task) => {
-              const chapterTitle =
-                chapterTitles[task.moduleId] ||
-                chapterTitles[task.taskId] ||
-                `فصل ${task.moduleId.slice(0, 8)}`;
+            {progress.tasks.map((task, taskIdx) => {
+              const taskLabel = task.moduleId
+                ? chapterTitles[task.moduleId] ||
+                  chapterTitles[task.taskId] ||
+                  `فصل ${toPersianDigits(taskIdx + 1)}`
+                : task.documentId
+                  ? documentTitles[task.documentId] ||
+                    chapterTitles[task.documentId] ||
+                    chapterTitles[task.taskId] ||
+                    `فایل شخصی ${toPersianDigits(taskIdx + 1)}`
+                  : chapterTitles[task.taskId] || `منبع ${toPersianDigits(taskIdx + 1)}`;
               const taskStyle = taskStatusLabels[task.status] || taskStatusLabels.pending;
               return (
                 <div
@@ -322,7 +333,7 @@ export const ExamOperationProgressCard: React.FC<ExamOperationProgressCardProps>
                       {taskStyle.label}
                     </span>
                     <span className="truncate font-medium text-[var(--color-text)]">
-                      {chapterTitle}
+                      {taskLabel}
                     </span>
                   </div>
                   <span className="text-[11px] font-semibold text-[var(--color-text-muted)] shrink-0 mr-1.5">

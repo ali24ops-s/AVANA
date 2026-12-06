@@ -20,14 +20,19 @@ import type {
 } from "../lib/api/pocket.js";
 import { useAuth } from "../providers/AuthProvider.js";
 
-export function usePocketVerifications(id: string | undefined | null) {
+export function usePocketVerifications(
+  id: string | undefined | null,
+  options?: { enabled?: boolean },
+) {
   const { isAuthenticated } = useAuth();
   const api = getPocketApi();
 
   return useQuery<AssertionVerificationsResult>({
     queryKey: pocketKeys.assertionVerifications(id ?? ""),
     queryFn: ({ signal }) => api.getVerifications(id!, signal),
-    enabled: Boolean(isAuthenticated && id && id.trim().length > 0),
+    enabled: Boolean(
+      isAuthenticated && id && id.trim().length > 0 && (options?.enabled ?? true),
+    ),
     staleTime: 30_000,
   });
 }

@@ -1371,4 +1371,205 @@ describe("Real PostgreSQL: Studio Exam Concurrency, Fencing & Transactions", () 
       DELETE FROM studio_exam_generation_operations WHERE id = ${opId}::uuid;
     `);
   });
+
+  it("23. Model pinning fencingToken prevents stale worker from releasing or overwriting new worker lock/model", async () => {
+    if (!isConnected) return;
+
+    const isolatedQuizId = randomUUID();
+    await clientA.db.insert(marketingQuizzes).values({
+      id: isolatedQuizId,
+      organizationId: testOrgId,
+      slug: `exam-quiz-pin-${Date.now()}-${randomUUID().slice(0, 6)}`,
+      title: "آزمون ایزوله تست Fencing Token",
+      status: "draft",
+    });
+
+    let op1Id: string | undefined;
+    let op2Id: string | undefined;
+
+    try {
+      const created1 = await storeA.createOperationWithTasksAndBatches({
+        quizId: isolatedQuizId,
+        organizationId: testOrgId,
+        createdBy: testUserId,
+        totalRequestedQuestions: 2,
+        config: { difficulty: "medium" },
+        patternSnapshots: [
+          {
+            patternId: "pat-pin-pg",
+            patternVersion: 1,
+            title: "مفهومی",
+            description: "سؤال مفهومی",
+            questionType: "multiple_choice",
+            stemStructure: "پرسش",
+            optionDesignRules: "۴ گزینه",
+            distractorStrategy: "پرت‌کننده",
+            exampleStems: [],
+          },
+        ],
+        tasks: [
+          {
+            courseId: testCourseId,
+            moduleId: testModuleId,
+            targetQuestionCount: 2,
+            batches: [
+              {
+                batchIndex: 0,
+                targetCount: 2,
+                patternAllocations: [
+                  { questionIndex: 1, patternId: "pat-pin-pg", patternVersion: 1 },
+                  { questionIndex: 2, patternId: "pat-pin-pg", patternVersion: 1 },
+                ],
+              },
+            ],
+          },
+        ],
+      });
+
+      op1Id = created1.operation.id;
+      const batch1Id = created1.batches[0].id;
+      // 1. Worker 1 (connection A) acquires leader lock and receives unique fencingToken
+      const slot1 = await storeA.acquireOperationModelSlot(op1Id, batch1Id, 60);
+      expect(slot1.role).toBe("leader");
+      if (slot1.role !== "leader") throw new Error("Expected leader for Worker 1");
+      expect(typeof slot1.fencingToken).toBe("string");
+      expect(slot1.fencingToken.length).toBeGreaterThan(0);
+
+      // 2. Expire lease in real PostgreSQL
+      const expiredMs = String(Date.now() - 10_000);
+      await clientA.db.execute(sql`
+        UPDATE studio_exam_generation_operations
+        SET config = COALESCE(config, '{}'::jsonb) || jsonb_build_object('pin_exp', ${expiredMs}::text)
+        WHERE id = ${op1Id}::uuid;
+      `);
+
+      // 3. Worker 2 (connection B) acquires lock for the same batchId and receives a NEW fencingToken
+      const slot2 = await storeB.acquireOperationModelSlot(op1Id, batch1Id, 60);
+      expect(slot2.role).toBe("leader");
+      if (slot2.role !== "leader") throw new Error("Expected leader for Worker 2");
+      expect(slot2.fencingToken).not.toBe(slot1.fencingToken);
+
+      // 4. Stale Worker 1 cannot pin model with old fencingToken
+      await expect(
+        storeA.pinOperationModel(op1Id, "gemini-3.5-flash-lite", {
+          batchId: batch1Id,
+          fencingToken: slot1.fencingToken,
+        }),
+      ).rejects.toThrow(FencingTokenStaleError);
+
+      // 5. Stale Worker 1 cannot release Worker 2's lock
+      const releasedByStale = await storeA.releaseOperationModelLock(
+        op1Id,
+        batch1Id,
+        slot1.fencingToken,
+      );
+      expect(releasedByStale).toBe(false);
+
+      // 6. Worker 2 succeeds in pinning model with its valid fencingToken
+      const pinned = await storeB.pinOperationModel(op1Id, "gemini-3.8-flash", {
+        batchId: batch1Id,
+        fencingToken: slot2.fencingToken,
+      });
+      expect(pinned).toBe("gemini-3.8-flash");
+
+      const cfgRes = await clientA.db.execute<{
+        pinned_model: string | null;
+        pin_owner: string | null;
+        pin_token: string | null;
+      }>(sql`
+        SELECT
+          config->>'pinnedModel' AS pinned_model,
+          config->>'pin_owner' AS pin_owner,
+          config->>'pin_token' AS pin_token
+        FROM studio_exam_generation_operations
+        WHERE id = ${op1Id}::uuid;
+      `);
+      expect(cfgRes.rows[0]?.pinned_model).toBe("gemini-3.8-flash");
+      expect(cfgRes.rows[0]?.pin_owner).toBeNull();
+      expect(cfgRes.rows[0]?.pin_token).toBeNull();
+
+      // Clean up op1 before creating op2 on the same quizId (partial unique active operation per quiz)
+      await clientA.db.execute(sql`
+        DELETE FROM studio_exam_generation_operations WHERE id = ${op1Id}::uuid;
+      `);
+
+      const created2 = await storeA.createOperationWithTasksAndBatches({
+        quizId: isolatedQuizId,
+        organizationId: testOrgId,
+        createdBy: testUserId,
+        totalRequestedQuestions: 1,
+        config: { difficulty: "medium" },
+        patternSnapshots: [
+          {
+            patternId: "pat-pin-pg-2",
+            patternVersion: 1,
+            title: "مفهومی",
+            description: "سؤال مفهومی",
+            questionType: "multiple_choice",
+            stemStructure: "پرسش",
+            optionDesignRules: "۴ گزینه",
+            distractorStrategy: "پرت‌کننده",
+            exampleStems: [],
+          },
+        ],
+        tasks: [
+          {
+            courseId: testCourseId,
+            moduleId: testModuleId,
+            targetQuestionCount: 1,
+            batches: [
+              {
+                batchIndex: 0,
+                targetCount: 1,
+                patternAllocations: [
+                  { questionIndex: 1, patternId: "pat-pin-pg-2", patternVersion: 1 },
+                ],
+              },
+            ],
+          },
+        ],
+      });
+      op2Id = created2.operation.id;
+      const batch2Id = created2.batches[0].id;
+
+      // 7. Valid owner (Worker 2 on op2) can normally release its own lock
+      const slotOp2 = await storeB.acquireOperationModelSlot(op2Id, batch2Id, 60);
+      expect(slotOp2.role).toBe("leader");
+      if (slotOp2.role !== "leader") throw new Error("Expected leader on op2");
+
+      const releasedByOwner = await storeB.releaseOperationModelLock(
+        op2Id,
+        batch2Id,
+        slotOp2.fencingToken,
+      );
+      expect(releasedByOwner).toBe(true);
+
+      const cfg2Res = await clientA.db.execute<{
+        pin_owner: string | null;
+        pin_token: string | null;
+      }>(sql`
+        SELECT
+          config->>'pin_owner' AS pin_owner,
+          config->>'pin_token' AS pin_token
+        FROM studio_exam_generation_operations
+        WHERE id = ${op2Id}::uuid;
+      `);
+      expect(cfg2Res.rows[0]?.pin_owner).toBeNull();
+      expect(cfg2Res.rows[0]?.pin_token).toBeNull();
+    } finally {
+      if (op1Id) {
+        await clientA.db.execute(sql`
+          DELETE FROM studio_exam_generation_operations WHERE id = ${op1Id}::uuid;
+        `);
+      }
+      if (op2Id) {
+        await clientA.db.execute(sql`
+          DELETE FROM studio_exam_generation_operations WHERE id = ${op2Id}::uuid;
+        `);
+      }
+      await clientA.db.execute(sql`
+        DELETE FROM marketing_quizzes WHERE id = ${isolatedQuizId}::uuid;
+      `);
+    }
+  });
 });

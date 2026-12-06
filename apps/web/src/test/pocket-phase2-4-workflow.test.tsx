@@ -16,6 +16,8 @@ const mockUseWithdrawAssertionReview = vi.fn();
 const mockUseVerifyAssertion = vi.fn();
 const mockUseRejectAssertionVerification = vi.fn();
 const mockUseRecordClinicalConflict = vi.fn();
+const mockUseResolveClinicalConflict = vi.fn();
+const mockUsePocketVerifications = vi.fn();
 
 vi.mock("../hooks/usePocketPermissions.js", () => ({
   usePocketPermissions: () => mockUsePocketPermissions(),
@@ -41,16 +43,11 @@ vi.mock("../hooks/usePocketAssertions.js", () => ({
 }));
 
 vi.mock("../hooks/usePocketVerifications.js", () => ({
+  usePocketVerifications: (...args: unknown[]) => mockUsePocketVerifications(...args),
   useVerifyAssertion: () => mockUseVerifyAssertion(),
   useRejectAssertionVerification: () => mockUseRejectAssertionVerification(),
   useRecordClinicalConflict: () => mockUseRecordClinicalConflict(),
-  useResolveClinicalConflict: () => ({
-    mutateAsync: vi.fn(),
-    isPending: false,
-    isError: false,
-    error: null,
-    reset: vi.fn(),
-  }),
+  useResolveClinicalConflict: () => mockUseResolveClinicalConflict(),
 }));
 
 function makeDetailFixture(status = "draft") {
@@ -118,7 +115,22 @@ describe("AVANA Pocket Phase 2.4 Review & Clinical Verification Workflow", () =>
       canReview: true,
       canVerify: true,
       canManageReviewers: true,
-      activeCredential: { specialty: "داروسازی بالینی" },
+      activeCredential: {
+        id: "cred-1",
+        userId: "user-1",
+        medicalLicenseNumber: "IR-12345",
+        specialty: "داروسازی بالینی",
+        licensingAuthority: "سازمان نظام پزشکی",
+        licenseExpiresAt: "2028-01-01T00:00:00.000Z",
+        isActive: true,
+        suspendedAt: null,
+        revokedAt: null,
+        lifecycleStatus: "active",
+        grantedBy: "admin-1",
+        grantedAt: "2026-01-01T00:00:00.000Z",
+        createdAt: "2026-01-01T00:00:00.000Z",
+        updatedAt: "2026-01-01T00:00:00.000Z",
+      },
       isLoading: false,
     });
 
@@ -157,6 +169,17 @@ describe("AVANA Pocket Phase 2.4 Review & Clinical Verification Workflow", () =>
       isPending: false,
       error: null,
       reset: vi.fn(),
+    });
+    mockUseResolveClinicalConflict.mockReturnValue({
+      mutateAsync: vi.fn().mockResolvedValue({}),
+      isPending: false,
+      error: null,
+      reset: vi.fn(),
+    });
+    mockUsePocketVerifications.mockReturnValue({
+      data: { verifications: [], conflicts: [] },
+      isLoading: false,
+      refetch: vi.fn(),
     });
   });
 
@@ -411,5 +434,155 @@ describe("AVANA Pocket Phase 2.4 Review & Clinical Verification Workflow", () =>
     const submitBtn = screen.getAllByRole("button", { name: /ثبت تأیید بالینی/i })[1];
     expect(submitBtn).toBeDisabled();
     expect(screen.getByRole("button", { name: /انصراف/i })).toBeDisabled();
+  });
+
+  it("displays active credential details on PocketReviewerWorkbenchPage", () => {
+    mockUsePocketReviewerAssertions.mockReturnValue({
+      data: { items: [], totalCount: 0, limit: 20, offset: 0 },
+      isLoading: false,
+      isError: false,
+      error: null,
+      isFetching: false,
+      refetch: vi.fn(),
+    });
+
+    renderWithRoute(
+      <PocketReviewerWorkbenchPage />,
+      "/pocket/reviewer-workbench",
+      "/pocket/reviewer-workbench",
+    );
+
+    expect(screen.getByText(/داور بالینی معتبر AVANA/i)).toBeInTheDocument();
+    expect(screen.getByText(/IR-12345/)).toBeInTheDocument();
+    expect(screen.getByText(/سازمان نظام پزشکی/)).toBeInTheDocument();
+  });
+
+  it("displays append-only verification vote history, block reasons, and gated conflict resolution", async () => {
+    const resolveMutate = vi.fn().mockResolvedValue({
+      assertionAId: "11111111-1111-4111-8111-111111111111",
+      assertionBId: "22222222-2222-4222-8222-222222222222",
+    });
+    mockUseResolveClinicalConflict.mockReturnValue({
+      mutateAsync: resolveMutate,
+      isPending: false,
+      error: null,
+      reset: vi.fn(),
+    });
+
+    const detail = makeDetailFixture("reviewed");
+    detail.clinicalSummary.verificationBlockReasons = ["quorum_not_met", "unresolved_clinical_conflict"];
+    detail.clinicalSummary.validRejectionCount = 1;
+    detail.conflicts = [
+      {
+        id: "conf-1",
+        assertionAId: "11111111-1111-4111-8111-111111111111",
+        assertionBId: "22222222-2222-4222-8222-222222222222",
+        conflictSubject: "تضاد دوز کلیوی",
+        discrepancyDescription: "تفاوت در دوز پایه",
+        status: "active_discrepancy",
+        resolutionNotes: null,
+        resolvedAt: null,
+        createdAt: "2026-11-26T10:00:00.000Z",
+      },
+    ];
+    detail.history = [
+      {
+        id: "hist-1",
+        action: "review_approved",
+        previousStatus: "in_review",
+        newStatus: "reviewed",
+        clinicalNotes: "بازبینی اولیه کامل شد",
+        actorRole: "teacher",
+        createdAt: "2026-11-25T10:00:00.000Z",
+      },
+    ];
+
+    mockUsePocketReviewerAssertionDetail.mockReturnValue({
+      data: detail,
+      isLoading: false,
+      isError: false,
+      error: null,
+      isFetching: false,
+      refetch: vi.fn(),
+    });
+    mockUsePocketVerifications.mockReturnValue({
+      data: {
+        verifications: [
+          {
+            id: "ver-1",
+            assertionId: "11111111-1111-4111-8111-111111111111",
+            verificationAction: "clinical_verified",
+            verifiedAt: "2026-11-26T11:00:00.000Z",
+            clinicalReviewNotes: "رأی تأیید اول مطابق منبع مرجع",
+            parentVerificationId: null,
+          },
+        ],
+        conflicts: [],
+      },
+      isLoading: false,
+      refetch: vi.fn(),
+    });
+
+    const { unmount } = renderWithRoute(
+      <PocketReviewerAssertionDetailPage />,
+      "/pocket/reviewer-workbench/:id",
+      "/pocket/reviewer-workbench/11111111-1111-4111-8111-111111111111",
+    );
+
+    expect(screen.getByText(/موانع اعتبارسنجی Resolver/i)).toBeInTheDocument();
+    expect(screen.getByText(/رأی تأیید اول مطابق منبع مرجع/i)).toBeInTheDocument();
+    expect(screen.getByText(/تأیید بازبینی اولیه/i)).toBeInTheDocument();
+
+    // Admin + reviewer sees conflict resolution button
+    fireEvent.click(screen.getByRole("button", { name: /تعیین تکلیف تعارض/i }));
+    fireEvent.change(screen.getByLabelText(/توضیحات حل یا رد تعارض/i), {
+      target: { value: "تعارض با ارجاع به گایدلاین برطرف شد" },
+    });
+    fireEvent.click(screen.getByRole("checkbox"));
+    fireEvent.click(screen.getByRole("button", { name: /تأیید و ثبت حل تعارض/i }));
+
+    await waitFor(() => {
+      expect(resolveMutate).toHaveBeenCalledWith({
+        conflictId: "conf-1",
+        body: {
+          outcome: "resolved",
+          resolutionNotes: "تعارض با ارجاع به گایدلاین برطرف شد",
+        },
+      });
+    });
+
+    unmount();
+
+    // Non-admin clinical reviewer must NOT see conflict resolution button
+    mockUsePocketPermissions.mockReturnValue({
+      canReview: true,
+      canVerify: true,
+      canManageReviewers: false,
+      activeCredential: {
+        id: "cred-1",
+        userId: "user-1",
+        medicalLicenseNumber: "IR-12345",
+        specialty: "داروسازی بالینی",
+        licensingAuthority: "سازمان نظام پزشکی",
+        licenseExpiresAt: "2028-01-01T00:00:00.000Z",
+        isActive: true,
+        suspendedAt: null,
+        revokedAt: null,
+        lifecycleStatus: "active",
+        grantedBy: "admin-1",
+        grantedAt: "2026-01-01T00:00:00.000Z",
+        createdAt: "2026-01-01T00:00:00.000Z",
+        updatedAt: "2026-01-01T00:00:00.000Z",
+      },
+      isLoading: false,
+    });
+
+    renderWithRoute(
+      <PocketReviewerAssertionDetailPage />,
+      "/pocket/reviewer-workbench/:id",
+      "/pocket/reviewer-workbench/11111111-1111-4111-8111-111111111111",
+    );
+
+    expect(screen.queryByRole("button", { name: /تعیین تکلیف تعارض/i })).not.toBeInTheDocument();
   });
 });

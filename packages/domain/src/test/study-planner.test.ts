@@ -16,11 +16,21 @@ import {
   isDateOnlyExamString,
   detectActiveLearningStreams,
   pickBalancedLessonsFromStreams,
+  normalizeRestDays,
+  buildWeeklyPlannerSummary,
+  calculateStudyConsistency,
+  assessStudyReturnAndShapeCandidates,
+  resolveAdaptiveDailyDuration,
+  getTargetTaskCountLimit,
+  selectQuizQuestionsForPlan,
   type PlannerCandidate,
   type StreamModuleInput,
   type StreamLessonInput,
   type StreamProgressInput,
+  type DailyStudyPlan,
+  type StudyTask,
 } from "../study-planner.js";
+import type { StudySessionRecord } from "../study-session.js";
 
 describe("Study Planner Domain Primitives", () => {
   it("validates study task types correctly", () => {
@@ -298,41 +308,43 @@ describe("Exam Scope Matching Logic (isResourceInExamScope)", () => {
 });
 
 describe("Exam Urgency & Budget Resolution", () => {
-  it("resolves correct budget for critical urgency (< 3 days)", () => {
+  it("resolves correct budget for critical urgency (< 3 days) without inflating targetMinutes", () => {
     const budget0 = resolveExamUrgencyBudget(0);
-    expect(budget0.mandatoryMinutes).toBe(300);
-    expect(budget0.optionalMinutes).toBe(30);
-    expect(budget0.extraPracticeMinutes).toBe(30);
-    expect(budget0.totalTargetMinutes).toBe(360);
+    expect(budget0.mandatoryMinutes).toBe(75);
+    expect(budget0.optionalMinutes).toBe(0);
+    expect(budget0.extraPracticeMinutes).toBe(0);
+    expect(budget0.totalTargetMinutes).toBe(75);
 
-    const budget2 = resolveExamUrgencyBudget(2);
-    expect(budget2.totalTargetMinutes).toBe(360);
+    const budget2 = resolveExamUrgencyBudget(2, 60);
+    expect(budget2.mandatoryMinutes).toBe(60);
+    expect(budget2.totalTargetMinutes).toBe(60);
     expect(getExamUrgencyPriorityBoost(2)).toBe(800);
     expect(getExamUrgencyPriorityBoost(0)).toBe(800);
   });
 
-  it("resolves correct budget for near urgency (3 <= days < 7)", () => {
+  it("resolves correct budget for near urgency (3 <= days < 7) within user targetMinutes", () => {
     const budget3 = resolveExamUrgencyBudget(3);
-    expect(budget3.mandatoryMinutes).toBe(180);
-    expect(budget3.optionalMinutes).toBe(30);
-    expect(budget3.extraPracticeMinutes).toBe(30);
-    expect(budget3.totalTargetMinutes).toBe(240);
+    expect(budget3.mandatoryMinutes).toBe(60);
+    expect(budget3.optionalMinutes).toBe(15);
+    expect(budget3.extraPracticeMinutes).toBe(0);
+    expect(budget3.totalTargetMinutes).toBe(75);
 
-    const budget6 = resolveExamUrgencyBudget(6);
-    expect(budget6.totalTargetMinutes).toBe(240);
+    const budget6 = resolveExamUrgencyBudget(6, 90);
+    expect(budget6.totalTargetMinutes).toBe(90);
+    expect(budget6.mandatoryMinutes).toBe(72);
     expect(getExamUrgencyPriorityBoost(3)).toBe(400);
     expect(getExamUrgencyPriorityBoost(6)).toBe(400);
   });
 
   it("resolves correct budget for normal/distant urgency (>= 7 days)", () => {
     const budget7 = resolveExamUrgencyBudget(7);
-    expect(budget7.mandatoryMinutes).toBe(60);
-    expect(budget7.optionalMinutes).toBe(30);
-    expect(budget7.extraPracticeMinutes).toBe(30);
-    expect(budget7.totalTargetMinutes).toBe(120);
+    expect(budget7.mandatoryMinutes).toBe(49);
+    expect(budget7.optionalMinutes).toBe(26);
+    expect(budget7.extraPracticeMinutes).toBe(0);
+    expect(budget7.totalTargetMinutes).toBe(75);
 
     const budget30 = resolveExamUrgencyBudget(30);
-    expect(budget30.totalTargetMinutes).toBe(120);
+    expect(budget30.totalTargetMinutes).toBe(75);
     expect(getExamUrgencyPriorityBoost(7)).toBe(150);
     expect(getExamUrgencyPriorityBoost(30)).toBe(150);
   });
@@ -880,5 +892,348 @@ describe("Active Learning Streams Domain Engine", () => {
     expect(streams[0].moduleIds).toEqual(["mod-valid"]);
     expect(streams[0].frontierModuleId).toBe("mod-valid");
     expect(streams[0].nextLessons.map((l) => l.id)).toEqual(["lesson-valid-2"]);
+  });
+});
+
+describe("Phase 3: Weekly View, Rest Days, Consistency & Smart Return", () => {
+  const weekDates = [
+    "2026-11-28", // Sat (0)
+    "2026-11-29", // Sun (1)
+    "2026-11-30", // Mon (2)
+    "2026-12-01", // Tue (3)
+    "2026-12-02", // Wed (4)
+    "2026-12-03", // Thu (5)
+    "2026-12-04", // Fri (6)
+  ];
+
+  it("normalizeRestDays enforces 0..6 range, deduplication, and max 2 days", () => {
+    expect(normalizeRestDays([6, 2, 6, 9, -1, 4])).toEqual([2, 6]);
+    expect(normalizeRestDays("invalid")).toEqual([]);
+  });
+
+  it("buildWeeklyPlannerSummary keeps historical plans independent of current restDays and handles empty weeks", () => {
+    // Empty week -> hasAnyData = false
+    const empty = buildWeeklyPlannerSummary({
+      weekDates,
+      todayDate: "2026-12-03",
+      plans: [],
+      tasksByPlanId: new Map(),
+      sessions: [],
+      preferredTargetMinutes: 45,
+      restDays: [],
+    });
+    expect(empty.hasAnyData).toBe(false);
+    expect(empty.weeklyTotalMinutes).toBe(0);
+
+    // Historical unstudied day (2026-11-30, Mon=2) must NOT become rest day even if restDays=[2, 6]
+    // Historical plan (2026-11-28) keeps its own targetDurationMinutes=60 and isRestDay=false
+    const plans: DailyStudyPlan[] = [
+      {
+        id: "p-sat",
+        userId: "u1",
+        planDate: "2026-11-28",
+        status: "completed",
+        targetDurationMinutes: 60,
+        completedDurationMinutes: 45,
+        isRestDay: false,
+        createdAt: "",
+        updatedAt: "",
+      },
+    ];
+    const tasksByPlanId = new Map<string, StudyTask[]>([
+      [
+        "p-sat",
+        [
+          {
+            id: "t1",
+            planId: "p-sat",
+            userId: "u1",
+            taskType: "read_lesson",
+            status: "completed",
+            title: "درس ۱",
+            priority: 1,
+            estimatedMinutes: 45,
+            createdAt: "",
+            updatedAt: "",
+          },
+        ],
+      ],
+    ]);
+
+    const summary = buildWeeklyPlannerSummary({
+      weekDates,
+      todayDate: "2026-12-03",
+      plans,
+      tasksByPlanId,
+      sessions: [],
+      preferredTargetMinutes: 30,
+      restDays: [2, 6], // Mon (past), Fri (future)
+    });
+
+    expect(summary.hasAnyData).toBe(true);
+    expect(summary.days[0].targetMinutes).toBe(60); // Historical snapshot preserved
+    expect(summary.days[0].actualMinutes).toBe(45);
+    expect(summary.days[0].completedTasksCount).toBe(1);
+    expect(summary.days[2].isRestDay).toBe(false); // Unstudied past day NOT auto-marked rest day
+    expect(summary.days[6].isRestDay).toBe(true); // Future Friday IS rest day
+    expect(summary.days[6].targetMinutes).toBe(0);
+  });
+
+  it("calculateStudyConsistency preserves streak across scheduled rest days and respects timezone", () => {
+    const plans: DailyStudyPlan[] = [
+      {
+        id: "p-sat",
+        userId: "u1",
+        planDate: "2026-11-28",
+        status: "completed",
+        targetDurationMinutes: 45,
+        completedDurationMinutes: 45,
+        isRestDay: false,
+        createdAt: "",
+        updatedAt: "",
+      },
+      {
+        id: "p-sun",
+        userId: "u1",
+        planDate: "2026-11-29",
+        status: "pending",
+        targetDurationMinutes: 45,
+        completedDurationMinutes: 0,
+        isRestDay: true, // Scheduled rest day
+        createdAt: "",
+        updatedAt: "",
+      },
+    ];
+    // Session at 2026-11-30T21:00:00Z -> in Asia/Tehran (+03:30) this is 2026-12-01 00:30!
+    const sessions: StudySessionRecord[] = [
+      {
+        id: "s1",
+        userId: "u1",
+        activityType: "lesson",
+        startedAt: "2026-11-30T21:00:00.000Z",
+        lastActivityAt: "2026-11-30T21:30:00.000Z",
+        durationSeconds: 1800,
+        createdAt: "",
+        updatedAt: "",
+      },
+      {
+        id: "s2",
+        userId: "u1",
+        activityType: "lesson",
+        startedAt: "2026-12-02T10:00:00.000Z",
+        lastActivityAt: "2026-12-02T10:20:00.000Z",
+        durationSeconds: 1200,
+        createdAt: "",
+        updatedAt: "",
+      },
+    ];
+
+    const tehranConsistency = calculateStudyConsistency({
+      plans,
+      tasksByPlanId: new Map(),
+      sessions,
+      currentWeekDates: weekDates,
+      todayDate: "2026-12-02",
+      restDays: [],
+      timeZone: "Asia/Tehran",
+    });
+    // Studied: 2026-11-28 (plan), 2026-11-29 (rest), 2026-11-30 (gap!), 2026-12-01 (s1 in Tehran), 2026-12-02 (s2)
+    expect(tehranConsistency.studyDaysThisWeek).toBe(3);
+    expect(tehranConsistency.consistentWeeksCount).toBe(0); // Only 3 days (< 4 goal days)
+    expect(tehranConsistency.currentStreakDays).toBe(2); // 12-01 & 12-02 (broken on 11-30)
+    expect(tehranConsistency.bestStreakDays).toBe(2);
+
+    // Week with >= 4 days reaching daily study goal counts as consistent week
+    const fourGoalSessions: StudySessionRecord[] = [
+      { id: "g1", userId: "u1", activityType: "lesson", startedAt: "2026-11-28T10:00:00.000Z", lastActivityAt: "2026-11-28T10:30:00.000Z", durationSeconds: 1800, createdAt: "", updatedAt: "" },
+      { id: "g2", userId: "u1", activityType: "lesson", startedAt: "2026-11-29T10:00:00.000Z", lastActivityAt: "2026-11-29T10:30:00.000Z", durationSeconds: 1800, createdAt: "", updatedAt: "" },
+      { id: "g3", userId: "u1", activityType: "lesson", startedAt: "2026-11-30T10:00:00.000Z", lastActivityAt: "2026-11-30T10:30:00.000Z", durationSeconds: 1800, createdAt: "", updatedAt: "" },
+      { id: "g4", userId: "u1", activityType: "lesson", startedAt: "2026-12-01T10:00:00.000Z", lastActivityAt: "2026-12-01T10:30:00.000Z", durationSeconds: 1800, createdAt: "", updatedAt: "" },
+    ];
+    const consistentRes = calculateStudyConsistency({
+      plans: [],
+      tasksByPlanId: new Map(),
+      sessions: fourGoalSessions,
+      currentWeekDates: weekDates,
+      todayDate: "2026-12-02",
+      restDays: [],
+      defaultTargetMinutes: 30,
+      timeZone: "UTC",
+    });
+    expect(consistentRes.consistentWeeksCount).toBe(1);
+
+    // Same sessions in UTC: s1 is on 2026-11-30, so 11-28 (studied) -> 11-29 (rest) -> 11-30 (studied) = 2-day streak, then 12-01 gap
+    const utcConsistency = calculateStudyConsistency({
+      plans,
+      tasksByPlanId: new Map(),
+      sessions,
+      currentWeekDates: weekDates,
+      todayDate: "2026-12-02",
+      restDays: [],
+      timeZone: "UTC",
+    });
+    expect(utcConsistency.currentStreakDays).toBe(1); // Only 12-02
+    expect(utcConsistency.bestStreakDays).toBe(2); // 11-28 + 11-30 bridged by rest day 11-29
+  });
+
+  it("assessStudyReturnAndShapeCandidates detects >= 3 day absence, caps SRS backlog, and boosts active stream", () => {
+    const candidates: PlannerCandidate[] = [
+      {
+        id: "cand:srs",
+        type: "review_flashcards",
+        title: "مرور ۱۰۰ کارت",
+        priority: 1100,
+        estimatedMinutes: 30,
+        metadata: { learningStage: "SRS_DUE" },
+      },
+      {
+        id: "cand:stream",
+        type: "read_lesson",
+        title: "درس فعال",
+        priority: 550,
+        estimatedMinutes: 20,
+        metadata: { learningStage: "ACTIVE_STREAM" },
+      },
+      {
+        id: "cand:unseen",
+        type: "read_lesson",
+        title: "درس جدید",
+        priority: 400,
+        estimatedMinutes: 20,
+        metadata: { learningStage: "UNSEEN" },
+      },
+    ];
+
+    const res = assessStudyReturnAndShapeCandidates({
+      candidates,
+      studiedDates: new Set(["2026-11-28"]),
+      todayDate: "2026-12-03", // 5 days away
+      targetMinutes: 45,
+    });
+
+    expect(res.returnSummary?.isReturning).toBe(true);
+    expect(res.returnSummary?.daysAway).toBe(5);
+    const srs = res.candidates.find((c) => c.id === "cand:srs");
+    const stream = res.candidates.find((c) => c.id === "cand:stream");
+    const unseen = res.candidates.find((c) => c.id === "cand:unseen");
+    expect(srs?.estimatedMinutes).toBeLessThanOrEqual(15);
+    expect(stream?.priority).toBe(670); // Boosted +120
+    expect(unseen).toBeUndefined(); // Low-priority UNSEEN filtered out on return
+
+    // Active / consistent user (1 day since last study -> isReturning: false with positive message)
+    const activeRes = assessStudyReturnAndShapeCandidates({
+      candidates,
+      studiedDates: new Set(["2026-12-02"]),
+      todayDate: "2026-12-03",
+      targetMinutes: 45,
+    });
+    expect(activeRes.returnSummary?.isReturning).toBe(false);
+    expect(activeRes.returnSummary?.daysAway).toBe(1);
+    expect(activeRes.returnSummary?.message).toContain("روند منظم");
+  });
+});
+
+describe("Adaptive Daily Duration & Smart Quiz Question Selection", () => {
+  it("resolveAdaptiveDailyDuration: normal, gradual exam boost (<= +25% / +40%, max +30m), missing info, and rest day", () => {
+    // Normal condition -> preferredMinutes
+    expect(
+      resolveAdaptiveDailyDuration({
+        preferredMinutes: 45,
+        daysUntilExam: 15,
+        remainingContentRatio: 0.8,
+      }),
+    ).toBe(45);
+
+    // 7..3 days -> max +25% scaled by remainingContentRatio
+    expect(
+      resolveAdaptiveDailyDuration({
+        preferredMinutes: 60,
+        daysUntilExam: 7,
+        remainingContentRatio: 1,
+      }),
+    ).toBe(75); // 60 + 15
+
+    expect(
+      resolveAdaptiveDailyDuration({
+        preferredMinutes: 60,
+        daysUntilExam: 3,
+        remainingContentRatio: 0.5,
+      }),
+    ).toBe(68); // 60 + round(60 * 0.25 * 0.5) = 68
+
+    // < 3 days -> max +40%, capped at +30m absolute
+    expect(
+      resolveAdaptiveDailyDuration({
+        preferredMinutes: 45,
+        daysUntilExam: 2,
+        remainingContentRatio: 1,
+      }),
+    ).toBe(63); // 45 + 18
+
+    expect(
+      resolveAdaptiveDailyDuration({
+        preferredMinutes: 120,
+        daysUntilExam: 1,
+        remainingContentRatio: 1,
+      }),
+    ).toBe(150); // 120 + 30 (capped at 30m, NOT 168 or 360)
+
+    // Missing remainingContentRatio -> keeps preferredMinutes
+    expect(
+      resolveAdaptiveDailyDuration({
+        preferredMinutes: 45,
+        daysUntilExam: 2,
+        remainingContentRatio: null,
+      }),
+    ).toBe(45);
+
+    // Rest day -> 0
+    expect(
+      resolveAdaptiveDailyDuration({
+        preferredMinutes: 60,
+        daysUntilExam: 1,
+        remainingContentRatio: 1,
+        isRestDay: true,
+      }),
+    ).toBe(0);
+  });
+
+  it("getTargetTaskCountLimit scales reasonably with daily duration", () => {
+    expect(getTargetTaskCountLimit(30)).toBe(2);
+    expect(getTargetTaskCountLimit(60)).toBe(3);
+    expect(getTargetTaskCountLimit(90)).toBe(4);
+    expect(getTargetTaskCountLimit(120)).toBe(5);
+  });
+
+  it("selectQuizQuestionsForPlan: selects bounded subset from 150-question bank, prioritizes weak & non-recent, and handles small banks", () => {
+    const bigBank = Array.from({ length: 150 }, (_, idx) => ({
+      id: `q-${idx + 1}`,
+      lessonId: idx < 20 ? "les-weak" : "les-normal",
+      difficulty: idx % 3 === 0 ? "hard" : "medium",
+    }));
+
+    const res = selectQuizQuestionsForPlan({
+      questions: bigBank,
+      allocatedMinutes: 15,
+      perQuestionTimeSeconds: 60,
+      weakLessonIds: new Set(["les-weak"]),
+      recentlyAnsweredQuestionIds: new Set(["q-1", "q-2"]),
+    });
+
+    // 15 min * 60s / 60s = 15 questions (NOT 150)
+    expect(res.questionCount).toBe(15);
+    expect(res.estimatedMinutes).toBe(15);
+    // q-3..q-17 (weak & not recent) come before q-1, q-2 (recent)
+    expect(res.selectedQuestionIds[0]).toBe("q-3");
+    expect(res.selectedQuestionIds).not.toContain("q-1");
+
+    // Small bank (only 4 questions available for 20-min allocation) -> selects only 4, never fabricates
+    const smallRes = selectQuizQuestionsForPlan({
+      questions: bigBank.slice(0, 4),
+      allocatedMinutes: 20,
+      perQuestionTimeSeconds: 60,
+    });
+    expect(smallRes.questionCount).toBe(4);
+    expect(smallRes.estimatedMinutes).toBe(5); // min 5 min
   });
 });

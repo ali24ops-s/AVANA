@@ -1,6 +1,7 @@
 import React from "react";
 import { Pill, Activity, Stethoscope, AlertTriangle, Layers } from "lucide-react";
 import type { ClinicalSearchAggregateType } from "../../lib/api/pocket.js";
+import { toPersianDigits } from "@avana/domain";
 
 export interface PocketSearchFiltersProps {
   selectedType: ClinicalSearchAggregateType;
@@ -31,7 +32,7 @@ export const PocketSearchFilters: React.FC<PocketSearchFiltersProps> = ({
     <div
       role="tablist"
       aria-label="فیلتر ارکان بالینی"
-      className={`flex items-center gap-2 overflow-x-auto pb-2 pt-1 no-scrollbar ${className}`}
+      className={`flex flex-wrap items-center justify-center gap-2 pb-2 pt-1 ${className}`}
       dir="rtl"
     >
       {FILTER_ITEMS.map((item) => {
@@ -56,13 +57,13 @@ export const PocketSearchFilters: React.FC<PocketSearchFiltersProps> = ({
             <span>{item.label}</span>
             {count !== undefined && count > 0 && (
               <span
-                className={`text-[11px] px-1.5 py-0.2 rounded-full font-mono ${
+                className={`text-[11px] px-1.5 py-0.2 rounded-full ${
                   isSelected
                     ? "bg-teal-700/60 text-white"
                     : "bg-slate-100 dark:bg-slate-800 text-[var(--color-text-muted)]"
                 }`}
               >
-                {count}
+                {toPersianDigits(count)}
               </span>
             )}
           </button>

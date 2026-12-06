@@ -3,12 +3,12 @@ import { Link } from "react-router-dom";
 import { ChevronLeft, ArrowRight } from "lucide-react";
 
 export interface PocketBreadcrumbItem {
-  label: string;
+  label: React.ReactNode;
   to?: string;
 }
 
 export interface PocketPageHeaderProps {
-  title: string;
+  title: React.ReactNode;
   subtitle?: string;
   breadcrumbs?: PocketBreadcrumbItem[];
   backLink?: {
@@ -33,35 +33,39 @@ export const PocketPageHeader: React.FC<PocketPageHeaderProps> = ({
     <header className={`mb-6 flex flex-col gap-3 ${className}`} dir="rtl">
       {/* Navigation & Breadcrumbs */}
       {(backLink || (breadcrumbs && breadcrumbs.length > 0)) && (
-        <nav aria-label="راهنمای مسیر" className="flex items-center gap-2 text-xs text-[var(--color-text-muted)]">
+        <nav aria-label="راهنمای مسیر" className="flex flex-wrap items-center gap-x-2 gap-y-1.5 text-xs text-[var(--color-text-muted)]">
           {backLink && (
             <Link
               to={backLink.to}
-              className="inline-flex items-center gap-1 font-medium hover:text-[var(--color-primary)] transition-colors"
+              className="inline-flex items-center gap-1 font-medium hover:text-[var(--color-primary)] transition-colors shrink-0 whitespace-nowrap"
             >
-              <ArrowRight className="w-3.5 h-3.5" />
+              <ArrowRight className="w-3.5 h-3.5 shrink-0" />
               <span>{backLink.label ?? "بازگشت"}</span>
             </Link>
           )}
 
           {backLink && breadcrumbs && breadcrumbs.length > 0 && (
-            <span className="text-[var(--color-border)]">|</span>
+            <span className="text-[var(--color-border)] shrink-0">|</span>
           )}
 
           {breadcrumbs?.map((crumb, idx) => {
             const isLast = idx === breadcrumbs.length - 1;
             return (
-              <React.Fragment key={crumb.label}>
-                {idx > 0 && <ChevronLeft className="w-3 h-3 text-slate-400" />}
+              <React.Fragment key={idx}>
+                {idx > 0 && <ChevronLeft className="w-3 h-3 text-slate-400 shrink-0" />}
                 {crumb.to && !isLast ? (
                   <Link
                     to={crumb.to}
-                    className="hover:text-[var(--color-primary)] transition-colors"
+                    className="hover:text-[var(--color-primary)] transition-colors shrink-0 whitespace-nowrap"
                   >
                     {crumb.label}
                   </Link>
                 ) : (
-                  <span className={isLast ? "font-semibold text-[var(--color-text-primary)]" : ""}>
+                  <span
+                    className={`min-w-0 break-words ${
+                      isLast ? "font-semibold text-[var(--color-text-primary)]" : "shrink-0 whitespace-nowrap"
+                    }`}
+                  >
                     {crumb.label}
                   </span>
                 )}

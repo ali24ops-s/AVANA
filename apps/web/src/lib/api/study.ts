@@ -27,6 +27,9 @@ import type {
   RegenerateDailyPlanRequest,
   UpdateStudyTaskStatusRequest,
   UpdateStudyTaskStatusResponse,
+  StudyPlannerPreferencesResponse,
+  UpdateStudyPlannerPreferencesRequest,
+  WeeklyStudyOverviewResponse,
 } from "@avana/contracts";
 import type { ExamCoverageCourse, ActivityHeatmapSummary } from "@avana/domain";
 import type { ApiClient } from "./client.js";
@@ -882,6 +885,43 @@ export function createStudyApi(client: ApiClient) {
       return client.patch<UpdateStudyTaskStatusResponse>(
         `/v1/study/daily-plan/tasks/${taskId}`,
         data,
+      );
+    },
+
+    /**
+     * GET /v1/study/daily-plan/preferences
+     */
+    getStudyPlannerPreferences(): Promise<StudyPlannerPreferencesResponse> {
+      return client.get<StudyPlannerPreferencesResponse>(
+        "/v1/study/daily-plan/preferences",
+      );
+    },
+
+    /**
+     * PUT /v1/study/daily-plan/preferences
+     */
+    updateStudyPlannerPreferences(
+      data: UpdateStudyPlannerPreferencesRequest,
+    ): Promise<StudyPlannerPreferencesResponse> {
+      return client.put<StudyPlannerPreferencesResponse>(
+        "/v1/study/daily-plan/preferences",
+        data,
+      );
+    },
+
+    /**
+     * GET /v1/study/daily-plan/weekly
+     */
+    getWeeklyStudyOverview(options?: {
+      timezone?: string;
+    }): Promise<WeeklyStudyOverviewResponse> {
+      const params = new URLSearchParams();
+      if (options?.timezone) {
+        params.set("timezone", options.timezone);
+      }
+      const qs = params.toString() ? `?${params.toString()}` : "";
+      return client.get<WeeklyStudyOverviewResponse>(
+        `/v1/study/daily-plan/weekly${qs}`,
       );
     },
   };

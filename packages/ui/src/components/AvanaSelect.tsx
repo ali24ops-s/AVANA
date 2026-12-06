@@ -171,8 +171,11 @@ export const AvanaSelect: React.FC<AvanaSelectProps> = ({
     setOpenUpwards(shouldOpenUp);
 
     if (usePortal) {
-      const maxAvailableHeight = shouldOpenUp ? spaceAbove - 16 : spaceBelow - 16;
-      const computedMaxHeight = Math.max(120, Math.min(280, maxAvailableHeight));
+      const searchHeaderHeight = isSearchable ? 52 : 0;
+      const maxAvailableHeight =
+        (shouldOpenUp ? spaceAbove - 16 : spaceBelow - 16) - searchHeaderHeight;
+      const minListHeight = isSearchable ? 100 : 120;
+      const computedMaxHeight = Math.max(minListHeight, Math.min(280, maxAvailableHeight));
 
       const topPos = shouldOpenUp
         ? triggerRect.top - 6
@@ -317,17 +320,25 @@ export const AvanaSelect: React.FC<AvanaSelectProps> = ({
                 className="inline-flex items-center gap-1 ps-2 pe-1.5 py-0.5 rounded-lg text-xs bg-[#008080]/15 text-[#006666] dark:text-teal-200 border border-[#008080]/30 font-medium"
               >
                 {opt?.label || val}
-                <button
-                  type="button"
+                <span
+                  role="button"
+                  tabIndex={0}
                   onClick={(e) => {
                     e.stopPropagation();
                     handleSelect(val);
                   }}
-                  className="hover:text-red-500 transition-colors"
+                  onKeyDown={(e) => {
+                    if (e.key === "Enter" || e.key === " ") {
+                      e.preventDefault();
+                      e.stopPropagation();
+                      handleSelect(val);
+                    }
+                  }}
+                  className="hover:text-red-500 transition-colors cursor-pointer"
                   aria-label={`حذف ${opt?.label || val}`}
                 >
                   ✕
-                </button>
+                </span>
               </span>
             );
           })}

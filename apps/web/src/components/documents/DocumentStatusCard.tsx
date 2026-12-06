@@ -39,6 +39,44 @@ export interface DocumentStatusCardProps {
   onToggleSelect?: (documentId: string) => void;
 }
 
+const AUDIO_EXTENSIONS_LIST = [".mp3", ".m4a", ".wav", ".aac", ".ogg", ".flac", ".webm"];
+
+export function isAudioDocument(doc: {
+  mime_type?: string | null;
+  original_name?: string | null;
+}): boolean {
+  const mime = (doc.mime_type ?? "").toLowerCase().trim();
+  if (mime.startsWith("audio/")) return true;
+  const name = (doc.original_name ?? "").toLowerCase().trim();
+  return AUDIO_EXTENSIONS_LIST.some((ext) => name.endsWith(ext));
+}
+
+export function formatExtractionErrorMessage(
+  errorCode?: string | null,
+  isAudio?: boolean,
+): string {
+  switch (errorCode) {
+    case "audio_transcriber_unavailable":
+      return "سرویس تبدیل صوت به متن در حال حاضر پیکربندی یا فعال نشده است.";
+    case "audio_transcription_failed":
+      return "تبدیل صوت به متن به دلیل خطای موقت شبکه یا سرویس هوش مصنوعی متوقف شد. لطفاً مجدداً تلاش کنید.";
+    case "empty_audio":
+      return "فایل صوتی خالی است یا داده قابل پردازشی ندارد.";
+    case "empty_transcript":
+      return "گفتار قابل تشخیصی در فایل صوتی یافت نشد.";
+    case "invalid_transcript_json":
+      return "خروجی سرویس رونویسی صوت نامعتبر بود. لطفاً مجدداً تلاش کنید.";
+    case "unsupported_mime":
+      return "فرمت این فایل توسط سیستم پردازش پشتیبانی نمی‌شود.";
+    case "queue_enqueue_failed":
+      return "ارسال فایل به صف پردازش پس‌زمینه با خطا مواجه شد. لطفاً دوباره تلاش کنید.";
+    default:
+      return isAudio
+        ? "پردازش و تبدیل فایل صوتی به متن با خطا مواجه شد. لطفاً دوباره تلاش کنید."
+        : "استخراج متن از فایل با خطا مواجه شد. لطفاً دوباره تلاش کنید.";
+  }
+}
+
 const TRANSIENT_STATUSES: ReadonlySet<DocumentStatus> = new Set<DocumentStatus>([
   "uploaded",
   "pending_validation",
@@ -162,6 +200,8 @@ export function DocumentStatusCard({
   });
 
   const currentStatus = statusQuery.data?.status?.status ?? document.status;
+  const currentErrorCode = statusQuery.data?.status?.error_code ?? document.error_code;
+  const isAudio = isAudioDocument(document);
   const pageCount = statusQuery.data?.status?.page_count;
   const chunkCount = statusQuery.data?.status?.chunk_count;
   const resolvedCourseId =
@@ -890,13 +930,13 @@ export function DocumentStatusCard({
           {isWaiting && (
             <span className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full text-xs font-bold bg-zinc-100 dark:bg-zinc-800 text-zinc-600 dark:text-zinc-300 border border-zinc-200 dark:border-zinc-700">
               <Loader2 className="w-3.5 h-3.5 animate-spin" />
-              <span>در صف انتظار</span>
+              <span>در انتظار پردازش</span>
             </span>
           )}
           {isExtracting && (
             <span className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full text-xs font-bold bg-amber-50 dark:bg-amber-950/30 text-amber-700 dark:text-amber-300 border border-amber-200 dark:border-amber-900">
               <Loader2 className="w-3.5 h-3.5 animate-spin" />
-              <span>در حال آماده‌سازی منبع</span>
+              <span>{isAudio ? "در حال تبدیل صوت به متن" : "در حال آماده‌سازی منبع"}</span>
             </span>
           )}
           {isExtracted && (
@@ -1263,6 +1303,12 @@ export function DocumentStatusCard({
           <span>{deleteError}</span>
         </div>
       )}
+      {isFailed && !extractError && (
+        <div className="flex items-center gap-2 p-3 bg-red-50 dark:bg-red-950/30 border border-red-200 dark:border-red-800 rounded-xl text-red-700 dark:text-red-400 text-xs">
+          <AlertCircle className="w-4 h-4 flex-shrink-0" />
+          <span>{formatExtractionErrorMessage(currentErrorCode, isAudio)}</span>
+        </div>
+      )}
       {extractError && (
         <div className="flex items-center gap-2 p-3 bg-red-50 dark:bg-red-950/30 border border-red-200 dark:border-red-800 rounded-xl text-red-700 dark:text-red-400 text-xs">
           <AlertCircle className="w-4 h-4 flex-shrink-0" />
@@ -1404,20 +1450,42 @@ export function DocumentStatusCard({
               </button>
             )}
           </div>
+        ) : isExtracting ? (
+          <div className="flex items-center gap-2 text-xs font-medium text-amber-700 dark:text-amber-300">
+            <Loader2 className="w-3.5 h-3.5 animate-spin" />
+            <span>
+              {isAudio
+                ? "در حال تبدیل صوت به متن در پس‌زمینه..."
+                : "در حال استخراج و آماده‌سازی محتوا..."}
+            </span>
+          </div>
         ) : isWaiting ? (
-          <button
-            type="button"
-            onClick={() => extractMutation.mutate()}
-            disabled={extractMutation.isPending}
-            className="px-4 py-2 bg-teal-50 hover:bg-teal-100 text-[#008080] border border-teal-200 rounded-xl text-xs font-bold flex items-center gap-1.5 transition-all"
-          >
-            {extractMutation.isPending ? (
+          currentStatus === "pending_extraction" ? (
+            <div className="flex items-center gap-2 text-xs font-medium text-zinc-600 dark:text-zinc-300">
               <Loader2 className="w-3.5 h-3.5 animate-spin" />
-            ) : (
-              <RefreshCw className="w-3.5 h-3.5" />
-            )}
-            <span>{extractMutation.isPending ? "در حال استخراج..." : "شروع استخراج متن"}</span>
-          </button>
+              <span>در انتظار پردازش در صف...</span>
+            </div>
+          ) : (
+            <button
+              type="button"
+              onClick={() => extractMutation.mutate()}
+              disabled={extractMutation.isPending}
+              className="px-4 py-2 bg-teal-50 hover:bg-teal-100 text-[#008080] border border-teal-200 rounded-xl text-xs font-bold flex items-center gap-1.5 transition-all"
+            >
+              {extractMutation.isPending ? (
+                <Loader2 className="w-3.5 h-3.5 animate-spin" />
+              ) : (
+                <RefreshCw className="w-3.5 h-3.5" />
+              )}
+              <span>
+                {extractMutation.isPending
+                  ? "در حال ارسال به صف..."
+                  : isAudio
+                    ? "شروع تبدیل صوت به متن"
+                    : "شروع استخراج متن"}
+              </span>
+            </button>
+          )
         ) : null}
       </div>
 

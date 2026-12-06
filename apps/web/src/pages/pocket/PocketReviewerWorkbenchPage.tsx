@@ -14,6 +14,8 @@ import {
   AdminErrorState,
 } from "../../components/admin/AdminUI.js";
 import { AggregateTypeBadge } from "../../components/pocket/AggregateTypeBadge.js";
+import { sanitizePocketDisplayText } from "../../components/pocket/pocketFormatters.js";
+import { ClinicalReviewerBanner } from "../../components/pocket/ClinicalReviewerBanner.js";
 import { usePocketReviewerAssertions } from "../../hooks/usePocketAssertions.js";
 import { usePocketPermissions } from "../../hooks/usePocketPermissions.js";
 import type {
@@ -138,6 +140,8 @@ export function PocketReviewerWorkbenchPage() {
         }
       />
 
+      <ClinicalReviewerBanner credential={activeCredential} />
+
       <div className="flex flex-col lg:flex-row items-stretch lg:items-center justify-between gap-3">
         <AdminSearch
           value={searchInput}
@@ -221,7 +225,7 @@ export function PocketReviewerWorkbenchPage() {
                   {item.assertionKey}
                 </td>
                 <td className="px-4 sm:px-6 py-3.5 text-xs text-[var(--color-text)] max-w-[240px]">
-                  <p className="line-clamp-2 leading-relaxed">{item.statementText}</p>
+                  <p className="line-clamp-2 leading-relaxed">{sanitizePocketDisplayText(item.statementText)}</p>
                 </td>
                 <td className="px-4 sm:px-6 py-3.5 text-xs font-mono text-[var(--color-text-muted)]">
                   {item.assertionType}
@@ -238,9 +242,17 @@ export function PocketReviewerWorkbenchPage() {
                     colorMap={WORKFLOW_STATUS_COLOR_MAP}
                   />
                 </td>
-                <td className="px-4 sm:px-6 py-3.5 text-xs font-bold text-[var(--color-text)] whitespace-nowrap">
-                  {toPersianDigits(item.clinicalSummary.validApprovalCount)} از{" "}
-                  {toPersianDigits(item.clinicalSummary.requiredApprovals)}
+                <td className="px-4 sm:px-6 py-3.5 text-xs whitespace-nowrap space-y-1">
+                  <div className="font-bold text-[var(--color-text)]">
+                    {toPersianDigits(item.clinicalSummary.validApprovalCount)} از{" "}
+                    {toPersianDigits(item.clinicalSummary.requiredApprovals)}
+                  </div>
+                  {(item.clinicalSummary.validRejectionCount > 0 ||
+                    item.clinicalSummary.activeDisagreement) && (
+                    <span className="inline-block px-2 py-0.5 rounded-full text-[11px] font-semibold bg-amber-500/10 text-amber-600 dark:text-amber-300 border border-amber-500/20">
+                      {toPersianDigits(item.clinicalSummary.validRejectionCount)} رأی رد
+                    </span>
+                  )}
                 </td>
                 <td className="px-4 sm:px-6 py-3.5 text-xs space-y-1">
                   {item.clinicalSummary.hasActiveConflict && (

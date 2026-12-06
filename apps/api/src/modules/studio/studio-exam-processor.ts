@@ -187,18 +187,27 @@ export async function processStudioExamBatchJob(
       };
     }
 
-    // 4. Load scientific lesson content for this module
-    const lessonContent = await deps.store.getModuleLessonContent(task.moduleId);
+    // 4. Load scientific content (module lessons OR uploaded document chunks)
+    const lessonContent = task.documentId
+      ? await deps.store.getDocumentChunkContent(task.documentId)
+      : task.moduleId
+        ? await deps.store.getModuleLessonContent(task.moduleId)
+        : { lessons: [], combinedMarkdown: "", totalLength: 0 };
+
     if (lessonContent.totalLength < 20) {
-      logger(`Module ${task.moduleId} has insufficient lesson content (${lessonContent.totalLength} chars). Failing batch.`);
+      const sourceLabel = task.documentId ? `Document ${task.documentId}` : `Module ${task.moduleId}`;
+      const errMsg = task.documentId
+        ? "محتوای متنی قابل استفاده‌ای در این فایل استخراج نشده است."
+        : "محتوای علمی معتبری برای درس‌های این فصل یافت نشد.";
+      logger(`${sourceLabel} has insufficient content (${lessonContent.totalLength} chars). Failing batch.`);
       await deps.store.markBatchFailed({
         batchId,
         fencingToken,
         errorCode: "insufficient_content",
-        errorMessage: "محتوای علمی معتبری برای درس‌های این فصل یافت نشد.",
+        errorMessage: errMsg,
       });
       await deps.store.reconcileTaskAndOperation(task.id, operation.id);
-      throw new UnrecoverableError("محتوای علمی فصل برای تولید سؤال کافی نیست.");
+      throw new UnrecoverableError(errMsg);
     }
 
     // 5. Match patterns for missing slots
@@ -266,23 +275,92 @@ export async function processStudioExamBatchJob(
     // 7. Start periodic heartbeat during LLM generation
     startHeartbeat();
 
+    let pinnedStudioModel =
+      typeof operation.config?.pinnedModel === "string" &&
+      operation.config.pinnedModel.trim().length > 0
+        ? operation.config.pinnedModel.trim()
+        : undefined;
+
+    let isModelLeader = false;
+    let modelLockToken: string | undefined;
+    if (!pinnedStudioModel && typeof deps.store.acquireOperationModelSlot === "function") {
+      const waitDeadline = Date.now() + Math.min(leaseSec, 60) * 1000;
+      while (Date.now() < waitDeadline) {
+        if (abortController.signal.aborted) {
+          break;
+        }
+        const slotRes = await deps.store.acquireOperationModelSlot(
+          operation.id,
+          batchId,
+          leaseSec,
+        );
+        if (slotRes.role === "pinned") {
+          pinnedStudioModel = slotRes.model;
+          break;
+        }
+        if (slotRes.role === "leader") {
+          isModelLeader = true;
+          modelLockToken = slotRes.fencingToken;
+          break;
+        }
+        await new Promise((resolve) => setTimeout(resolve, 100));
+      }
+      if (abortController.signal.aborted) {
+        const abortReason = abortController.signal.reason;
+        if (abortReason instanceof WorkerStopError || abortReason instanceof FencingTokenStaleError) {
+          throw abortReason;
+        }
+        throw new WorkerStopError(
+          "operation_cancelled",
+          "Processing aborted before calling Gateway",
+        );
+      }
+    }
+
     logger(`Calling Gemini Gateway for ${missingSlotInstructions.length} missing slot(s)...`);
-    const completion = await deps.gateway.complete({
-      promptVersion: "studio_exam_batch_v2",
-      messages: [
-        { role: "system", content: STUDIO_EXAM_SYSTEM_PROMPT },
-        { role: "user", content: userPrompt },
-      ],
-      jsonSchema: { type: "studio_exam_questions" },
-      temperature: 0.2,
-      maxTokens: 4000,
-      correlationId: `studio_batch_${batchId}_${fencingToken}`,
-      jobId: job.id,
-      organizationId: asOrganizationId(operation.organizationId ?? "00000000-0000-0000-0000-000000000000"),
-      documentId: asDocumentId("00000000-0000-0000-0000-000000000000"),
-      stage: "studio_exam_batch",
-      signal: abortController.signal,
-    });
+    let completion: Awaited<ReturnType<typeof deps.gateway.complete>>;
+    try {
+      completion = await deps.gateway.complete({
+        promptVersion: "studio_exam_batch_v2",
+        routeKey: "studio_exam",
+        model: pinnedStudioModel,
+        disableModelFallback: Boolean(pinnedStudioModel),
+        messages: [
+          { role: "system", content: STUDIO_EXAM_SYSTEM_PROMPT },
+          { role: "user", content: userPrompt },
+        ],
+        jsonSchema: { type: "studio_exam_questions" },
+        temperature: 0.2,
+        maxTokens: 4000,
+        correlationId: `studio_batch_${batchId}_${fencingToken}`,
+        jobId: job.id,
+        organizationId: asOrganizationId(operation.organizationId ?? "00000000-0000-0000-0000-000000000000"),
+        documentId: asDocumentId("00000000-0000-0000-0000-000000000000"),
+        stage: "studio_exam_batch",
+        signal: abortController.signal,
+      });
+      if (
+        !abortController.signal.aborted &&
+        !pinnedStudioModel &&
+        completion.model &&
+        typeof deps.store.pinOperationModel === "function"
+      ) {
+        await deps.store.pinOperationModel(
+          operation.id,
+          completion.model,
+          modelLockToken ? { batchId, fencingToken: modelLockToken } : undefined,
+        );
+      }
+    } catch (gatewayErr) {
+      if (
+        isModelLeader &&
+        modelLockToken &&
+        typeof deps.store.releaseOperationModelLock === "function"
+      ) {
+        await deps.store.releaseOperationModelLock(operation.id, batchId, modelLockToken).catch(() => {});
+      }
+      throw gatewayErr;
+    }
 
     stopHeartbeat();
 
@@ -391,17 +469,44 @@ export async function processStudioExamBatchJob(
       return { batchId, status: "superseded", reason: "fencing_token_stale" };
     }
 
-    // 12. Non-retryable error (UnrecoverableError)
+    // 12. Non-retryable error (UnrecoverableError or permanent DomainError)
     if (err instanceof UnrecoverableError) {
       logger(`UnrecoverableError on batch ${batchId}: ${err.message}. Marking failed.`);
       throw err;
     }
 
+    const isNonRetryableDomainError =
+      err instanceof DomainError &&
+      (err.code === "bad_request" ||
+        err.code === "unauthorized" ||
+        err.code === "forbidden" ||
+        err.code === "not_found" ||
+        err.code === "conflict" ||
+        (err.code === "rate_limit_exceeded" &&
+          typeof err.details === "object" &&
+          err.details !== null &&
+          (err.details as { reason?: unknown }).reason === "rpd_exceeded"));
+
+    if (isNonRetryableDomainError) {
+      logger(
+        `Non-retryable DomainError [${err.code}] on batch ${batchId}: ${err.message}. Finalizing without BullMQ retry.`,
+      );
+      await deps.store.handleBatchFinalFailureAndReconcile({
+        batchId,
+        fencingToken,
+        errorCode: err.code,
+        errorMessage: err.message,
+        taskId: payload.taskId,
+        operationId: payload.operationId,
+      });
+      throw new UnrecoverableError(err.message);
+    }
+
     // 13. Final retry check
-    // In BullMQ, attempts is total allowed attempts (default 5).
-    // attemptsMade is number of previous attempts. (e.g. 0 on 1st run, 4 on 5th run).
+    // In BullMQ, attempts is total allowed attempts (default 2: 1 initial + 1 targeted retry).
+    // attemptsMade is number of previous attempts. (e.g. 0 on 1st run, 1 on 2nd run).
     // So if (job.attemptsMade + 1) >= maxAttempts, this attempt failure IS the final failure!
-    const maxAttempts = job.opts?.attempts ?? 5;
+    const maxAttempts = job.opts?.attempts ?? 2;
     const isFinalAttempt = (job.attemptsMade + 1) >= maxAttempts;
 
     if (isFinalAttempt) {
@@ -458,7 +563,7 @@ export function createStudioExamWorker(
 
   worker.on("failed", async (job, err) => {
     if (!job) return;
-    const maxAttempts = job.opts?.attempts ?? 5;
+    const maxAttempts = job.opts?.attempts ?? 2;
     if (job.attemptsMade >= maxAttempts || err?.name === "UnrecoverableError") {
       try {
         const payload = toBatchJobPayload(job);

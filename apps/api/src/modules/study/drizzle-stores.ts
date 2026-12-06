@@ -19,6 +19,7 @@ import {
   flashcardStudySessionCards,
   dailyStudyPlans,
   studyTasks,
+  studyPlannerPreferences,
 } from "@avana/database/schema";
 import type {
   FlashcardRecord,
@@ -1930,6 +1931,7 @@ function toDailyStudyPlanRecord(row: {
   status: string;
   targetDurationMinutes: number;
   completedDurationMinutes: number;
+  isRestDay?: boolean;
   createdAt: Date;
   updatedAt: Date;
 }): DailyStudyPlan {
@@ -1943,6 +1945,7 @@ function toDailyStudyPlanRecord(row: {
     status: row.status as StudyPlanStatus,
     targetDurationMinutes: row.targetDurationMinutes,
     completedDurationMinutes: row.completedDurationMinutes,
+    isRestDay: Boolean(row.isRestDay),
     createdAt:
       row.createdAt instanceof Date
         ? row.createdAt.toISOString()
@@ -2048,6 +2051,7 @@ export class DrizzleDailyStudyPlanStore implements DailyStudyPlanStore {
         status: plan.status,
         targetDurationMinutes: plan.targetDurationMinutes,
         completedDurationMinutes: plan.completedDurationMinutes,
+        isRestDay: Boolean(plan.isRestDay),
         createdAt: now,
         updatedAt: now,
       })
@@ -2194,48 +2198,148 @@ export class DrizzleDailyStudyPlanStore implements DailyStudyPlanStore {
   ): Promise<StudyTask[]> {
     const now = new Date();
 
-    // Delete tasks that are not completed (preserve completed tasks history)
-    await this.db
-      .delete(studyTasks)
-      .where(
-        and(
-          eq(studyTasks.planId, planId),
-          sql`${studyTasks.status} != 'completed'`,
-        ),
-      );
+    return await this.db.transaction(async (tx) => {
+      // Delete tasks that are neither completed nor skipped (preserve completed & skipped history)
+      await tx
+        .delete(studyTasks)
+        .where(
+          and(
+            eq(studyTasks.planId, planId),
+            sql`${studyTasks.status} NOT IN ('completed', 'skipped')`,
+          ),
+        );
 
-    if (tasks.length === 0) {
-      return this.listTasksByPlan(planId);
-    }
+      if (tasks.length > 0) {
+        await tx.insert(studyTasks).values(
+          tasks.map((t) => ({
+            id: t.id,
+            planId: t.planId,
+            userId: t.userId,
+            taskType: t.taskType,
+            status: t.status,
+            title: t.title,
+            description: t.description ?? null,
+            courseId: t.courseId ?? null,
+            moduleId: t.moduleId ?? null,
+            lessonId: t.lessonId ?? null,
+            quizId: t.quizId ?? null,
+            priority: t.priority,
+            estimatedMinutes: t.estimatedMinutes,
+            completedAt: t.completedAt ? new Date(t.completedAt) : null,
+            metadata: t.metadata ?? {},
+            createdAt: now,
+            updatedAt: now,
+          })),
+        );
+      }
 
-    await this.db
-      .insert(studyTasks)
-      .values(
-        tasks.map((t) => ({
-          id: t.id,
-          planId: t.planId,
-          userId: t.userId,
-          taskType: t.taskType,
-          status: t.status,
-          title: t.title,
-          description: t.description ?? null,
-          courseId: t.courseId ?? null,
-          moduleId: t.moduleId ?? null,
-          lessonId: t.lessonId ?? null,
-          quizId: t.quizId ?? null,
-          priority: t.priority,
-          estimatedMinutes: t.estimatedMinutes,
-          completedAt: t.completedAt ? new Date(t.completedAt) : null,
-          metadata: t.metadata ?? {},
-          createdAt: now,
-          updatedAt: now,
-        })),
-      );
+      const rows = await tx
+        .select()
+        .from(studyTasks)
+        .where(eq(studyTasks.planId, planId))
+        .orderBy(asc(studyTasks.priority));
 
-    return this.listTasksByPlan(planId);
+      return rows.map(toStudyTaskRecord);
+    });
   }
 
   async deletePlan(id: string): Promise<void> {
     await this.db.delete(dailyStudyPlans).where(eq(dailyStudyPlans.id, id));
+  }
+
+  async getUserTargetMinutes(userId: UserId): Promise<number | undefined> {
+    const [row] = await this.db
+      .select({ dailyTargetMinutes: studyPlannerPreferences.dailyTargetMinutes })
+      .from(studyPlannerPreferences)
+      .where(eq(studyPlannerPreferences.userId, userId));
+
+    return row?.dailyTargetMinutes;
+  }
+
+  async upsertUserTargetMinutes(
+    userId: UserId,
+    targetMinutes: number,
+  ): Promise<number> {
+    const prefs = await this.upsertUserPreferences(userId, {
+      dailyTargetMinutes: targetMinutes,
+    });
+    return prefs.dailyTargetMinutes;
+  }
+
+  async listPlansByUser(userId: UserId): Promise<DailyStudyPlan[]> {
+    const rows = await this.db
+      .select()
+      .from(dailyStudyPlans)
+      .where(eq(dailyStudyPlans.userId, userId))
+      .orderBy(desc(dailyStudyPlans.planDate));
+
+    return rows.map(toDailyStudyPlanRecord);
+  }
+
+  async listTasksByPlanIds(planIds: string[]): Promise<StudyTask[]> {
+    if (planIds.length === 0) return [];
+    const rows = await this.db
+      .select()
+      .from(studyTasks)
+      .where(inArray(studyTasks.planId, planIds))
+      .orderBy(asc(studyTasks.priority));
+
+    return rows.map(toStudyTaskRecord);
+  }
+
+  async getUserPreferences(
+    userId: UserId,
+  ): Promise<{ dailyTargetMinutes: number; restDays: number[] } | undefined> {
+    const [row] = await this.db
+      .select({
+        dailyTargetMinutes: studyPlannerPreferences.dailyTargetMinutes,
+        restDays: studyPlannerPreferences.restDays,
+      })
+      .from(studyPlannerPreferences)
+      .where(eq(studyPlannerPreferences.userId, userId));
+
+    if (!row) return undefined;
+    return {
+      dailyTargetMinutes: row.dailyTargetMinutes,
+      restDays: Array.isArray(row.restDays) ? row.restDays : [],
+    };
+  }
+
+  async upsertUserPreferences(
+    userId: UserId,
+    prefs: { dailyTargetMinutes?: number; restDays?: number[] },
+  ): Promise<{ dailyTargetMinutes: number; restDays: number[] }> {
+    const existing = await this.getUserPreferences(userId);
+    const nextTarget =
+      prefs.dailyTargetMinutes ?? existing?.dailyTargetMinutes ?? 75;
+    const nextRestDays = prefs.restDays ?? existing?.restDays ?? [];
+    const now = new Date();
+
+    const [row] = await this.db
+      .insert(studyPlannerPreferences)
+      .values({
+        userId,
+        dailyTargetMinutes: nextTarget,
+        restDays: nextRestDays,
+        createdAt: now,
+        updatedAt: now,
+      })
+      .onConflictDoUpdate({
+        target: studyPlannerPreferences.userId,
+        set: {
+          dailyTargetMinutes: nextTarget,
+          restDays: nextRestDays,
+          updatedAt: now,
+        },
+      })
+      .returning({
+        dailyTargetMinutes: studyPlannerPreferences.dailyTargetMinutes,
+        restDays: studyPlannerPreferences.restDays,
+      });
+
+    return {
+      dailyTargetMinutes: row?.dailyTargetMinutes ?? nextTarget,
+      restDays: Array.isArray(row?.restDays) ? row.restDays : nextRestDays,
+    };
   }
 }

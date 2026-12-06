@@ -14,8 +14,25 @@ export interface DocumentUploaderProps {
   autoUpload?: boolean;
 }
 
-const SUPPORTED_EXTENSIONS = [".pdf", ".docx", ".doc", ".pptx", ".ppt"];
-const MAX_FILE_SIZE_BYTES = 50 * 1024 * 1024; // 50MB
+export const DOCUMENT_EXTENSIONS = [".pdf", ".docx", ".doc", ".pptx", ".ppt"] as const;
+export const AUDIO_EXTENSIONS = [".mp3", ".m4a", ".wav", ".aac", ".ogg", ".flac", ".webm"] as const;
+export const SUPPORTED_EXTENSIONS: readonly string[] = [
+  ...DOCUMENT_EXTENSIONS,
+  ...AUDIO_EXTENSIONS,
+];
+export const SUPPORTED_ACCEPT_ATTR = SUPPORTED_EXTENSIONS.join(",");
+export const MAX_FILE_SIZE_BYTES = 50 * 1024 * 1024; // 50MB
+export const MAX_AUDIO_FILE_SIZE_BYTES = 200 * 1024 * 1024; // 200MB
+
+export function getFileExtension(fileName: string): string {
+  const lastDot = fileName.lastIndexOf(".");
+  if (lastDot <= 0 || lastDot === fileName.length - 1) return "";
+  return fileName.slice(lastDot).toLowerCase();
+}
+
+export function isAudioFileName(fileName: string): boolean {
+  return (AUDIO_EXTENSIONS as readonly string[]).includes(getFileExtension(fileName));
+}
 
 export function DocumentUploader({
   organizationId,
@@ -26,6 +43,7 @@ export function DocumentUploader({
   const [isDragOver, setIsDragOver] = useState(false);
   const [selectedFile, setSelectedFile] = useState<File | null>(null);
   const [validationError, setValidationError] = useState<string | null>(null);
+  const [extractionTriggerError, setExtractionTriggerError] = useState<string | null>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
 
   const queryClient = useQueryClient();
@@ -66,6 +84,7 @@ export function DocumentUploader({
         }
       }
 
+      setExtractionTriggerError(null);
       const confirmRes = await docsApi.uploadDocument(
         targetOrgId,
         file,
@@ -73,13 +92,26 @@ export function DocumentUploader({
       );
 
       // Also automatically trigger extraction on successful upload
+      let updatedDoc = confirmRes.document;
       try {
-        await docsApi.triggerExtraction(targetOrgId, confirmRes.document.id);
-      } catch {
-        // Extraction trigger failure is handled by status view
+        const extractRes = await docsApi.triggerExtraction(targetOrgId, confirmRes.document.id);
+        if (extractRes?.status?.status) {
+          updatedDoc = {
+            ...updatedDoc,
+            status: extractRes.status.status,
+          };
+        }
+      } catch (err: unknown) {
+        const msg =
+          err instanceof Error && err.message
+            ? err.message
+            : "خطا در شروع پردازش خودکار فایل";
+        setExtractionTriggerError(
+          `فایل آپلود شد اما شروع خودکار پردازش با خطا مواجه شد: ${msg}. می‌توانید از کارت فایل مجدداً تلاش کنید.`,
+        );
       }
 
-      return confirmRes.document;
+      return updatedDoc;
     },
     onSuccess: (document) => {
       setSelectedFile(null);
@@ -101,15 +133,19 @@ export function DocumentUploader({
 
   const validateFile = (file: File): boolean => {
     setValidationError(null);
-    const ext = "." + file.name.split(".").pop()?.toLowerCase();
+    const ext = getFileExtension(file.name);
     if (!SUPPORTED_EXTENSIONS.includes(ext)) {
       setValidationError(
         `فرمت فایل پشتیبانی نمی‌شود. فرمت‌های مجاز: ${SUPPORTED_EXTENSIONS.join(", ")}`,
       );
       return false;
     }
-    if (file.size > MAX_FILE_SIZE_BYTES) {
-      setValidationError("حجم فایل بیشتر از سقف مجاز (۵۰ مگابایت) است.");
+    const maxBytes = isAudioFileName(file.name)
+      ? MAX_AUDIO_FILE_SIZE_BYTES
+      : MAX_FILE_SIZE_BYTES;
+    if (file.size > maxBytes) {
+      const limitLabel = isAudioFileName(file.name) ? "۲۰۰ مگابایت" : "۵۰ مگابایت";
+      setValidationError(`حجم فایل بیشتر از سقف مجاز (${limitLabel}) است.`);
       return false;
     }
     return true;
@@ -165,7 +201,7 @@ export function DocumentUploader({
             بارگذاری منابع و جزوات آموزشی
           </h3>
           <p className="text-xs text-[var(--color-text-muted)] mt-0.5 leading-relaxed">
-            فایل جزوه، اسلاید یا سرفصل دوره را بارگذاری کنید (PDF, PPTX, DOCX تا حداکثر ۵۰ مگابایت)
+            فایل جزوه، اسلاید، سرفصل یا فایل صوتی دوره را بارگذاری کنید (PDF, PPTX, DOCX یا صوتی تا حداکثر ۵۰ مگابایت)
           </p>
         </div>
       </div>
@@ -194,7 +230,7 @@ export function DocumentUploader({
           ref={fileInputRef}
           id="pdf-document-file-input"
           type="file"
-          accept=".pdf,.docx,.doc,.pptx,.ppt"
+          accept={SUPPORTED_ACCEPT_ATTR}
           className="hidden"
           onChange={handleFileInputChange}
           data-testid="document-file-input"
@@ -209,7 +245,7 @@ export function DocumentUploader({
               برای انتخاب فایل کلیک کنید یا فایل را به اینجا بکشید
             </p>
             <p className="text-[11px] sm:text-xs text-[var(--color-text-muted)] font-mono" dir="ltr">
-              PDF, PPTX, DOCX, PPT, DOC (Max 50MB)
+              PDF, PPTX, DOCX, PPT, DOC, MP3, M4A, WAV, AAC, OGG, FLAC, WEBM (Max 50MB)
             </p>
           </div>
           <button
@@ -294,10 +330,21 @@ export function DocumentUploader({
         </div>
       )}
 
-      {uploadMutation.isSuccess && (
+      {extractionTriggerError && (
+        <div
+          role="alert"
+          aria-live="polite"
+          className="flex items-center gap-2 p-3 bg-amber-50 border border-amber-200 rounded-xl text-amber-800 text-xs font-medium"
+        >
+          <AlertCircle className="w-4 h-4 flex-shrink-0" />
+          <span>{extractionTriggerError}</span>
+        </div>
+      )}
+
+      {uploadMutation.isSuccess && !extractionTriggerError && (
         <div className="flex items-center gap-2 p-3 bg-emerald-50 border border-emerald-200 rounded-xl text-emerald-800 text-xs font-medium">
           <CheckCircle2 className="w-4 h-4 flex-shrink-0" />
-          <span>فایل با موفقیت بارگذاری شد و استخراج متن آغاز گردید.</span>
+          <span>فایل با موفقیت بارگذاری شد و پردازش آن آغاز گردید.</span>
         </div>
       )}
     </div>

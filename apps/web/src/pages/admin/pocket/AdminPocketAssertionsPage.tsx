@@ -15,6 +15,7 @@ import {
 } from "../../../components/admin/AdminUI.js";
 import { AdminPocketNavigation } from "../../../components/admin/pocket/AdminPocketNavigation.js";
 import { AggregateTypeBadge } from "../../../components/pocket/AggregateTypeBadge.js";
+import { sanitizePocketDisplayText } from "../../../components/pocket/pocketFormatters.js";
 import { usePocketAdminAssertions } from "../../../hooks/usePocketAssertions.js";
 import { usePocketPermissions } from "../../../hooks/usePocketPermissions.js";
 import type {
@@ -283,8 +284,8 @@ export function AdminPocketAssertionsPage() {
                   </div>
                 </td>
                 <td className="px-4 sm:px-6 py-3.5 text-xs text-[var(--color-text)] max-w-[260px]">
-                  <p className="line-clamp-2 leading-relaxed" title={item.statementText}>
-                    {item.statementText}
+                  <p className="line-clamp-2 leading-relaxed" title={sanitizePocketDisplayText(item.statementText)}>
+                    {sanitizePocketDisplayText(item.statementText)}
                   </p>
                 </td>
                 <td className="px-4 sm:px-6 py-3.5 text-xs font-mono text-[var(--color-text-muted)]">

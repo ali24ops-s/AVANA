@@ -27,6 +27,8 @@ import type {
   PresentationReferenceListResponse,
   CreatePresentationReferenceRequest,
   UpdatePresentationReferenceRequest,
+  LookupPresentationReferenceRequest,
+  LookupPresentationReferenceResponse,
   PresentationPdfStatusResponse,
   ExportPresentationPdfRequest,
   PresentationPdfExportOptions,
@@ -96,6 +98,10 @@ export interface PresentationApiClient {
     file: File,
     metadata?: { title?: string; type?: "pdf" | "docx" | "text" | "doi" | "pubmed" | "url" },
   ): Promise<PresentationReferenceResponse>;
+  lookupReference(
+    projectId: string,
+    data: LookupPresentationReferenceRequest,
+  ): Promise<LookupPresentationReferenceResponse>;
 }
 
 export function createPresentationApiClient(
@@ -256,6 +262,16 @@ export function createPresentationApiClient(
       return client.post<PresentationReferenceResponse>(
         `/v1/presentation/projects/${encodeURIComponent(projectId)}/references/upload`,
         formData,
+      );
+    },
+
+    lookupReference(
+      projectId: string,
+      data: LookupPresentationReferenceRequest,
+    ): Promise<LookupPresentationReferenceResponse> {
+      return client.post<LookupPresentationReferenceResponse>(
+        `/v1/presentation/projects/${encodeURIComponent(projectId)}/references/lookup`,
+        data,
       );
     },
 

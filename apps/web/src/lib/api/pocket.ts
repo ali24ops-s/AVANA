@@ -12,6 +12,7 @@
  */
 
 import type { ApiClient } from "./client.js";
+import { sanitizePocketApiPayload } from "../../components/pocket/pocketFormatters.js";
 
 // ============================================================================
 // Core Domain Types & Enums
@@ -277,6 +278,19 @@ export interface PublishAssertionResult {
 // Clinical Consumption & Version Probe Contracts
 // ============================================================================
 
+export interface ConsumerCitationItem {
+  sourceTitle: string;
+  publisher: string;
+  sourceType: string;
+  editionOrVersion: string;
+  publicationDate: string | null;
+  doi: string | null;
+  canonicalUrl: string | null;
+  locationReference: string;
+  evidenceGrade: string | null;
+  accessedAt: string;
+}
+
 export interface PublishedAssertionItem {
   id: string;
   assertionRootId: string;
@@ -294,6 +308,7 @@ export interface PublishedAssertionItem {
   publishedAt: string;
   isClinicallyVerified: boolean;
   verifiedAt: string | null;
+  citations?: ConsumerCitationItem[];
 }
 
 export interface AggregateAssertionsQueryResult {
@@ -319,6 +334,126 @@ export interface ClinicalAggregateMetadata {
   summary: string;
   publishedAt: string | null;
   versionNumber: number;
+  hasVerifiedClinicalContent?: boolean;
+}
+
+export interface ConsumerClinicalSection {
+  sectionKey: string;
+  titleFa: string;
+  content: string | null;
+  supportingAssertionIds: string[];
+  isValid: boolean;
+  isClinicallyVerified: boolean;
+  citations: ConsumerCitationItem[];
+}
+
+export interface ConsumerDrugDosingRule {
+  assertionId: string;
+  regimenStage: string;
+  administrationModality: string;
+  dosingBasis: string;
+  doseAmountMin: string;
+  doseAmountMax: string | null;
+  doseUnit: string;
+  perWeightUnit: string | null;
+  perBsaUnit: string | null;
+  infusionRateValueMin: string | null;
+  infusionRateValueMax: string | null;
+  infusionRateUnit: string | null;
+  compatibleDiluents: string[] | null;
+  route: string;
+  frequency: string;
+  scheduleType: string;
+  maxSingleDoseAmount: string | null;
+  maxDailyDoseAmount: string | null;
+  populationTier: string;
+  pregnancyTrimester: string;
+  lactationCompatibility: string;
+  instructionsPersian: string;
+}
+
+export interface ConsumerDrugRenalAdjustment {
+  assertionId: string;
+  metricType: string;
+  tierMinMlMin: string;
+  tierMaxMlMin: string;
+  dialysisSetting: string;
+  adjustmentType: string;
+  adjustedDoseAmount: string | null;
+  adjustedDoseUnit: string | null;
+  adjustedFrequency: string | null;
+  percentageOfNormalDose: string | null;
+  dialysisSupplementNotes: string | null;
+  clinicalGuidancePersian: string;
+}
+
+export interface ConsumerDrugHepaticAdjustment {
+  assertionId: string;
+  childPughClass: string;
+  adjustmentAction: string;
+  percentageDoseReduction: string | null;
+  clinicalGuidancePersian: string;
+}
+
+export interface ConsumerDrugSafetyProfile {
+  assertionId: string;
+  profileType: string;
+  clinicalTerm: string;
+  severity: string | null;
+  incidencePercentageMin: string | null;
+  incidencePercentageMax: string | null;
+  clinicalManagementNotes: string | null;
+}
+
+export interface ConsumerEmergencyStep {
+  assertionId: string;
+  stepOrder: number;
+  actionTitle: string;
+  actionDetails: string;
+  targetTimeWindowMinutes: number | null;
+  isCriticalImmediate: boolean;
+}
+
+export interface ConsumerEmergencyMedication {
+  assertionId: string;
+  drugId: string;
+  drugNameFa: string;
+  drugNameEn: string;
+  stepOrder: number;
+  doseAmount: string;
+  doseUnit: string;
+  route: string;
+  administrationRate: string | null;
+  dilutionInstructions: string | null;
+  maxEmergencyDose: string | null;
+  criticalPrecautions: string | null;
+}
+
+export interface ConsumerClinicalProfile {
+  identity: {
+    id: string;
+    type: ClinicalAggregateType;
+    slug: string;
+    nameEn: string;
+    nameFa: string;
+    classification: string;
+    publishedAt: string | null;
+    versionNumber: number;
+    brandNames?: string[];
+  };
+  clinicalSections: ConsumerClinicalSection[];
+  specializedData: {
+    dosingRules: ConsumerDrugDosingRule[];
+    renalAdjustments: ConsumerDrugRenalAdjustment[];
+    hepaticAdjustments: ConsumerDrugHepaticAdjustment[];
+    safetyProfiles: ConsumerDrugSafetyProfile[];
+    emergencySteps: ConsumerEmergencyStep[];
+    emergencyMedications: ConsumerEmergencyMedication[];
+  };
+  evidence: {
+    totalVerifiedAssertions: number;
+    assertions: PublishedAssertionItem[];
+  };
 }
 
 export interface ConditionalResult<T> {
@@ -454,6 +589,9 @@ export interface PocketRelatedEntityItem {
   classification: string;
   relationshipType: string;
   clinicalNotes?: string | null;
+  interactionSeverity?: string | null;
+  interactionConsequence?: string | null;
+  interactionManagement?: string | null;
   verification: ClinicalVerificationStatus;
 }
 
@@ -720,7 +858,14 @@ interface ApiResponse<T> {
 // Pocket API Client Factory
 // ============================================================================
 
-export function createPocketApi(client: ApiClient) {
+export function createPocketApi(rawClient: ApiClient) {
+  const client: ApiClient = {
+    ...rawClient,
+    get: async (...args) => sanitizePocketApiPayload(await rawClient.get(...args)),
+    post: async (...args) => sanitizePocketApiPayload(await rawClient.post(...args)),
+    getConditional: async (...args) =>
+      sanitizePocketApiPayload(await rawClient.getConditional(...args)),
+  };
   return {
     // -------------------------------------------------------------------------
     // 1. Clinical Reviewer Governance
@@ -1158,6 +1303,18 @@ export function createPocketApi(client: ApiClient) {
     ): Promise<PocketReviewerAssertionDetail> {
       const res = await client.get<ApiResponse<PocketReviewerAssertionDetail>>(
         `/v1/pocket/reviewer/assertions/${id}`,
+        { signal },
+      );
+      return res.data;
+    },
+
+    async getAggregateClinicalProfile(
+      type: ClinicalAggregateType,
+      id: string,
+      signal?: AbortSignal,
+    ): Promise<ConsumerClinicalProfile> {
+      const res = await client.get<ApiResponse<ConsumerClinicalProfile>>(
+        `/v1/pocket/aggregates/${type}/${id}/clinical-profile`,
         { signal },
       );
       return res.data;

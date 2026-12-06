@@ -27,6 +27,19 @@ export const VALID_CLINICAL_AGGREGATE_TYPES: readonly ClinicalAggregateType[] = 
   "emergency",
 ] as const;
 
+export interface ConsumerCitationItem {
+  sourceTitle: string;
+  publisher: string;
+  sourceType: string;
+  editionOrVersion: string;
+  publicationDate: string | null;
+  doi: string | null;
+  canonicalUrl: string | null;
+  locationReference: string;
+  evidenceGrade: string | null;
+  accessedAt: string;
+}
+
 /**
  * Public, consumer-safe representation of a published scientific assertion.
  * Strictly excludes reviewer identities, clinical review critiques, and internal audit logs.
@@ -48,6 +61,7 @@ export interface PublishedAssertionItem {
   publishedAt: Date;
   isClinicallyVerified: boolean;
   verifiedAt: Date | null;
+  citations?: ConsumerCitationItem[];
 }
 
 export interface AggregateAssertionsQueryResult {
@@ -67,6 +81,151 @@ export interface ClinicalAggregateMetadata {
   summary: string;
   publishedAt: string | null;
   versionNumber: number;
+  hasVerifiedClinicalContent?: boolean;
+  brandNames?: string[];
+}
+
+export interface ConsumerClinicalSection {
+  sectionKey: string;
+  titleFa: string;
+  content: string | null;
+  supportingAssertionIds: string[];
+  isValid: boolean;
+  isClinicallyVerified: boolean;
+  citations: ConsumerCitationItem[];
+}
+
+export interface ConsumerDrugDosingRule {
+  assertionId: string;
+  regimenStage: string;
+  administrationModality: string;
+  dosingBasis: string;
+  doseAmountMin: string;
+  doseAmountMax: string | null;
+  doseUnit: string;
+  perWeightUnit: string | null;
+  perBsaUnit: string | null;
+  infusionRateValueMin: string | null;
+  infusionRateValueMax: string | null;
+  infusionRateUnit: string | null;
+  compatibleDiluents: string[] | null;
+  route: string;
+  frequency: string;
+  scheduleType: string;
+  maxSingleDoseAmount: string | null;
+  maxDailyDoseAmount: string | null;
+  populationTier: string;
+  pregnancyTrimester: string;
+  lactationCompatibility: string;
+  instructionsPersian: string;
+}
+
+export interface ConsumerDrugRenalAdjustment {
+  assertionId: string;
+  metricType: string;
+  tierMinMlMin: string;
+  tierMaxMlMin: string;
+  dialysisSetting: string;
+  adjustmentType: string;
+  adjustedDoseAmount: string | null;
+  adjustedDoseUnit: string | null;
+  adjustedFrequency: string | null;
+  percentageOfNormalDose: string | null;
+  dialysisSupplementNotes: string | null;
+  clinicalGuidancePersian: string;
+}
+
+export interface ConsumerDrugHepaticAdjustment {
+  assertionId: string;
+  childPughClass: string;
+  adjustmentAction: string;
+  percentageDoseReduction: string | null;
+  clinicalGuidancePersian: string;
+}
+
+export interface ConsumerDrugSafetyProfile {
+  assertionId: string;
+  profileType: string;
+  clinicalTerm: string;
+  severity: string | null;
+  incidencePercentageMin: string | null;
+  incidencePercentageMax: string | null;
+  clinicalManagementNotes: string | null;
+}
+
+export interface ConsumerEmergencyStep {
+  assertionId: string;
+  stepOrder: number;
+  actionTitle: string;
+  actionDetails: string;
+  targetTimeWindowMinutes: number | null;
+  isCriticalImmediate: boolean;
+}
+
+export interface ConsumerEmergencyMedication {
+  assertionId: string;
+  drugId: string;
+  drugNameFa: string;
+  drugNameEn: string;
+  stepOrder: number;
+  doseAmount: string;
+  doseUnit: string;
+  route: string;
+  administrationRate: string | null;
+  dilutionInstructions: string | null;
+  maxEmergencyDose: string | null;
+  criticalPrecautions: string | null;
+}
+
+export interface ConsumerClinicalProfile {
+  identity: {
+    id: string;
+    type: ClinicalAggregateType;
+    slug: string;
+    nameEn: string;
+    nameFa: string;
+    classification: string;
+    publishedAt: string | null;
+    versionNumber: number;
+    brandNames?: string[];
+  };
+  clinicalSections: ConsumerClinicalSection[];
+  specializedData: {
+    dosingRules: ConsumerDrugDosingRule[];
+    renalAdjustments: ConsumerDrugRenalAdjustment[];
+    hepaticAdjustments: ConsumerDrugHepaticAdjustment[];
+    safetyProfiles: ConsumerDrugSafetyProfile[];
+    emergencySteps: ConsumerEmergencyStep[];
+    emergencyMedications: ConsumerEmergencyMedication[];
+  };
+  evidence: {
+    totalVerifiedAssertions: number;
+    assertions: PublishedAssertionItem[];
+  };
+}
+
+export const SUMMARY_BACKING_ASSERTION_TYPES: Readonly<
+  Record<ClinicalAggregateType, readonly string[]>
+> = {
+  drug: ["mechanism_of_action", "pharmacology_mechanism", "general_info", "general_information"],
+  disease: ["general_info", "general_information", "definition", "pathophysiology"],
+  treatment: ["general_info", "general_information", "dosing", "dosing_rule", "treatment_strategy"],
+  emergency: [
+    "emergency",
+    "emergency_protocol",
+    "emergency_triage",
+    "general_info",
+    "general_information",
+  ],
+};
+
+export function hasSummaryAssertionBacking(
+  aggregateType: ClinicalAggregateType,
+  assertions: readonly Pick<PublishedAssertionItem, "assertionType">[],
+): boolean {
+  if (assertions.length === 0) return false;
+  const allowed = SUMMARY_BACKING_ASSERTION_TYPES[aggregateType] ?? [];
+  return assertions.some((a) => allowed.includes((a.assertionType ?? "").trim().toLowerCase()));
 }
 
 export interface ClinicalAggregateIdentity {
@@ -113,6 +272,15 @@ export interface AssertionConsumptionStore {
     aggregateType: ClinicalAggregateType,
     aggregateId: string,
   ): Promise<ClinicalAggregateMetadata | null>;
+
+  /**
+   * Fetch structured clinical profile for a clinical aggregate (Phase 2A).
+   * Enforces per-section assertion backing, clinical validity, and safety overrides.
+   */
+  getAggregateClinicalProfile(
+    aggregateType: ClinicalAggregateType,
+    aggregateId: string,
+  ): Promise<ConsumerClinicalProfile | null>;
 
   /**
    * Fetch only the current monotonic version number for a clinical aggregate.
@@ -173,6 +341,14 @@ export interface InMemorySafetyOverride {
 /**
  * In-memory implementation for unit testing and local development.
  */
+function isAssertionValidAtCurrentDate(validUntilDate: string | null): boolean {
+  if (!validUntilDate) {
+    return true;
+  }
+  const todayIso = new Date().toISOString().slice(0, 10);
+  return validUntilDate.slice(0, 10) >= todayIso;
+}
+
 export class InMemoryAssertionConsumptionStore implements AssertionConsumptionStore {
   private readonly assertions: Map<string, ScientificAssertionRecord>;
   private readonly versionRegistry: Map<string, EntityVersionRecord>;
@@ -183,6 +359,22 @@ export class InMemoryAssertionConsumptionStore implements AssertionConsumptionSt
   private readonly reviewerCredentials: InMemoryReviewerCredential[] = [];
   private readonly conflicts: InMemoryClinicalConflict[] = [];
   private readonly safetyOverrides: InMemorySafetyOverride[] = [];
+  private readonly citationsByAssertion = new Map<
+    string,
+    Array<
+      ConsumerCitationItem & {
+        status: string;
+        auditStatus: string;
+        sourceValidUntilDate: string | null;
+      }
+    >
+  >();
+  private readonly drugDosingRules: Array<ConsumerDrugDosingRule & { drugId: string; status: string }> = [];
+  private readonly drugRenalAdjustments: Array<ConsumerDrugRenalAdjustment & { drugId: string; status: string }> = [];
+  private readonly drugHepaticAdjustments: Array<ConsumerDrugHepaticAdjustment & { drugId: string; status: string }> = [];
+  private readonly drugSafetyProfiles: Array<ConsumerDrugSafetyProfile & { drugId: string; status: string }> = [];
+  private readonly emergencySteps: Array<ConsumerEmergencyStep & { emergencyId: string; status: string }> = [];
+  private readonly emergencyMedications: Array<ConsumerEmergencyMedication & { emergencyId: string; status: string }> = [];
 
   constructor(
     sharedAssertions?: Map<string, ScientificAssertionRecord>,
@@ -211,6 +403,69 @@ export class InMemoryAssertionConsumptionStore implements AssertionConsumptionSt
 
   registerSafetyOverride(override: InMemorySafetyOverride): void {
     this.safetyOverrides.push(override);
+  }
+
+  registerCitation(
+    assertionId: string,
+    citation: ConsumerCitationItem & {
+      status: string;
+      auditStatus?: string;
+      sourceValidUntilDate?: string | null;
+    },
+  ): void {
+    const existing = this.citationsByAssertion.get(assertionId) ?? [];
+    existing.push({
+      ...citation,
+      auditStatus: citation.auditStatus ?? "pending_legal_review",
+      sourceValidUntilDate: citation.sourceValidUntilDate ?? null,
+    });
+    this.citationsByAssertion.set(assertionId, existing);
+  }
+
+  registerDrugDosingRule(rule: ConsumerDrugDosingRule & { drugId: string; status: string }): void {
+    this.drugDosingRules.push(rule);
+  }
+
+  registerDrugRenalAdjustment(
+    adj: ConsumerDrugRenalAdjustment & { drugId: string; status: string },
+  ): void {
+    this.drugRenalAdjustments.push(adj);
+  }
+
+  registerDrugHepaticAdjustment(
+    adj: ConsumerDrugHepaticAdjustment & { drugId: string; status: string },
+  ): void {
+    this.drugHepaticAdjustments.push(adj);
+  }
+
+  registerDrugSafetyProfile(
+    profile: ConsumerDrugSafetyProfile & { drugId: string; status: string },
+  ): void {
+    this.drugSafetyProfiles.push(profile);
+  }
+
+  registerEmergencyStep(
+    step: ConsumerEmergencyStep & { emergencyId: string; status: string },
+  ): void {
+    this.emergencySteps.push(step);
+  }
+
+  registerEmergencyMedication(
+    med: ConsumerEmergencyMedication & { emergencyId: string; status: string },
+  ): void {
+    this.emergencyMedications.push(med);
+  }
+
+  private getPublishedCitationsForAssertion(assertionId: string): ConsumerCitationItem[] {
+    const rows = this.citationsByAssertion.get(assertionId) ?? [];
+    return rows
+      .filter(
+        (c) =>
+          c.status === "published" &&
+          c.auditStatus === "approved" &&
+          isAssertionValidAtCurrentDate(c.sourceValidUntilDate),
+      )
+      .map(({ status: _status, auditStatus: _audit, sourceValidUntilDate: _svd, ...rest }) => rest);
   }
 
   clearSafetyOverride(overrideId: string): void {
@@ -398,8 +653,12 @@ export class InMemoryAssertionConsumptionStore implements AssertionConsumptionSt
     const matches: PublishedAssertionItem[] = [];
 
     for (const record of this.assertions.values()) {
-      // 1. Mandatory status and supersede guard
-      if (record.status !== "published" || record.supersededAt !== null) {
+      // 1. Mandatory status, supersede, and clinical validity date guard
+      if (
+        record.status !== "published" ||
+        record.supersededAt !== null ||
+        !isAssertionValidAtCurrentDate(record.validUntilDate)
+      ) {
         continue;
       }
 
@@ -442,6 +701,7 @@ export class InMemoryAssertionConsumptionStore implements AssertionConsumptionSt
         publishedAt: record.updatedAt,
         isClinicallyVerified: verificationStatus.isClinicallyVerified,
         verifiedAt: verificationStatus.verifiedAt,
+        citations: this.getPublishedCitationsForAssertion(record.id),
       });
     }
 
@@ -477,7 +737,12 @@ export class InMemoryAssertionConsumptionStore implements AssertionConsumptionSt
 
   async findPublishedAssertionById(id: string): Promise<PublishedAssertionItem | null> {
     const record = this.assertions.get(id);
-    if (!record || record.status !== "published" || record.supersededAt !== null) {
+    if (
+      !record ||
+      record.status !== "published" ||
+      record.supersededAt !== null ||
+      !isAssertionValidAtCurrentDate(record.validUntilDate)
+    ) {
       return null;
     }
 
@@ -530,6 +795,7 @@ export class InMemoryAssertionConsumptionStore implements AssertionConsumptionSt
       publishedAt: record.updatedAt,
       isClinicallyVerified: verificationStatus.isClinicallyVerified,
       verifiedAt: verificationStatus.verifiedAt,
+      citations: this.getPublishedCitationsForAssertion(record.id),
     };
   }
 
@@ -555,6 +821,196 @@ export class InMemoryAssertionConsumptionStore implements AssertionConsumptionSt
     if (hasActiveAggregateOverride) {
       return null;
     }
-    return this.metadataRegistry.get(key) ?? null;
+    const meta = this.metadataRegistry.get(key);
+    if (!meta) {
+      return null;
+    }
+
+    const publishedAssertions = await this.findPublishedByAggregate(
+      aggregateType,
+      identity.canonicalId,
+    );
+    const hasVerifiedContent = hasSummaryAssertionBacking(
+      aggregateType,
+      publishedAssertions?.assertions ?? [],
+    );
+
+    return {
+      ...meta,
+      summary: hasVerifiedContent ? meta.summary : "",
+      hasVerifiedClinicalContent: hasVerifiedContent,
+    };
+  }
+
+  async getAggregateClinicalProfile(
+    aggregateType: ClinicalAggregateType,
+    aggregateId: string,
+  ): Promise<ConsumerClinicalProfile | null> {
+    const meta = await this.getAggregateMetadata(aggregateType, aggregateId);
+    if (!meta) {
+      return null;
+    }
+
+    const assertionsResult = await this.findPublishedByAggregate(aggregateType, meta.id);
+    const validAssertions = assertionsResult?.assertions ?? [];
+    const validAssertionIds = new Set(validAssertions.map((a) => a.id));
+
+    const buildAssertionSection = (
+      sectionKey: string,
+      titleFa: string,
+      allowedTypes: readonly string[],
+    ): ConsumerClinicalSection | null => {
+      const supporting = validAssertions.filter((a) =>
+        allowedTypes.includes((a.assertionType ?? "").trim().toLowerCase()),
+      );
+      if (supporting.length === 0) return null;
+      const seenCitations = new Map<string, ConsumerCitationItem>();
+      for (const a of supporting) {
+        for (const c of a.citations ?? []) {
+          seenCitations.set(`${c.sourceTitle}:${c.locationReference}`, c);
+        }
+      }
+      return {
+        sectionKey,
+        titleFa,
+        content: supporting.map((a) => a.statementText).join("\n\n"),
+        supportingAssertionIds: supporting.map((a) => a.id),
+        isValid: true,
+        isClinicallyVerified: true,
+        citations: Array.from(seenCitations.values()),
+      };
+    };
+
+    const clinicalSections: ConsumerClinicalSection[] = [];
+    if (aggregateType === "drug") {
+      const drugSections = [
+        buildAssertionSection("mechanism_of_action", "مکانیسم اثر", [
+          "mechanism_of_action",
+          "pharmacology_mechanism",
+        ]),
+        buildAssertionSection("standard_adult_dose", "دوز استاندارد بزرگسالان", [
+          "dosing",
+          "dosing_rule",
+        ]),
+        buildAssertionSection("therapeutic_monitoring", "پایش درمان", [
+          "therapeutic_monitoring",
+        ]),
+        buildAssertionSection("counseling_points", "نکات مشاوره‌ای بیمار", [
+          "counseling",
+          "counseling_points",
+        ]),
+        buildAssertionSection("toxicity_and_overdose", "مسمومیت و مصرف بیش‌ازحد", [
+          "toxicity_overdose",
+        ]),
+      ];
+      for (const s of drugSections) {
+        if (s) clinicalSections.push(s);
+      }
+    } else {
+      const summarySection = buildAssertionSection(
+        "summary",
+        aggregateType === "disease"
+          ? "تعریف بالینی"
+          : aggregateType === "treatment"
+          ? "استراتژی درمانی"
+          : "راهنمای فوری تریاژ",
+        SUMMARY_BACKING_ASSERTION_TYPES[aggregateType] ?? [],
+      );
+      if (summarySection) {
+        clinicalSections.push(summarySection);
+      }
+    }
+
+    return {
+      identity: {
+        id: meta.id,
+        type: meta.type,
+        slug: meta.slug,
+        nameEn: meta.nameEn,
+        nameFa: meta.nameFa,
+        classification: meta.classification,
+        publishedAt: meta.publishedAt,
+        versionNumber: meta.versionNumber,
+        brandNames:
+          aggregateType === "drug" && Array.isArray(meta.brandNames) && meta.brandNames.length > 0
+            ? meta.brandNames
+            : undefined,
+      },
+      clinicalSections,
+      specializedData: {
+        dosingRules:
+          aggregateType === "drug"
+            ? this.drugDosingRules
+                .filter(
+                  (r) =>
+                    r.drugId === meta.id &&
+                    r.status === "published" &&
+                    validAssertionIds.has(r.assertionId),
+                )
+                .map(({ drugId: _d, status: _s, ...rest }) => rest)
+            : [],
+        renalAdjustments:
+          aggregateType === "drug"
+            ? this.drugRenalAdjustments
+                .filter(
+                  (r) =>
+                    r.drugId === meta.id &&
+                    r.status === "published" &&
+                    validAssertionIds.has(r.assertionId),
+                )
+                .map(({ drugId: _d, status: _s, ...rest }) => rest)
+            : [],
+        hepaticAdjustments:
+          aggregateType === "drug"
+            ? this.drugHepaticAdjustments
+                .filter(
+                  (r) =>
+                    r.drugId === meta.id &&
+                    r.status === "published" &&
+                    validAssertionIds.has(r.assertionId),
+                )
+                .map(({ drugId: _d, status: _s, ...rest }) => rest)
+            : [],
+        safetyProfiles:
+          aggregateType === "drug"
+            ? this.drugSafetyProfiles
+                .filter(
+                  (r) =>
+                    r.drugId === meta.id &&
+                    r.status === "published" &&
+                    validAssertionIds.has(r.assertionId),
+                )
+                .map(({ drugId: _d, status: _s, ...rest }) => rest)
+            : [],
+        emergencySteps:
+          aggregateType === "emergency"
+            ? this.emergencySteps
+                .filter(
+                  (s) =>
+                    s.emergencyId === meta.id &&
+                    s.status === "published" &&
+                    validAssertionIds.has(s.assertionId),
+                )
+                .sort((a, b) => a.stepOrder - b.stepOrder)
+                .map(({ emergencyId: _e, status: _s, ...rest }) => rest)
+            : [],
+        emergencyMedications:
+          aggregateType === "emergency"
+            ? this.emergencyMedications
+                .filter(
+                  (m) =>
+                    m.emergencyId === meta.id &&
+                    m.status === "published" &&
+                    validAssertionIds.has(m.assertionId),
+                )
+                .sort((a, b) => a.stepOrder - b.stepOrder)
+                .map(({ emergencyId: _e, status: _s, ...rest }) => rest)
+            : [],
+      },
+      evidence: {
+        totalVerifiedAssertions: validAssertions.length,
+        assertions: validAssertions,
+      },
+    };
   }
 }

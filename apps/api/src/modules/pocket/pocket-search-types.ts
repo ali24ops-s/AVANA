@@ -115,6 +115,9 @@ export interface PocketRelatedEntityItem {
   classification: string;
   relationshipType: string;
   clinicalNotes?: string | null;
+  interactionSeverity?: string | null;
+  interactionConsequence?: string | null;
+  interactionManagement?: string | null;
   verification: ClinicalVerificationStatus;
 }
 

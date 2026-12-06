@@ -92,3 +92,115 @@ export function formatDurationSeconds(seconds: number | null | undefined): strin
 }
 
 export { splitSpeechTextIntoParagraphs, formatSpeechText } from "@avana/domain";
+
+export interface StoredSpeechDraft {
+  text: string;
+  savedAt: number;
+  baseUpdatedAt?: string;
+}
+
+export function getSpeechDraftStorageKey(projectId: string, slideId: string): string {
+  return `avana_speech_draft_${projectId}_${slideId}`;
+}
+
+export function loadPresentationSpeechDraft(
+  projectId: string,
+  slideId: string,
+): StoredSpeechDraft | null {
+  if (!projectId || !slideId || typeof window === "undefined" || !window.sessionStorage) {
+    return null;
+  }
+  try {
+    const raw = sessionStorage.getItem(getSpeechDraftStorageKey(projectId, slideId));
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as Partial<StoredSpeechDraft>;
+    if (typeof parsed?.text !== "string") return null;
+    return {
+      text: parsed.text,
+      savedAt: typeof parsed.savedAt === "number" ? parsed.savedAt : 0,
+      baseUpdatedAt: parsed.baseUpdatedAt,
+    };
+  } catch {
+    return null;
+  }
+}
+
+export function savePresentationSpeechDraft(
+  projectId: string,
+  slideId: string,
+  text: string,
+  baseUpdatedAt?: string,
+): void {
+  if (!projectId || !slideId || typeof window === "undefined" || !window.sessionStorage) {
+    return;
+  }
+  try {
+    const payload: StoredSpeechDraft = {
+      text,
+      savedAt: Date.now(),
+      baseUpdatedAt,
+    };
+    sessionStorage.setItem(getSpeechDraftStorageKey(projectId, slideId), JSON.stringify(payload));
+  } catch {
+    // ignore quota/disabled storage
+  }
+}
+
+export function clearPresentationSpeechDraft(projectId: string, slideId: string): void {
+  if (!projectId || !slideId || typeof window === "undefined" || !window.sessionStorage) {
+    return;
+  }
+  try {
+    sessionStorage.removeItem(getSpeechDraftStorageKey(projectId, slideId));
+  } catch {
+    // ignore
+  }
+}
+
+export interface ResolvedSlideDraftState {
+  effectiveText: string;
+  isDirtyDraft: boolean;
+  hasServerConflict: boolean;
+  conflictDraftText: string | null;
+}
+
+export function resolvePresentationSlideDraftState(params: {
+  projectId: string;
+  slideId: string;
+  baselineText: string;
+  slideUpdatedAt?: string;
+  hasSavedSpeakerNotes: boolean;
+}): ResolvedSlideDraftState {
+  const { projectId, slideId, baselineText, slideUpdatedAt, hasSavedSpeakerNotes } = params;
+  const stored = loadPresentationSpeechDraft(projectId, slideId);
+
+  if (!stored || stored.text.trim() === baselineText.trim()) {
+    return {
+      effectiveText: baselineText,
+      isDirtyDraft: false,
+      hasServerConflict: false,
+      conflictDraftText: null,
+    };
+  }
+
+  const slideUpdatedTime = slideUpdatedAt ? new Date(slideUpdatedAt).getTime() : 0;
+  if (
+    slideUpdatedTime > stored.savedAt &&
+    hasSavedSpeakerNotes &&
+    baselineText.trim() !== stored.text.trim()
+  ) {
+    return {
+      effectiveText: baselineText,
+      isDirtyDraft: false,
+      hasServerConflict: true,
+      conflictDraftText: stored.text,
+    };
+  }
+
+  return {
+    effectiveText: stored.text,
+    isDirtyDraft: true,
+    hasServerConflict: false,
+    conflictDraftText: null,
+  };
+}

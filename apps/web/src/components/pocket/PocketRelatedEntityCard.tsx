@@ -4,6 +4,7 @@ import { ArrowLeft } from "lucide-react";
 import type { PocketRelatedEntityItem } from "../../lib/api/pocket.js";
 import { AggregateTypeBadge } from "./AggregateTypeBadge.js";
 import { VerificationBadge } from "./VerificationBadge.js";
+import { sanitizePocketDisplayText } from "./pocketFormatters.js";
 
 export interface PocketRelatedEntityCardProps {
   entity: PocketRelatedEntityItem;
@@ -15,11 +16,8 @@ export const PocketRelatedEntityCard: React.FC<PocketRelatedEntityCardProps> = (
   className = "",
 }) => {
   const isVerified = Boolean(entity.verification?.isClinicallyVerified);
-  const verifiedCount = entity.verification?.verifiedAssertionsCount ?? 0;
-  const totalCount = entity.verification?.totalAssertionsCount ?? 0;
-  const hasValidRatio = totalCount > 0 && verifiedCount >= 0 && verifiedCount <= totalCount;
   const displayTitleFa = entity.titleFa?.trim() || entity.titleEn?.trim() || entity.slug || "موجودیت بالینی";
-  const cleanNotes = entity.clinicalNotes?.trim();
+  const cleanNotes = sanitizePocketDisplayText(entity.clinicalNotes);
   const cleanClassification = entity.classification?.trim();
 
   return (
@@ -42,17 +40,10 @@ export const PocketRelatedEntityCard: React.FC<PocketRelatedEntityCardProps> = (
 
           {/* Verification Badge */}
           {isVerified ? (
-            <div className="flex items-center gap-1.5 flex-wrap">
-              <VerificationBadge
-                verifiedAt={entity.verification?.lastVerifiedAt ?? undefined}
-                size="sm"
-              />
-              {hasValidRatio && (
-                <span className="text-[11px] font-mono text-emerald-700 dark:text-emerald-300 bg-emerald-50 dark:bg-emerald-950/40 px-2 py-0.5 rounded-full border border-emerald-200 dark:border-emerald-800">
-                  {verifiedCount} از {totalCount} بیانیه
-                </span>
-              )}
-            </div>
+            <VerificationBadge
+              verifiedAt={entity.verification?.lastVerifiedAt ?? undefined}
+              size="sm"
+            />
           ) : (
             <span className="text-[11px] text-[var(--color-text-muted)] bg-slate-100 dark:bg-slate-800 px-2 py-0.5 rounded-full">
               در انتظار داوری نهایی

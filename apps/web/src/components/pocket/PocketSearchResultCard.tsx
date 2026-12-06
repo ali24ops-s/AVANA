@@ -5,6 +5,9 @@ import type { PocketSearchResultItem } from "../../lib/api/pocket.js";
 import { AggregateTypeBadge } from "./AggregateTypeBadge.js";
 import { VerificationBadge } from "./VerificationBadge.js";
 import { SafeHighlight } from "./SafeHighlight.js";
+import { BidiText } from "./BidiText.js";
+import { toPersianDigits } from "@avana/domain";
+import { sanitizePocketDisplayText } from "./pocketFormatters.js";
 
 export interface PocketSearchResultCardProps {
   item: PocketSearchResultItem;
@@ -44,11 +47,11 @@ export const PocketSearchResultCard: React.FC<PocketSearchResultCardProps> = ({
             <AggregateTypeBadge type={item.type} size="sm" />
             {item.classification && (
               <span className="text-xs px-2.5 py-0.5 rounded-full bg-slate-100 dark:bg-slate-800 text-[var(--color-text-secondary)] font-medium">
-                {item.classification}
+                <BidiText text={item.classification} />
               </span>
             )}
-            <span className="text-xs px-2 py-0.5 rounded-full bg-slate-50 dark:bg-slate-900 border border-[var(--color-border)] text-[var(--color-text-muted)] font-mono">
-              نسخه {item.versionNumber}
+            <span className="text-xs px-2 py-0.5 rounded-full bg-slate-50 dark:bg-slate-900 border border-[var(--color-border)] text-[var(--color-text-muted)]">
+              نسخه {toPersianDigits(item.versionNumber)}
             </span>
           </div>
 
@@ -60,8 +63,8 @@ export const PocketSearchResultCard: React.FC<PocketSearchResultCardProps> = ({
                 size="sm"
               />
               {totalCount > 0 && (
-                <span className="text-[11px] font-mono text-emerald-700 dark:text-emerald-300 bg-emerald-50 dark:bg-emerald-950/40 px-2 py-0.5 rounded-full border border-emerald-200 dark:border-emerald-800">
-                  {verifiedCount} از {totalCount} بیانیه
+                <span className="text-[11px] text-emerald-700 dark:text-emerald-300 bg-emerald-50 dark:bg-emerald-950/40 px-2 py-0.5 rounded-full border border-emerald-200 dark:border-emerald-800">
+                  {toPersianDigits(verifiedCount)} از {toPersianDigits(totalCount)} بیانیه
                 </span>
               )}
             </div>
@@ -82,9 +85,9 @@ export const PocketSearchResultCard: React.FC<PocketSearchResultCardProps> = ({
               <SafeHighlight text={item.titleFa} query={highlightQuery} />
             </h3>
             {item.titleEn && (
-              <span className="text-xs md:text-sm font-mono text-[var(--color-text-muted)]">
-                <SafeHighlight text={`(${item.titleEn})`} query={highlightQuery} />
-              </span>
+              <bdi className="text-xs md:text-sm font-mono text-[var(--color-text-muted)] [unicode-bidi:isolate]" dir="ltr">
+                <SafeHighlight text={item.titleEn} query={highlightQuery} />
+              </bdi>
             )}
           </Link>
         </div>
@@ -92,7 +95,7 @@ export const PocketSearchResultCard: React.FC<PocketSearchResultCardProps> = ({
         {/* Summary Snippet */}
         {item.summary && (
           <p className="text-xs md:text-sm text-[var(--color-text-secondary)] leading-relaxed mb-3 line-clamp-3">
-            <SafeHighlight text={item.summary} query={highlightQuery} />
+            <SafeHighlight text={sanitizePocketDisplayText(item.summary)} query={highlightQuery} />
           </p>
         )}
 
@@ -109,16 +112,12 @@ export const PocketSearchResultCard: React.FC<PocketSearchResultCardProps> = ({
       </div>
 
       {/* Footer Action */}
-      <div className="pt-3 border-t border-[var(--color-border)] flex items-center justify-between gap-2 text-xs">
-        <span className="font-mono text-[11px] text-[var(--color-text-muted)] truncate">
-          اسلاگ: {item.slug}
-        </span>
-
+      <div className="pt-3 border-t border-[var(--color-border)] flex items-center justify-end gap-2 text-xs">
         <Link
           to={`/pocket/${item.type}/${item.id}`}
           className="inline-flex items-center gap-1 font-semibold text-[#008080] hover:text-[#006060] transition-colors shrink-0"
         >
-          <span>مشاهده اسناد و بیانیه‌ها</span>
+          <span>مشاهده اطلاعات و شواهد</span>
           <ArrowLeft className="w-3.5 h-3.5" />
         </Link>
       </div>

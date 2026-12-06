@@ -163,6 +163,7 @@ export interface AdminRouteOptions extends AuthMiddlewareDeps {
   quizQuestionStore?: import("../study/index.js").QuizQuestionStore;
   gateway?: import("../generation/gateway/index.js").ModelGateway;
   adminGateway?: import("../generation/gateway/index.js").ModelGateway;
+  redis?: import("ioredis").Redis;
   ga4Service?: import("../observability/ga4-measurement-protocol.js").Ga4MeasurementProtocolService;
   errorStore?: ErrorMonitoringStore;
   errorMonitoringService?: ErrorMonitoringService;
@@ -2635,6 +2636,7 @@ export const adminRoutes: FastifyPluginAsync<AdminRouteOptions> = async (
 
     const extractionService = new PatternExtractionService({
       gateway: extractionGateway,
+      redis: opts.redis,
     });
 
     const result = await extractionService.extractPattern({

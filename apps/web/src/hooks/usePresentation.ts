@@ -15,6 +15,7 @@ import type {
   GenerateSlideRequest,
   CreatePresentationReferenceRequest,
   UpdatePresentationReferenceRequest,
+  LookupPresentationReferenceRequest,
   PresentationProjectResponse,
   PresentationProjectListResponse,
   GenerateSlideResponse,
@@ -387,6 +388,16 @@ export function useUploadPresentationReference(projectId: string) {
         queryKey: PRESENTATION_QUERY_KEYS.projectDetail(projectId),
       });
     },
+  });
+}
+
+/**
+ * Hook to look up scientific article metadata from Crossref (DOI) or NCBI (PubMed).
+ */
+export function useLookupPresentationReference(projectId: string) {
+  return useMutation({
+    mutationFn: (data: LookupPresentationReferenceRequest) =>
+      presentationApi.lookupReference(projectId, data),
   });
 }
 

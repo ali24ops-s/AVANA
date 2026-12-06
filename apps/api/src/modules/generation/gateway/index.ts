@@ -72,6 +72,19 @@ export {
 } from "./openrouter.js";
 export { FallbackModelGateway } from "./fallback.js";
 export { isDeepSeekProvider } from "./types.js";
+export {
+  GEMINI_MODEL_HYDROGEN_4,
+  GEMINI_MODEL_FLASH_3_8,
+  GEMINI_MODEL_FLASH_LITE_3_5,
+  SUPPORTED_GEMINI_MODELS,
+  GEMINI_MODEL_ROUTING_TABLE,
+  resolveGeminiModelRoute,
+  isAllowedPresentationModel,
+  normalizeGeminiGenerationConfig,
+  type SupportedGeminiModel,
+  type GeminiRouteKey,
+  type GeminiModelRoute,
+} from "./model-routing.js";
 
 /**
  * Options for configuring ModelGateway instantiation.

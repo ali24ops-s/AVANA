@@ -1,5 +1,5 @@
 {
-  "build_timestamp": "2026-11-27T13:48:04.014Z",
+  "build_timestamp": "2026-12-06T09:06:25.484Z",
   "migrations": [
     {
       "id": "0001_init",
@@ -880,6 +880,30 @@
       "dist_file": "0113_pocket_conflict_resolution.js",
       "source_sha256": "dee7a38617841d70264651a123e36e9b96116818de6de720a70c1dc6a45b3f9f",
       "dist_sha256": "efb8844ab894c51da6aa48c597af3b024d29c7951232debdec701feb6544a00b"
+    },
+    {
+      "id": "0114_studio_exam_document_sources",
+      "sequence": 114,
+      "source_file": "0114_studio_exam_document_sources.ts",
+      "dist_file": "0114_studio_exam_document_sources.js",
+      "source_sha256": "d31daad881262fe4a808588e5695854f099f2a39b0a9993df9c414fae1c5ea6d",
+      "dist_sha256": "b234349024a26fa021708f888d710a1181e0d4aee93ada536dae7d5c94f37cc1"
+    },
+    {
+      "id": "0115_study_planner_preferences",
+      "sequence": 115,
+      "source_file": "0115_study_planner_preferences.ts",
+      "dist_file": "0115_study_planner_preferences.js",
+      "source_sha256": "b0428901526ba046b006ac52be6edd8205e5ce4b7c5230150f2752090c9cf02a",
+      "dist_sha256": "867110d5c3d0c9d05555ca35dfdf4b0078143a6c4ab847a6f2d235a73376fa5b"
+    },
+    {
+      "id": "0116_study_planner_rest_days",
+      "sequence": 116,
+      "source_file": "0116_study_planner_rest_days.ts",
+      "dist_file": "0116_study_planner_rest_days.js",
+      "source_sha256": "1f5dcbebd39c810deb979fc69759f30bce10794d00ecf43c74ea7146e6db39b4",
+      "dist_sha256": "c107e0ac529c95684bc76e1082c1d908204271beba0b9e6bc3e15296648cb0da"
     }
   ]
 }

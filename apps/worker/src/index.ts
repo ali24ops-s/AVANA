@@ -127,6 +127,7 @@ async function main(): Promise<void> {
       generationProgressService: deps.generationProgressService,
       walletService: deps.walletService,
       walletStore: deps.walletStore,
+      documentProcessingService: deps.documentProcessingService,
     },
   );
 

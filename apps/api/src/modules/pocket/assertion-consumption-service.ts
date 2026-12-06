@@ -15,6 +15,7 @@ import {
   type AggregateAssertionsQueryResult,
   type ClinicalAggregateMetadata,
   type ClinicalAggregateType,
+  type ConsumerClinicalProfile,
   type PublishedAssertionItem,
 } from "./assertion-consumption-store.js";
 
@@ -147,5 +148,24 @@ export class AssertionConsumptionService {
       );
     }
     return metadata;
+  }
+
+  /**
+   * Fetch structured clinical profile for a clinical aggregate (Phase 2A).
+   * Throws 404 (DomainError 'not_found') if aggregate does not exist or is overridden.
+   */
+  async getAggregateClinicalProfile(
+    aggregateType: string,
+    aggregateId: string,
+  ): Promise<ConsumerClinicalProfile> {
+    const validatedType = this.validateAggregateInput(aggregateType, aggregateId);
+    const profile = await this.store.getAggregateClinicalProfile(validatedType, aggregateId);
+    if (!profile) {
+      throw new DomainError(
+        "not_found",
+        `Clinical aggregate '${validatedType}' with ID '${aggregateId}' was not found.`,
+      );
+    }
+    return profile;
   }
 }

@@ -176,6 +176,56 @@ vi.mock("../hooks/usePocketAggregateMetadata.js", () => ({
   }),
 }));
 
+vi.mock("../hooks/usePocketClinicalProfile.js", () => ({
+  usePocketClinicalProfile: () => ({
+    data:
+      mockMetadata && mockConsumptionResult
+        ? {
+            identity: {
+              id: mockMetadata.id,
+              type: mockMetadata.type,
+              slug: mockMetadata.slug,
+              nameEn: mockMetadata.nameEn,
+              nameFa: mockMetadata.nameFa,
+              classification: mockMetadata.classification,
+              publishedAt: mockMetadata.publishedAt,
+              versionNumber: mockMetadata.versionNumber,
+            },
+            clinicalSections: mockMetadata.summary
+              ? [
+                  {
+                    sectionKey: "mechanism_of_action",
+                    titleFa: "مکانیسم اثر",
+                    content: mockMetadata.summary,
+                    supportingAssertionIds: mockConsumptionResult.assertions.map(
+                      (a: { id: string }) => a.id,
+                    ),
+                    isValid: true,
+                    isClinicallyVerified: true,
+                    citations: [],
+                  },
+                ]
+              : [],
+            specializedData: {
+              dosingRules: [],
+              renalAdjustments: [],
+              hepaticAdjustments: [],
+              safetyProfiles: [],
+              emergencySteps: [],
+              emergencyMedications: [],
+            },
+            evidence: {
+              totalVerifiedAssertions: mockConsumptionResult.assertions.length,
+              assertions: mockConsumptionResult.assertions,
+            },
+          }
+        : null,
+    isLoading: mockIsLoading,
+    error: mockIsError ? new Error("Failed to load clinical profile") : null,
+    refetch: vi.fn(),
+  }),
+}));
+
 vi.mock("../hooks/usePocketConsumption.js", () => ({
   usePocketConsumption: () => ({
     data: mockConsumptionResult,
@@ -346,8 +396,8 @@ describe("AVANA Pocket Phase UI-3: Consumer UI & Pages", () => {
     it("renders page header and 4 medical pillars", () => {
       renderWithClient(<PocketHomePage />);
 
-      expect(screen.getByText("AVANA Pocket")).toBeInTheDocument();
-      expect(screen.getByText(/مرجع سریع و بالینی بر بالین بیمار/)).toBeInTheDocument();
+      expect(screen.getByRole("heading", { level: 1, name: "آوان‌کیت" })).toBeInTheDocument();
+      expect(screen.queryByText("مرجع بالینی مصوب")).not.toBeInTheDocument();
 
       // Four pillars
       expect(screen.getByText("داروها")).toBeInTheDocument();
@@ -355,8 +405,9 @@ describe("AVANA Pocket Phase UI-3: Consumer UI & Pages", () => {
       expect(screen.getByText("درمان‌ها")).toBeInTheDocument();
       expect(screen.getByText("اورژانس‌ها")).toBeInTheDocument();
 
-      // Search bar trigger with UUID placeholder
-      expect(screen.getByPlaceholderText(/c8b0a514/)).toBeInTheDocument();
+      // Search bar trigger (clinical search, no UUID lookup for normal users)
+      expect(screen.getByPlaceholderText(/جستجوی دارو، بیماری/)).toBeInTheDocument();
+      expect(screen.queryByPlaceholderText(/c8b0a514/)).not.toBeInTheDocument();
     });
 
     it("does not render reviewer banner for normal students", () => {
@@ -427,7 +478,7 @@ describe("AVANA Pocket Phase UI-3: Consumer UI & Pages", () => {
 
       // Titles
       expect(screen.getAllByText("آتورواستاتین").length).toBeGreaterThan(0);
-      expect(screen.getByText("عنوان علمی لاتین: Atorvastatin")).toBeInTheDocument();
+      expect(screen.getByText("Atorvastatin")).toBeInTheDocument();
       expect(screen.getByText(/HMG-CoA Reductase Inhibitor/)).toBeInTheDocument();
       expect(screen.getByText("داروی کاهش‌دهنده چربی خون.")).toBeInTheDocument();
 
@@ -455,7 +506,7 @@ describe("AVANA Pocket Phase UI-3: Consumer UI & Pages", () => {
       expect(
         screen.getByText("ممکن است در موارد نادر باعث میوپاتی یا رابدومیولیز شود.")
       ).toBeInTheDocument();
-      expect(screen.getByText("Adults")).toBeInTheDocument();
+      expect(screen.getByText("بزرگسالان")).toBeInTheDocument();
     });
 
     it("enforces strict privacy: never exposes reviewerUserId to students", () => {

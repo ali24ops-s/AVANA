@@ -8,6 +8,9 @@ import {
   AlertCircle,
   SlidersHorizontal,
   FileDown,
+  Layers,
+  ScrollText,
+  Presentation,
 } from "lucide-react";
 import {
   usePresentationProject,
@@ -25,6 +28,7 @@ import { PresentationReferencesDrawer } from "../../components/presentation/Pres
 import { PresentationPreviewModal } from "../../components/presentation/PresentationPreviewModal.js";
 import { PresentationPdfExportModal } from "../../components/presentation/PresentationPdfExportModal.js";
 import { BatchGenerationConfirmationModal } from "../../components/presentation/BatchGenerationConfirmationModal.js";
+import { PresentationScriptView } from "../../components/presentation/PresentationScriptView.js";
 import {
   Button,
   Badge,
@@ -71,6 +75,9 @@ export function PresentationWorkspacePage() {
   const { data: pdfStatus } = usePresentationPdfStatus(projectId);
   const isPdfReady = pdfStatus?.status === "ready";
   const pdfUrl = projectId ? presentationApi.getPdfUrl(projectId) : "";
+
+  // Workspace primary view mode: 'slide' (default) | 'script' (full rehearsal script)
+  const [workspaceView, setWorkspaceView] = useState<"slide" | "script">("slide");
 
   // Mobile active tab view: 'navigator' | 'canvas' | 'inspector'
   const [mobileView, setMobileView] = useState<"navigator" | "canvas" | "inspector">("canvas");
@@ -292,7 +299,43 @@ export function PresentationWorkspacePage() {
         </div>
 
         {/* Center / Right Controls: Actions */}
-        <div className="flex items-center gap-2 sm:gap-3 shrink-0">
+        <div className="flex items-center gap-1.5 sm:gap-2.5 shrink-0">
+          {/* View Mode Switch: Slide View vs Full Script View */}
+          <div
+            className="inline-flex items-center p-0.5 rounded-xl bg-slate-100 border border-slate-200/80"
+            role="tablist"
+            aria-label="حالت نمایش فضای کار"
+          >
+            <button
+              type="button"
+              role="tab"
+              aria-selected={workspaceView === "slide"}
+              onClick={() => setWorkspaceView("slide")}
+              className={`flex items-center gap-1.5 px-2.5 py-1 rounded-lg text-xs font-bold transition-all cursor-pointer ${
+                workspaceView === "slide"
+                  ? "bg-white text-[#008080] shadow-xs"
+                  : "text-slate-600 hover:text-slate-900"
+              }`}
+            >
+              <Presentation className="w-3.5 h-3.5" />
+              <span className="hidden md:inline">نمای اسلایدی</span>
+            </button>
+            <button
+              type="button"
+              role="tab"
+              aria-selected={workspaceView === "script"}
+              onClick={() => setWorkspaceView("script")}
+              className={`flex items-center gap-1.5 px-2.5 py-1 rounded-lg text-xs font-bold transition-all cursor-pointer ${
+                workspaceView === "script"
+                  ? "bg-white text-[#008080] shadow-xs"
+                  : "text-slate-600 hover:text-slate-900"
+              }`}
+            >
+              <ScrollText className="w-3.5 h-3.5" />
+              <span className="hidden md:inline">متن کامل ارائه</span>
+            </button>
+          </div>
+
           <Button
             type="button"
             variant="outline"
@@ -338,8 +381,73 @@ export function PresentationWorkspacePage() {
         </div>
       </header>
 
-      {/* Workspace Content: Slide Canvas as Sole Primary View */}
-      <div className="flex-1 flex overflow-hidden min-h-0">
+      {/* Mobile Navigation Tabs (Hidden on Desktop lg+) */}
+      {workspaceView === "slide" && (
+        <div
+          className="lg:hidden bg-white border-b border-[var(--color-border)] px-3 py-2 flex items-center gap-2 shrink-0"
+          role="tablist"
+          aria-label="ناوبری موبایل ارائه"
+        >
+          <button
+            type="button"
+            role="tab"
+            aria-selected={mobileView === "navigator"}
+            onClick={() => setMobileView("navigator")}
+            className={`flex-1 py-2 px-3 rounded-xl text-xs font-bold flex items-center justify-center gap-1.5 transition-all cursor-pointer ${
+              mobileView === "navigator"
+                ? "bg-[#008080]/10 text-[#008080] border border-[#008080]/30"
+                : "bg-slate-50 text-slate-600 border border-slate-200/80 hover:bg-slate-100"
+            }`}
+          >
+            <Layers className="w-3.5 h-3.5" />
+            <span>فهرست اسلایدها ({toPersianDigits(slides.length)})</span>
+            {isGeneratingAll && (
+              <span className="w-2 h-2 rounded-full bg-[#008080] animate-ping" />
+            )}
+          </button>
+
+          <button
+            type="button"
+            role="tab"
+            aria-selected={mobileView === "canvas"}
+            onClick={() => setMobileView("canvas")}
+            className={`flex-1 py-2 px-3 rounded-xl text-xs font-bold flex items-center justify-center gap-1.5 transition-all cursor-pointer ${
+              mobileView === "canvas"
+                ? "bg-[#008080]/10 text-[#008080] border border-[#008080]/30"
+                : "bg-slate-50 text-slate-600 border border-slate-200/80 hover:bg-slate-100"
+            }`}
+          >
+            <Presentation className="w-3.5 h-3.5" />
+            <span>
+              نمای اسلاید {slides.length > 0 ? `(${toPersianDigits(activeIndex)})` : ""}
+            </span>
+          </button>
+        </div>
+      )}
+
+      {/* Workspace Content */}
+      {workspaceView === "script" ? (
+        <div className="flex-1 flex overflow-hidden min-h-0 bg-[#F7F9FA]">
+          <PresentationScriptView
+            projectId={project.id}
+            slides={slides}
+            onGenerateSlide={handleGenerateSlide}
+            generatingSlideId={
+              generateMutation.isPending
+                ? (generateMutation.variables?.slideId ?? null)
+                : isGeneratingAll
+                ? (slides.find((s) => s.slide_index === genStatus?.current_slide_index)?.id ?? null)
+                : null
+            }
+            onSelectSlide={(id) => {
+              handleSelectSlide(id);
+              setWorkspaceView("slide");
+            }}
+            isGeneratingAll={isGeneratingAll}
+          />
+        </div>
+      ) : (
+        <div className="flex-1 flex overflow-hidden min-h-0">
         {/* Column 1: Slide Navigator (Right Sidebar in RTL) */}
         <div
           className={`w-full lg:w-72 shrink-0 h-full ${
@@ -417,6 +525,7 @@ export function PresentationWorkspacePage() {
             />
           )}
         </div>
+      )}
 
       {/* Presentation References Drawer/Modal */}
       {projectId && (

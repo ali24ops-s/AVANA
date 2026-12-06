@@ -55,10 +55,10 @@ export interface HeaderNavItem {
  * From right to left (RTL):
  * 1. خانه (/home)
  * 2. دوره‌ها (/courses)
- * 3. کلاس‌های من (/classrooms)
- * 4. کتابخانه (/library)
- * 5. آزمون‌ها (/exams)
- * 6. فلش‌کارت‌ها (/flashcards)
+ * 3. کتابخانه (/library)
+ * 4. آزمون‌ها (/exams)
+ * 5. فلش‌کارت‌ها (/flashcards)
+ * 6. دستیار ارائه (/presentations)
  * (followed by conditional files if enabled)
  */
 export function getHeaderNavItems(filesEnabled = false): HeaderNavItem[] {
@@ -77,15 +77,6 @@ export function getHeaderNavItems(filesEnabled = false): HeaderNavItem[] {
       icon: BookOpen,
       dataTour: "nav-courses",
       isActive: (pathname) => pathname.startsWith("/courses"),
-    },
-    {
-      id: "classrooms",
-      to: "/classrooms",
-      label: "کلاس‌های من",
-      icon: GraduationCap,
-      iconDrawerClassName: "text-[#008080]",
-      dataTour: "nav-my-classes",
-      isActive: (pathname) => pathname.startsWith("/classrooms"),
     },
     {
       id: "library",

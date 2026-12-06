@@ -70,7 +70,7 @@ export class BullMqStudioExamQueue implements StudioExamQueue {
 
     const addPromise = this.queue.add(name, data, {
       jobId,
-      attempts: opts?.attempts ?? 5,
+      attempts: opts?.attempts ?? 2,
       backoff: opts?.backoff ?? {
         type: "exponential",
         delay: 5000,

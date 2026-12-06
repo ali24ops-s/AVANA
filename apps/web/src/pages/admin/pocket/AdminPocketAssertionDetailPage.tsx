@@ -23,6 +23,7 @@ import { PageHeader, Button, Alert, Card, LoadingState } from "../../../componen
 import { AdminStatusBadge } from "../../../components/admin/AdminUI.js";
 import { AdminPocketNavigation } from "../../../components/admin/pocket/AdminPocketNavigation.js";
 import { AggregateTypeBadge } from "../../../components/pocket/AggregateTypeBadge.js";
+import { sanitizePocketDisplayText } from "../../../components/pocket/pocketFormatters.js";
 import {
   AssertionReviewWorkflowModal,
   type InitialReviewActionMode,
@@ -391,7 +392,7 @@ export function AdminPocketAssertionDetailPage() {
             <div className="space-y-2">
               <h2 className="text-xs font-bold text-[var(--color-text-muted)]">متن کامل Assertion</h2>
               <p className="text-sm sm:text-base text-[var(--color-text)] leading-relaxed bg-[var(--color-surface-warm)]/40 p-4 rounded-xl border border-[var(--color-border)]">
-                {data.assertion.statementText}
+                {sanitizePocketDisplayText(data.assertion.statementText)}
               </p>
             </div>
 
@@ -579,7 +580,7 @@ export function AdminPocketAssertionDetailPage() {
                         </div>
                         {conf.discrepancyDescription && (
                           <p className="text-[var(--color-text)] leading-relaxed">
-                            {conf.discrepancyDescription}
+                            {sanitizePocketDisplayText(conf.discrepancyDescription)}
                           </p>
                         )}
                         {conf.resolvedAt && (
@@ -589,7 +590,7 @@ export function AdminPocketAssertionDetailPage() {
                             </div>
                             {conf.resolutionNotes && (
                               <div className="text-[var(--color-text)]">
-                                توضیحات: {conf.resolutionNotes}
+                                توضیحات: {sanitizePocketDisplayText(conf.resolutionNotes)}
                               </div>
                             )}
                           </div>
@@ -624,10 +625,10 @@ export function AdminPocketAssertionDetailPage() {
                     >
                       <div className="flex flex-wrap items-start justify-between gap-2">
                         <div>
-                          <h3 className="text-sm font-bold text-[var(--color-text)]">{cit.sourceTitle}</h3>
+                          <h3 className="text-sm font-bold text-[var(--color-text)]">{sanitizePocketDisplayText(cit.sourceTitle)}</h3>
                           <p className="text-[var(--color-text-muted)] mt-0.5">
-                            ناشر / سازمان: {cit.publisher} · نوع: {cit.sourceType} · ویرایش:{" "}
-                            {cit.editionOrVersion}
+                            ناشر / سازمان: {sanitizePocketDisplayText(cit.publisher)} · نوع: {cit.sourceType} · ویرایش:{" "}
+                            {sanitizePocketDisplayText(cit.editionOrVersion)}
                           </p>
                         </div>
                         <span
@@ -730,7 +731,7 @@ export function AdminPocketAssertionDetailPage() {
                       </div>
                       {ev.clinicalNotes && (
                         <p className="text-[var(--color-text)] leading-relaxed bg-[var(--color-surface)] p-2.5 rounded-lg border border-[var(--color-border)]">
-                          {ev.clinicalNotes}
+                          {sanitizePocketDisplayText(ev.clinicalNotes)}
                         </p>
                       )}
                     </div>
@@ -824,7 +825,7 @@ export function AdminPocketAssertionDetailPage() {
             isOpen={isPublishModalOpen}
             assertionId={data.assertion.id}
             assertionKey={data.assertion.assertionKey}
-            statementText={data.assertion.statementText}
+            statementText={sanitizePocketDisplayText(data.assertion.statementText)}
             versionNumber={data.assertion.versionNumber}
             clinicalSummary={data.clinicalSummary}
             activePublishedVersionNumber={

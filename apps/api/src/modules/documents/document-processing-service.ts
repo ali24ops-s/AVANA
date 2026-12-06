@@ -45,6 +45,8 @@ import {
   buildChunks,
   type ExtractionResult,
 } from "./extraction/index.js";
+import type { AudioTranscriber } from "./extraction/audio-extractor.js";
+import type { GenerationQueue } from "../generation/generation-queue.js";
 import type { GenerationProgressService } from "../generation/generation-progress-service.js";
 import type { GenerationChunkStore } from "../generation/generation-chunk-store.js";
 import type { GeneratedContentStore } from "../generation/generation-store.js";
@@ -80,6 +82,7 @@ export class DocumentProcessingService {
     private readonly generationChunkStore?: GenerationChunkStore,
     private readonly generatedContentStore?: GeneratedContentStore,
     private readonly systemOrganizationId?: OrganizationId,
+    private readonly audioTranscriber?: AudioTranscriber,
   ) {}
 
   /**
@@ -178,6 +181,91 @@ export class DocumentProcessingService {
   }
 
   /**
+   * Enqueue an audio document for asynchronous transcription and chunking.
+   *
+   * Idempotent and concurrency-safe:
+   * - If the document is already `pending_extraction` or `extracting`, returns current status without enqueueing a duplicate job.
+   * - If `!reprocess` and extraction is already completed with existing chunks, returns current status.
+   * - Otherwise transitions status to `pending_extraction` and enqueues on the shared BullMQ queue.
+   */
+  async enqueueAudioExtraction(
+    actor: Actor,
+    organizationId: OrganizationId,
+    documentId: DocumentId,
+    queue: GenerationQueue,
+    options?: { reprocess?: boolean; requestId?: string },
+  ): Promise<DocumentExtractionStatus> {
+    await this.authorize(actor, organizationId, "document:read");
+
+    const doc = await this.requireDocument(organizationId, documentId);
+    const reprocess = Boolean(options?.reprocess);
+
+    const existingChunks = await this.chunkStore.listByDocument(documentId);
+
+    if (doc.status === "pending_extraction" || doc.status === "extracting") {
+      return this.toStatus(doc, existingChunks.length > 0 ? existingChunks.length : null);
+    }
+
+    const isExtractionCompletedStatus =
+      doc.status === "extracted" ||
+      doc.status === "pending_generation" ||
+      doc.status === "generating" ||
+      doc.status === "review_pending" ||
+      doc.status === "ready";
+
+    if (!reprocess && existingChunks.length > 0 && isExtractionCompletedStatus) {
+      return this.toStatus(doc, existingChunks.length);
+    }
+
+    if (!queue.enqueueAudioExtractionJob) {
+      // Fallback to synchronous processing if queue implementation does not support audio jobs.
+      return reprocess
+        ? this.reprocessDocument(actor, organizationId, documentId)
+        : this.processDocument(actor, organizationId, documentId);
+    }
+
+    const now = new Date().toISOString();
+    const pendingDoc: DocumentRecord = {
+      ...doc,
+      status: "pending_extraction",
+      errorCode: null,
+      updatedAt: now,
+    };
+    await this.store.update(pendingDoc);
+    await this.progressService?.startStage(documentId, organizationId, "analysis", 1);
+
+    try {
+      await queue.enqueueAudioExtractionJob({
+        requestId: options?.requestId,
+        actorUserId: actor.userId,
+        actorRole: actor.role,
+        actorGlobalRole: actor.globalRole,
+        organizationId,
+        documentId,
+        reprocess,
+      });
+    } catch (err) {
+      const errorCode = this.resolveErrorCode(err);
+      const failedDoc: DocumentRecord = {
+        ...pendingDoc,
+        status: "failed",
+        errorCode: errorCode === "extraction_failed" ? "queue_enqueue_failed" : errorCode,
+        retryCount: (doc.retryCount ?? 0) + 1,
+        updatedAt: new Date().toISOString(),
+      };
+      await this.store.update(failedDoc);
+      await this.progressService?.fail(
+        documentId,
+        organizationId,
+        err instanceof Error ? err.message : String(err),
+      );
+      throw err;
+    }
+
+    return this.toStatus(pendingDoc, existingChunks.length > 0 ? existingChunks.length : null);
+  }
+
+  /**
    * Process a document through the extraction pipeline.
    *
    * This is the worker-ready entry point. It is idempotent with respect to
@@ -230,7 +318,9 @@ export class DocumentProcessingService {
       const data = await this.storageProvider.read(doc.storageKey);
 
       // Select + run the extractor.
-      const extractor = selectExtractor(doc.mimeType);
+      const extractor = selectExtractor(doc.mimeType, {
+        audioTranscriber: this.audioTranscriber,
+      });
       const result: ExtractionResult = await extractor.extract({
         data,
         mimeType: doc.mimeType,
@@ -322,6 +412,12 @@ export class DocumentProcessingService {
 
     const doc = await this.requireDocument(organizationId, documentId);
 
+    // Prevent concurrent duplicate reprocessing runs
+    if (doc.status === "extracting") {
+      const existingChunks = await this.chunkStore.listByDocument(documentId);
+      return this.toStatus(doc, existingChunks.length > 0 ? existingChunks.length : null);
+    }
+
     const now = new Date().toISOString();
     const previousStatus = doc.status;
 
@@ -333,12 +429,18 @@ export class DocumentProcessingService {
       const data = await this.storageProvider.read(doc.storageKey);
 
       // Select + run the extractor.
-      const extractor = selectExtractor(doc.mimeType);
+      const extractor = selectExtractor(doc.mimeType, {
+        audioTranscriber: this.audioTranscriber,
+      });
       const result: ExtractionResult = await extractor.extract({
         data,
         mimeType: doc.mimeType,
         originalName: doc.originalName,
       });
+
+      // Analyze Quality
+      const { QualityAnalyzer } = await import("./extraction/quality-analyzer.js");
+      const qualityReport = QualityAnalyzer.analyze(result);
 
       // Build and persist chunks.
       const chunks = buildChunks(documentId, organizationId, result.pages, 1);
@@ -359,6 +461,10 @@ export class DocumentProcessingService {
         ...doc,
         status: "extracted",
         pageCount: result.pages.length,
+        qualityScore: qualityReport.score,
+        qualityLevel: qualityReport.level,
+        qualityReport,
+        qualityAnalyzedAt: new Date().toISOString(),
         errorCode: null,
         retryCount: 0,
         updatedAt: new Date().toISOString(),

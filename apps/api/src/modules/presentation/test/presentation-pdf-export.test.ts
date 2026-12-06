@@ -564,4 +564,87 @@ describe("Presentation PDF Export Engine & Endpoint", () => {
     const mismatchedError = mismatchedBody.message || mismatchedBody.error?.message || "";
     expect(mismatchedError).toContain("CSRF token mismatch");
   });
+
+  it("Scenario 9: renders Markdown and KaTeX safely in speechText, keyPoints, and supplementaryExplanation while preserving plain text and blocking XSS", () => {
+    const html = renderPresentationPdfHtml({
+      projectTitle: "ارائه فارماکوکینتیک",
+      totalSlides: 1,
+      options: {
+        includeSpeechText: true,
+        includeKeyPoints: true,
+        includeSupplementary: true,
+      },
+      slides: [
+        {
+          slideIndex: 1,
+          title: "کلیرانس دارویی",
+          speechText: [
+            "این بخش **بسیار مهم** است و فرمول $t_{1/2}$ دارد.",
+            "",
+            "$$CL = \\frac{0.693 \\cdot V_d}{t_{1/2}}$$",
+            "",
+            "<script>alert('xss')</script>",
+            "",
+            "[لینک مخرب](javascript:alert(1))",
+          ].join("\n"),
+          keyPoints: [
+            "نکته اول با **تاکید** و $C_{\\max}$",
+            "نکته متنی ساده بدون مارک‌داون <img src=x onerror=alert(1)>",
+          ],
+          supplementaryExplanation: "توضیح تکمیلی شامل فرمول $\\ce{H2O}$ و متن فارسی.",
+        },
+      ],
+    });
+
+    expect(html).toContain("<strong>بسیار مهم</strong>");
+    expect(html).toContain("<strong>تاکید</strong>");
+    expect(html).toContain('class="katex"');
+    expect(html).toContain('class="katex-display"');
+    expect(html).not.toContain("<script>alert('xss')</script>");
+    expect(html).not.toContain("javascript:alert(1)");
+    expect(html).toContain("&lt;img src=x onerror=alert(1)&gt;");
+  });
+
+  it("Scenario 10: renders italic (*...*, _..._), lists, headings, and HRs in presentation speech while preserving plain snake_case and math-like plain text", () => {
+    const html = renderPresentationPdfHtml({
+      projectTitle: "ارائه تکمیلی",
+      totalSlides: 1,
+      options: {
+        includeSpeechText: true,
+        includeKeyPoints: true,
+      },
+      slides: [
+        {
+          slideIndex: 1,
+          title: "مثال‌های ترکیبی",
+          speechText: [
+            "### مقدمه اسلاید",
+            "",
+            "متن با *تاکید ایتالیک* و _زیرخط ایتالیک_ همراه با English.",
+            "",
+            "---",
+            "",
+            "1. مورد اول",
+            "2. مورد دوم",
+            "",
+            "- بولت اول",
+            "- بولت دوم",
+          ].join("\n"),
+          keyPoints: [
+            "شناسه ساده var_name_1 و ضرب ساده a * b بدون تغییر",
+          ],
+        },
+      ],
+    });
+
+    expect(html).toContain("<em>تاکید ایتالیک</em>");
+    expect(html).toContain("<em>زیرخط ایتالیک</em>");
+    expect(html).toContain('<h3 class="content-h3">مقدمه اسلاید</h3>');
+    expect(html).toContain('<hr class="content-hr"/>');
+    expect(html).toContain('<ol class="content-ol">');
+    expect(html).toContain('<ul class="content-ul">');
+    expect(html).toContain("var_name_1");
+    expect(html).toContain("a * b");
+    expect(html).not.toContain("<em>name</em>");
+  });
 });

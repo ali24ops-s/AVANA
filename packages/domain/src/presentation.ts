@@ -271,6 +271,7 @@ export interface PresentationBibliographicMetadata {
   year?: number;
   doi?: string;
   pmid?: string;
+  url?: string;
   abstract?: string;
   [key: string]: unknown;
 }
@@ -423,6 +424,7 @@ export function isDuplicateReference(
     title: string;
     sourceIdentifier?: string | null;
     documentId?: DocumentId | null;
+    bibliographicMetadata?: PresentationBibliographicMetadata;
   },
 ): boolean {
   // 1. Same physical document in this project
@@ -451,6 +453,39 @@ export function isDuplicateReference(
     ) {
       return true;
     }
+  }
+
+  // 2b. Cross-identifier match via bibliographicMetadata DOI / PMID
+  const existingDoi =
+    typeof existing.bibliographicMetadata?.doi === "string"
+      ? normalizeSourceIdentifier(existing.bibliographicMetadata.doi, "doi")
+      : existing.type === "doi" && existing.sourceIdentifier
+        ? normalizeSourceIdentifier(existing.sourceIdentifier, "doi")
+        : null;
+  const candidateDoi =
+    typeof candidate.bibliographicMetadata?.doi === "string"
+      ? normalizeSourceIdentifier(candidate.bibliographicMetadata.doi, "doi")
+      : candidate.type === "doi" && candidate.sourceIdentifier
+        ? normalizeSourceIdentifier(candidate.sourceIdentifier, "doi")
+        : null;
+  if (existingDoi && candidateDoi && existingDoi === candidateDoi) {
+    return true;
+  }
+
+  const existingPmid =
+    typeof existing.bibliographicMetadata?.pmid === "string"
+      ? normalizeSourceIdentifier(existing.bibliographicMetadata.pmid, "pubmed")
+      : existing.type === "pubmed" && existing.sourceIdentifier
+        ? normalizeSourceIdentifier(existing.sourceIdentifier, "pubmed")
+        : null;
+  const candidatePmid =
+    typeof candidate.bibliographicMetadata?.pmid === "string"
+      ? normalizeSourceIdentifier(candidate.bibliographicMetadata.pmid, "pubmed")
+      : candidate.type === "pubmed" && candidate.sourceIdentifier
+        ? normalizeSourceIdentifier(candidate.sourceIdentifier, "pubmed")
+        : null;
+  if (existingPmid && candidatePmid && existingPmid === candidatePmid) {
+    return true;
   }
 
   // 3. For textual or manual title-based references without distinct external identifiers

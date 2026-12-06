@@ -27,6 +27,7 @@ export interface ExamScope {
 
 export interface StudyTaskMetadata {
   category?: StudyTaskCategory;
+  isOptional?: boolean;
   isExamRelated?: boolean;
   examDaysRemaining?: number;
   examCourseName?: string;
@@ -39,6 +40,9 @@ export interface StudyTaskMetadata {
   quizTitle?: string;
   lastScore?: number;
   chapterNumbers?: number[];
+  questionCount?: number;
+  selectedQuestionIds?: string[];
+  lessonIds?: string[];
   [key: string]: unknown;
 }
 
@@ -63,6 +67,12 @@ export interface StudyTaskResource {
   updatedAt: string;
 }
 
+export interface StudyReturnSummary {
+  isReturning: boolean;
+  daysAway: number;
+  message: string;
+}
+
 export interface DailyStudyPlanResource {
   id: string;
   userId: string;
@@ -71,9 +81,58 @@ export interface DailyStudyPlanResource {
   targetDurationMinutes: number;
   completedDurationMinutes: number;
   remainingDurationMinutes: number;
+  extraPracticeMinutes?: number;
+  extraCompletedMinutes?: number;
+  isRestDay?: boolean;
+  preferredTargetMinutes?: number;
+  restDays?: number[];
   tasks: StudyTaskResource[];
+  returnSummary?: StudyReturnSummary | null;
   createdAt: string;
   updatedAt: string;
+}
+
+export interface UpdateStudyPlannerPreferencesRequest {
+  dailyTargetMinutes?: number;
+  restDays?: number[];
+}
+
+export interface StudyPlannerPreferencesResponse {
+  request_id?: string;
+  dailyTargetMinutes: number;
+  restDays: number[];
+}
+
+export interface WeeklyPlanDayItem {
+  date: string;
+  weekdayIndex: number;
+  weekdayLabel: string;
+  isToday: boolean;
+  isRestDay: boolean;
+  actualMinutes: number;
+  targetMinutes: number;
+  completedTasksCount: number;
+  totalTasksCount: number;
+  completionPercent: number;
+}
+
+export interface StudyConsistencySummary {
+  studyDaysThisWeek: number;
+  totalMinutesThisWeek: number;
+  consistentWeeksCount: number;
+  currentStreakDays: number;
+  bestStreakDays: number;
+}
+
+export interface WeeklyStudyOverviewResponse {
+  request_id?: string;
+  weekStartDate: string;
+  weekEndDate: string;
+  weeklyTotalMinutes: number;
+  weeklyTargetMinutes: number;
+  hasAnyData: boolean;
+  days: WeeklyPlanDayItem[];
+  consistency: StudyConsistencySummary;
 }
 
 export interface DailyStudyPlanResponse {

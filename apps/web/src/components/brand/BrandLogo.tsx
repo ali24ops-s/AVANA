@@ -148,7 +148,7 @@ export const BrandLogo: React.FC<BrandLogoProps> = ({
     return (
       <Link
         to={linkTo}
-        className={`inline-flex items-center bg-transparent focus:outline-none ${className}`}
+        className={`inline-flex items-center shrink-0 bg-transparent focus:outline-none ${className}`}
         aria-label="صفحه اصلی آوانا"
       >
         {content}

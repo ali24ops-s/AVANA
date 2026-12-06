@@ -6,12 +6,8 @@ import {
   Wand2,
   RefreshCw,
   Clock,
-  CheckCircle2,
-  Stethoscope,
-  ArrowLeft,
   AlertCircle,
   AlertTriangle,
-  ChevronDown,
   Edit3,
   RotateCcw,
   Save,
@@ -28,58 +24,11 @@ import {
   splitSpeechTextIntoParagraphs,
   formatSpeechText,
   toPersianDigits,
+  loadPresentationSpeechDraft,
+  savePresentationSpeechDraft,
+  clearPresentationSpeechDraft,
 } from "./presentation-utils.js";
 import { useUpdatePresentationSlide } from "../../hooks/usePresentation.js";
-
-// Helper functions for sessionStorage draft persistence
-interface StoredSpeechDraft {
-  text: string;
-  savedAt: number;
-  baseUpdatedAt?: string;
-}
-
-function getDraftStorageKey(projectId: string, slideId: string): string {
-  return `avana_speech_draft_${projectId}_${slideId}`;
-}
-
-function loadDraftFromStorage(projectId: string, slideId: string): StoredSpeechDraft | null {
-  if (typeof window === "undefined" || !window.sessionStorage) return null;
-  try {
-    const raw = sessionStorage.getItem(getDraftStorageKey(projectId, slideId));
-    if (!raw) return null;
-    return JSON.parse(raw) as StoredSpeechDraft;
-  } catch {
-    return null;
-  }
-}
-
-function saveDraftToStorage(
-  projectId: string,
-  slideId: string,
-  text: string,
-  baseUpdatedAt?: string,
-) {
-  if (typeof window === "undefined" || !window.sessionStorage) return;
-  try {
-    const payload: StoredSpeechDraft = {
-      text,
-      savedAt: Date.now(),
-      baseUpdatedAt,
-    };
-    sessionStorage.setItem(getDraftStorageKey(projectId, slideId), JSON.stringify(payload));
-  } catch {
-    // ignore quota/disabled storage
-  }
-}
-
-function clearDraftFromStorage(projectId: string, slideId: string) {
-  if (typeof window === "undefined" || !window.sessionStorage) return;
-  try {
-    sessionStorage.removeItem(getDraftStorageKey(projectId, slideId));
-  } catch {
-    // ignore
-  }
-}
 
 interface SlideSpeechCardProps {
   projectId?: string;
@@ -117,16 +66,8 @@ export const SlideSpeechCard: React.FC<SlideSpeechCardProps> = ({
   const [hasServerConflict, setHasServerConflict] = useState(false);
   const [conflictDraftText, setConflictDraftText] = useState<string | null>(null);
 
-  // Accordions for secondary sections, closed by default
-  const [isKeyPointsOpen, setIsKeyPointsOpen] = useState(false);
-  const [isScenarioOpen, setIsScenarioOpen] = useState(false);
-  const [isTransitionOpen, setIsTransitionOpen] = useState(false);
-
-  // Reset secondary accordions & sync drafts on active slide change
+  // Sync drafts on active slide change
   useEffect(() => {
-    setIsKeyPointsOpen(false);
-    setIsScenarioOpen(false);
-    setIsTransitionOpen(false);
     setIsEditing(false);
     setSaveSuccess(false);
     setSaveError(null);
@@ -141,7 +82,7 @@ export const SlideSpeechCard: React.FC<SlideSpeechCardProps> = ({
     }
 
     // Try restoring draft from sessionStorage
-    const stored = loadDraftFromStorage(projectId, slide.id);
+    const stored = loadPresentationSpeechDraft(projectId, slide.id);
     if (stored && typeof stored.text === "string") {
       const storedText = stored.text.trim();
       const currentBaseline =
@@ -152,7 +93,7 @@ export const SlideSpeechCard: React.FC<SlideSpeechCardProps> = ({
 
       // If stored draft is identical to current baseline, it's already saved
       if (storedText === currentBaseline) {
-        clearDraftFromStorage(projectId, slide.id);
+        clearPresentationSpeechDraft(projectId, slide.id);
         return;
       }
 
@@ -239,7 +180,7 @@ export const SlideSpeechCard: React.FC<SlideSpeechCardProps> = ({
   };
 
   const handleDiscardLocalDraft = () => {
-    clearDraftFromStorage(projectId, slide.id);
+    clearPresentationSpeechDraft(projectId, slide.id);
     setDraftsBySlideId((prev) => {
       const next = { ...prev };
       delete next[slide.id];
@@ -266,9 +207,9 @@ export const SlideSpeechCard: React.FC<SlideSpeechCardProps> = ({
       [slide.id]: val,
     }));
     if (val.trim() !== baselineText.trim()) {
-      saveDraftToStorage(projectId, slide.id, val, slide.updated_at);
+      savePresentationSpeechDraft(projectId, slide.id, val, slide.updated_at);
     } else {
-      clearDraftFromStorage(projectId, slide.id);
+      clearPresentationSpeechDraft(projectId, slide.id);
     }
   };
 
@@ -292,7 +233,7 @@ export const SlideSpeechCard: React.FC<SlideSpeechCardProps> = ({
       setDraftsBySlideId((prev) => {
         const current = prev[slide.id];
         if (current === undefined || current.trim() === textBeingSaved) {
-          clearDraftFromStorage(projectId, slide.id);
+          clearPresentationSpeechDraft(projectId, slide.id);
           const next = { ...prev };
           delete next[slide.id];
           return next;
@@ -316,7 +257,7 @@ export const SlideSpeechCard: React.FC<SlideSpeechCardProps> = ({
 
   const handleRestoreToAi = async () => {
     if (!rawAiText) return;
-    clearDraftFromStorage(projectId, slide.id);
+    clearPresentationSpeechDraft(projectId, slide.id);
     setDraftsBySlideId((prev) => ({
       ...prev,
       [slide.id]: rawAiText,
@@ -720,135 +661,6 @@ export const SlideSpeechCard: React.FC<SlideSpeechCardProps> = ({
                 </div>
               </div>
             )}
-
-            {/* Accordion 1: Key Points (نکات کلیدی برای ارائه) */}
-            {speechContent?.keyPoints && speechContent.keyPoints.length > 0 && (
-              <div className="rounded-xl border border-slate-200/80 bg-slate-50 overflow-hidden transition-all">
-                <button
-                  type="button"
-                  onClick={(e) => {
-                    e.preventDefault();
-                    setIsKeyPointsOpen((prev) => !prev);
-                  }}
-                  aria-expanded={isKeyPointsOpen}
-                  className="w-full p-3 sm:p-3.5 flex items-center justify-between text-start hover:bg-slate-100/70 transition-colors cursor-pointer select-none"
-                >
-                  <div className="flex items-center gap-2">
-                    <CheckCircle2 className="w-4 h-4 text-[#008080]" />
-                    <span className="text-xs sm:text-sm font-bold text-slate-700">
-                      نکات کلیدی برای ارائه
-                    </span>
-                    <span className="text-[10px] bg-slate-200/80 text-slate-600 px-2 py-0.5 rounded-full font-bold">
-                      {speechContent.keyPoints.length} نکته
-                    </span>
-                  </div>
-                  <ChevronDown
-                    className={`w-4 h-4 text-slate-400 transition-transform duration-200 ${
-                      isKeyPointsOpen ? "rotate-180 text-[#008080]" : ""
-                    }`}
-                  />
-                </button>
-
-                {isKeyPointsOpen && (
-                  <div className="px-4 pb-3.5 pt-1 border-t border-slate-200/60 bg-white/70">
-                    <ul className="space-y-2 pt-2 pr-1">
-                      {speechContent.keyPoints.map((point, idx) => (
-                        <li
-                          key={idx}
-                          className="text-xs text-slate-700 flex items-start gap-2.5 leading-relaxed"
-                        >
-                          <span className="w-1.5 h-1.5 rounded-full bg-[#008080] shrink-0 mt-2" />
-                          <span className="flex-1 font-medium">{point}</span>
-                        </li>
-                      ))}
-                    </ul>
-                  </div>
-                )}
-              </div>
-            )}
-
-            {/* Accordion 2: Clinical Scenario */}
-            {speechContent?.clinicalExample &&
-              (speechContent.clinicalExample.scenario ||
-                speechContent.clinicalExample.clinicalPearl) && (
-                <div className="rounded-xl border border-emerald-200/80 bg-emerald-50/40 overflow-hidden transition-all">
-                  <button
-                    type="button"
-                    onClick={(e) => {
-                      e.preventDefault();
-                      setIsScenarioOpen((prev) => !prev);
-                    }}
-                    aria-expanded={isScenarioOpen}
-                    className="w-full p-3 sm:p-3.5 flex items-center justify-between text-start hover:bg-emerald-100/50 transition-colors cursor-pointer select-none"
-                  >
-                    <div className="flex items-center gap-2">
-                      <Stethoscope className="w-4 h-4 text-emerald-700" />
-                      <span className="text-xs sm:text-sm font-bold text-emerald-800">
-                        سناریوی آموزشی و کاربردی
-                      </span>
-                    </div>
-                    <ChevronDown
-                      className={`w-4 h-4 text-emerald-600 transition-transform duration-200 ${
-                        isScenarioOpen ? "rotate-180 text-emerald-800" : ""
-                      }`}
-                    />
-                  </button>
-
-                  {isScenarioOpen && (
-                    <div className="px-4 pb-3.5 pt-2 border-t border-emerald-200/60 bg-white/70 space-y-2.5">
-                      {speechContent.clinicalExample.scenario && (
-                        <div className="text-xs text-emerald-950 leading-relaxed">
-                          <strong className="text-emerald-900 font-bold">سناریو: </strong>
-                          <span>{speechContent.clinicalExample.scenario}</span>
-                        </div>
-                      )}
-                      {speechContent.clinicalExample.clinicalPearl && (
-                        <div className="text-xs text-emerald-950 leading-relaxed p-2.5 bg-white rounded-lg border border-emerald-200/80">
-                          <strong className="text-emerald-800 font-bold">نکته کلیدی بالینی: </strong>
-                          <span>{speechContent.clinicalExample.clinicalPearl}</span>
-                        </div>
-                      )}
-                    </div>
-                  )}
-                </div>
-              )}
-
-            {/* Accordion 3: Next Slide Transition */}
-            {speechContent?.transitionSentence && (
-              <div className="rounded-xl border border-amber-200/80 bg-amber-50/40 overflow-hidden transition-all">
-                <button
-                  type="button"
-                  onClick={(e) => {
-                    e.preventDefault();
-                    setIsTransitionOpen((prev) => !prev);
-                  }}
-                  aria-expanded={isTransitionOpen}
-                  className="w-full p-3 sm:p-3.5 flex items-center justify-between text-start hover:bg-amber-100/50 transition-colors cursor-pointer select-none"
-                >
-                  <div className="flex items-center gap-2">
-                    <ArrowLeft className="w-4 h-4 text-amber-600" />
-                    <span className="text-xs sm:text-sm font-bold text-amber-900">
-                      جمله انتقال به اسلاید بعدی
-                    </span>
-                  </div>
-                  <ChevronDown
-                    className={`w-4 h-4 text-amber-600 transition-transform duration-200 ${
-                      isTransitionOpen ? "rotate-180 text-amber-900" : ""
-                    }`}
-                  />
-                </button>
-
-                {isTransitionOpen && (
-                  <div className="px-4 pb-3.5 pt-2 border-t border-amber-200/60 bg-white/70">
-                    <p className="text-xs text-amber-950 leading-relaxed italic">
-                      «{speechContent.transitionSentence}»
-                    </p>
-                  </div>
-                )}
-              </div>
-            )}
-
-
           </div>
         ) : (
           /* State 3: Empty / Pending Generation */
@@ -861,7 +673,7 @@ export const SlideSpeechCard: React.FC<SlideSpeechCardProps> = ({
                 متن سخنرانی برای این اسلاید هنوز تولید نشده است
               </h4>
               <p className="text-xs text-slate-500 max-w-md mx-auto mt-1 leading-relaxed">
-                با زدن دکمه زیر، هوش مصنوعی AVANA متن روان سخنرانی، نکات کلیدی، توضیحات تکمیلی و سناریوهای آموزشی را برای این اسلاید تنظیم می‌کند.
+                با زدن دکمه زیر، هوش مصنوعی AVANA متن یکپارچه و روان سخنرانی را برای این اسلاید تنظیم می‌کند.
               </p>
             </div>
             <div className="pt-2">

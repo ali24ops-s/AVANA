@@ -12,6 +12,7 @@ import {
   type UpdatePresentationReferenceInput,
   asDocumentId,
   DomainError,
+  isDuplicateReference,
   validatePresentationReferenceInput,
 } from "@avana/domain";
 import type {
@@ -138,10 +139,31 @@ export class PresentationReferenceService {
       }
     }
 
-    const initialStatus: PresentationReferenceAccessStatus =
-      input.type === "text" || input.extractedContent
-        ? "manual_text_provided"
-        : "pending";
+    const trimmedContent = input.extractedContent?.trim() ?? "";
+    const meta = input.bibliographicMetadata ?? {};
+    const hasLookupMetadata =
+      (input.type === "doi" || input.type === "pubmed") &&
+      (meta.sourceProvider === "crossref" ||
+        meta.sourceProvider === "ncbi" ||
+        meta.hasAbstract === false);
+    const isLookupAbstractOnly =
+      hasLookupMetadata &&
+      (meta.sourceProvider === "crossref" || meta.sourceProvider === "ncbi") &&
+      meta.hasAbstract === true &&
+      typeof meta.abstract === "string" &&
+      trimmedContent.length > 0 &&
+      trimmedContent === meta.abstract.trim();
+
+    let initialStatus: PresentationReferenceAccessStatus;
+    if (trimmedContent.length > 0) {
+      initialStatus = isLookupAbstractOnly ? "abstract_only" : "manual_text_provided";
+    } else if (input.type === "text") {
+      initialStatus = "manual_text_provided";
+    } else if (hasLookupMetadata) {
+      initialStatus = "metadata_only";
+    } else {
+      initialStatus = "pending";
+    }
 
     const createInput: CreatePresentationReferenceInput = {
       projectId,
@@ -155,6 +177,33 @@ export class PresentationReferenceService {
     };
 
     return await this.deps.referenceStore.create(createInput);
+  }
+
+  /**
+   * Check whether a candidate reference already exists in the project.
+   * Used before/during lookup so duplicates are caught early.
+   */
+  async hasDuplicateInProject(
+    actor: Actor,
+    projectId: PresentationProjectId,
+    candidate: {
+      type: PresentationReferenceType;
+      title: string;
+      sourceIdentifier?: string | null;
+      bibliographicMetadata?: Record<string, unknown>;
+    },
+    accessMode: "read" | "write" = "read",
+  ): Promise<boolean> {
+    await this.assertProjectAccess(actor, projectId, accessMode);
+    const existing = await this.deps.referenceStore.findByProjectId(projectId);
+    return existing.some((ref) =>
+      isDuplicateReference(ref, {
+        type: candidate.type,
+        title: candidate.title,
+        sourceIdentifier: candidate.sourceIdentifier,
+        bibliographicMetadata: candidate.bibliographicMetadata,
+      }),
+    );
   }
 
   /**
@@ -204,12 +253,51 @@ export class PresentationReferenceService {
       throw new DomainError("not_found", "Presentation reference not found");
     }
 
+    let nextAccessStatus: PresentationReferenceAccessStatus | undefined;
+    let normalizedExtractedContent = input.extractedContent;
+
+    if (input.extractedContent !== undefined) {
+      const trimmedNext =
+        typeof input.extractedContent === "string" ? input.extractedContent.trim() : "";
+      const effectiveMeta = input.bibliographicMetadata ?? existing.bibliographicMetadata;
+      const metaAbstract =
+        typeof effectiveMeta?.abstract === "string" ? effectiveMeta.abstract.trim() : "";
+      const hasLookupMetadata =
+        (existing.type === "doi" || existing.type === "pubmed") &&
+        (effectiveMeta?.sourceProvider === "crossref" ||
+          effectiveMeta?.sourceProvider === "ncbi" ||
+          effectiveMeta?.hasAbstract === false);
+
+      if (trimmedNext.length > 0) {
+        if (existing.accessStatus === "metadata_only" || existing.accessStatus === "pending") {
+          nextAccessStatus = "manual_text_provided";
+        } else if (
+          existing.accessStatus === "abstract_only" &&
+          metaAbstract.length > 0 &&
+          trimmedNext !== metaAbstract
+        ) {
+          nextAccessStatus = "manual_text_provided";
+        }
+      } else {
+        normalizedExtractedContent = null;
+        if (existing.accessStatus === "abstract_only") {
+          nextAccessStatus = hasLookupMetadata ? "metadata_only" : "pending";
+        } else if (existing.accessStatus === "manual_text_provided") {
+          if (metaAbstract.length > 0) {
+            nextAccessStatus = "abstract_only";
+          } else if (existing.type !== "text") {
+            nextAccessStatus = hasLookupMetadata ? "metadata_only" : "pending";
+          }
+        }
+      }
+    }
+
     const updateInput: UpdatePresentationReferenceInput = {
       title: input.title,
       sourceIdentifier: input.sourceIdentifier,
       bibliographicMetadata: input.bibliographicMetadata,
-      extractedContent: input.extractedContent,
-      // accessStatus is strictly NOT updated by regular client update
+      extractedContent: normalizedExtractedContent,
+      ...(nextAccessStatus ? { accessStatus: nextAccessStatus } : {}),
     };
 
     validatePresentationReferenceInput(updateInput);

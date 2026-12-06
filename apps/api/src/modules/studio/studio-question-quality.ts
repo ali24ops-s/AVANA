@@ -572,6 +572,7 @@ export async function criticAndRepairStudioQuestions(
 
   const completion = await gateway.complete({
     promptVersion: "studio_exam_critic_v1",
+    routeKey: "studio_exam",
     messages: [
       { role: "system", content: STUDIO_CRITIC_SYSTEM_PROMPT },
       { role: "user", content: userPrompt },
@@ -882,6 +883,7 @@ export async function blindEvaluateOptions(
 
     const completion = await gateway.complete({
       promptVersion: "studio_blind_option_eval_v1",
+      routeKey: "studio_exam",
       messages: [
         { role: "system", content: BLIND_OPTION_EVALUATION_SYSTEM_PROMPT },
         { role: "user", content: userPrompt },
@@ -1082,6 +1084,7 @@ export async function auditQuestionExplanations(
 
     const completion = await gateway.complete({
       promptVersion: "studio_explanation_audit_v1",
+      routeKey: "studio_exam",
       messages: [
         { role: "system", content: EXPLANATION_AUDIT_SYSTEM_PROMPT },
         { role: "user", content: userPrompt },

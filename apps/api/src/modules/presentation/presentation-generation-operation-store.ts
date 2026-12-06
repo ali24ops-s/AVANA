@@ -6,7 +6,7 @@
  * transitions, recovery locking, and complete debit/refund traceability.
  */
 
-import { and, desc, eq, inArray, isNull, lte, or } from "drizzle-orm";
+import { and, desc, eq, inArray, isNotNull, isNull, lte, or, sql } from "drizzle-orm";
 import { randomUUID } from "node:crypto";
 import type { DbClient } from "@avana/database/client";
 import { presentationGenerationOperations } from "@avana/database/schema";
@@ -49,6 +49,26 @@ export interface UpdatePresentationGenerationOperationParams {
   lastError?: string | null;
   recoveryWorkerId?: string | null;
   recoveryLockedUntil?: string | null;
+}
+
+export type BatchModelSlotResult =
+  | { role: "pinned"; model: string }
+  | { role: "leader"; lockToken: string }
+  | { role: "wait" };
+
+export interface AcquireBatchModelSlotParams {
+  batchId: PresentationBatchId;
+  projectId: PresentationProjectId;
+  userId: UserId;
+  leaseSeconds?: number;
+}
+
+export interface PinBatchModelParams {
+  batchId: PresentationBatchId;
+  projectId: PresentationProjectId;
+  userId: UserId;
+  model: string;
+  lockToken?: string;
 }
 
 export interface PresentationGenerationOperationStore {
@@ -94,6 +114,17 @@ export interface PresentationGenerationOperationStore {
   findLatestCompletedBySlideId(
     slideId: PresentationSlideId,
   ): Promise<PresentationGenerationOperationRecord | null>;
+
+  acquireBatchModelSlot?(
+    params: AcquireBatchModelSlotParams,
+  ): Promise<BatchModelSlotResult>;
+
+  pinBatchModel?(params: PinBatchModelParams): Promise<string>;
+
+  releaseBatchModelLock?(
+    batchId: PresentationBatchId,
+    lockToken: string,
+  ): Promise<boolean>;
 }
 
 // ---------------------------------------------------------------------------
@@ -380,10 +411,194 @@ export class DrizzlePresentationGenerationOperationStore
     const rows = await this.db
       .select()
       .from(presentationGenerationOperations)
-      .where(eq(presentationGenerationOperations.batchId, batchId))
+      .where(
+        and(
+          eq(presentationGenerationOperations.batchId, batchId),
+          isNotNull(presentationGenerationOperations.slideId),
+        ),
+      )
       .orderBy(presentationGenerationOperations.startedAt);
 
     return rows.map((r) => this.mapRow(r));
+  }
+
+  private batchModelPinKey(batchId: PresentationBatchId): string {
+    return `batch_model_pin:${batchId}`;
+  }
+
+  async acquireBatchModelSlot(
+    params: AcquireBatchModelSlotParams,
+  ): Promise<BatchModelSlotResult> {
+    const pinKey = this.batchModelPinKey(params.batchId);
+    const leaseSeconds = params.leaseSeconds ?? 120;
+    const now = new Date();
+    const lockUntil = new Date(now.getTime() + leaseSeconds * 1000);
+
+    return await this.db.transaction(async (tx) => {
+      await tx.execute(sql`
+        INSERT INTO presentation_generation_operations (
+          id, project_id, slide_id, user_id, batch_id, status, cost_toman, idempotency_key,
+          started_at, created_at, updated_at
+        )
+        VALUES (
+          ${randomUUID()}::uuid,
+          ${params.projectId}::uuid,
+          NULL,
+          ${params.userId}::uuid,
+          ${params.batchId}::uuid,
+          'completed',
+          0,
+          ${pinKey},
+          ${now},
+          ${now},
+          ${now}
+        )
+        ON CONFLICT (idempotency_key) DO NOTHING
+      `);
+
+      const res = await tx.execute<{
+        id: string;
+        recovery_worker_id: string | null;
+        recovery_locked_until: Date | string | null;
+        last_error: string | null;
+      }>(sql`
+        SELECT id, recovery_worker_id, recovery_locked_until, last_error
+        FROM presentation_generation_operations
+        WHERE idempotency_key = ${pinKey}
+        FOR UPDATE
+      `);
+
+      const row = res.rows[0];
+      const existingModel = row?.last_error?.trim();
+      if (existingModel) {
+        return { role: "pinned", model: existingModel };
+      }
+
+      const currentOwner = row?.recovery_worker_id?.trim();
+      const lockedUntilMs = row?.recovery_locked_until
+        ? new Date(row.recovery_locked_until).getTime()
+        : 0;
+      if (currentOwner && Number.isFinite(lockedUntilMs) && lockedUntilMs > now.getTime()) {
+        return { role: "wait" };
+      }
+
+      const lockToken = randomUUID();
+      await tx.execute(sql`
+        UPDATE presentation_generation_operations
+        SET recovery_worker_id = ${lockToken},
+            recovery_locked_until = ${lockUntil},
+            updated_at = ${now}
+        WHERE id = ${row.id}::uuid
+      `);
+
+      return { role: "leader", lockToken };
+    });
+  }
+
+  async pinBatchModel(params: PinBatchModelParams): Promise<string> {
+    const trimmed = params.model.trim();
+    if (!trimmed) return trimmed;
+    const pinKey = this.batchModelPinKey(params.batchId);
+    const now = new Date();
+
+    return await this.db.transaction(async (tx) => {
+      await tx.execute(sql`
+        INSERT INTO presentation_generation_operations (
+          id, project_id, slide_id, user_id, batch_id, status, cost_toman, idempotency_key,
+          started_at, created_at, updated_at
+        )
+        VALUES (
+          ${randomUUID()}::uuid,
+          ${params.projectId}::uuid,
+          NULL,
+          ${params.userId}::uuid,
+          ${params.batchId}::uuid,
+          'completed',
+          0,
+          ${pinKey},
+          ${now},
+          ${now},
+          ${now}
+        )
+        ON CONFLICT (idempotency_key) DO NOTHING
+      `);
+
+      const res = await tx.execute<{
+        id: string;
+        recovery_worker_id: string | null;
+        last_error: string | null;
+      }>(sql`
+        SELECT id, recovery_worker_id, last_error
+        FROM presentation_generation_operations
+        WHERE idempotency_key = ${pinKey}
+        FOR UPDATE
+      `);
+
+      const row = res.rows[0];
+      const existingModel = row?.last_error?.trim();
+      if (existingModel) {
+        return existingModel;
+      }
+
+      const currentOwner = row?.recovery_worker_id?.trim();
+      if (params.lockToken && currentOwner && currentOwner !== params.lockToken) {
+        throw new DomainError(
+          "conflict",
+          "قفل انتخاب مدل این دسته توسط پردازشگر دیگری تصاحب شده است.",
+        );
+      }
+
+      await tx.execute(sql`
+        UPDATE presentation_generation_operations
+        SET last_error = ${trimmed},
+            recovery_worker_id = NULL,
+            recovery_locked_until = NULL,
+            updated_at = ${now}
+        WHERE id = ${row.id}::uuid
+      `);
+
+      return trimmed;
+    });
+  }
+
+  async releaseBatchModelLock(
+    batchId: PresentationBatchId,
+    lockToken: string,
+  ): Promise<boolean> {
+    if (!lockToken.trim()) return false;
+    const pinKey = this.batchModelPinKey(batchId);
+    const now = new Date();
+
+    return await this.db.transaction(async (tx) => {
+      const res = await tx.execute<{
+        id: string;
+        recovery_worker_id: string | null;
+        last_error: string | null;
+      }>(sql`
+        SELECT id, recovery_worker_id, last_error
+        FROM presentation_generation_operations
+        WHERE idempotency_key = ${pinKey}
+        FOR UPDATE
+      `);
+
+      const row = res.rows[0];
+      if (!row || row.last_error?.trim()) {
+        return false;
+      }
+
+      if (row.recovery_worker_id?.trim() === lockToken.trim()) {
+        await tx.execute(sql`
+          UPDATE presentation_generation_operations
+          SET recovery_worker_id = NULL,
+              recovery_locked_until = NULL,
+              updated_at = ${now}
+          WHERE id = ${row.id}::uuid
+        `);
+        return true;
+      }
+
+      return false;
+    });
   }
 
   async findLatestCompletedBySlideId(
@@ -413,6 +628,10 @@ export class InMemoryPresentationGenerationOperationStore
   implements PresentationGenerationOperationStore
 {
   private readonly operations = new Map<string, PresentationGenerationOperationRecord>();
+  private readonly batchPins = new Map<
+    string,
+    { pinnedModel?: string; lockToken?: string; lockExpiresAtMs: number }
+  >();
 
   async claimOperation(
     params: CreatePresentationGenerationOperationParams,
@@ -648,5 +867,63 @@ export class InMemoryPresentationGenerationOperationStore
         new Date(a.completedAt || a.updatedAt).getTime(),
     );
     return { ...completed[0] };
+  }
+
+  async acquireBatchModelSlot(
+    params: AcquireBatchModelSlotParams,
+  ): Promise<BatchModelSlotResult> {
+    const nowMs = Date.now();
+    const leaseSeconds = params.leaseSeconds ?? 120;
+    const entry = this.batchPins.get(params.batchId);
+
+    if (entry?.pinnedModel) {
+      return { role: "pinned", model: entry.pinnedModel };
+    }
+
+    if (entry?.lockToken && entry.lockExpiresAtMs > nowMs) {
+      return { role: "wait" };
+    }
+
+    const lockToken = randomUUID();
+    this.batchPins.set(params.batchId, {
+      lockToken,
+      lockExpiresAtMs: nowMs + leaseSeconds * 1000,
+    });
+    return { role: "leader", lockToken };
+  }
+
+  async pinBatchModel(params: PinBatchModelParams): Promise<string> {
+    const trimmed = params.model.trim();
+    if (!trimmed) return trimmed;
+    const entry = this.batchPins.get(params.batchId);
+    if (entry?.pinnedModel) {
+      return entry.pinnedModel;
+    }
+    if (params.lockToken && entry?.lockToken && entry.lockToken !== params.lockToken) {
+      throw new DomainError(
+        "conflict",
+        "قفل انتخاب مدل این دسته توسط پردازشگر دیگری تصاحب شده است.",
+      );
+    }
+    this.batchPins.set(params.batchId, {
+      pinnedModel: trimmed,
+      lockExpiresAtMs: 0,
+    });
+    return trimmed;
+  }
+
+  async releaseBatchModelLock(
+    batchId: PresentationBatchId,
+    lockToken: string,
+  ): Promise<boolean> {
+    const entry = this.batchPins.get(batchId);
+    if (!entry || entry.pinnedModel) {
+      return false;
+    }
+    if (entry.lockToken === lockToken.trim()) {
+      this.batchPins.set(batchId, { lockExpiresAtMs: 0 });
+      return true;
+    }
+    return false;
   }
 }

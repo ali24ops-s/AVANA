@@ -1,6 +1,6 @@
 import type { FastifyPluginAsync, FastifyRequest, FastifyReply } from "fastify";
 import type { OrganizationId } from "@avana/domain";
-import { defaultPolicy } from "@avana/domain";
+import { defaultPolicy, DomainError } from "@avana/domain";
 import { makeAuthMiddleware } from "../http/authMiddleware.js";
 import { healthRoutes } from "./health.js";
 import { readinessRoutes } from "./readiness.js";
@@ -612,6 +612,10 @@ export const v1Routes: FastifyPluginAsync<Partial<V1RouteOptions>> = async (
     opts.storageProvider
   ) {
     await app.register(documentRoutes, {
+      audioTranscriber:
+        opts.gateway && "transcribeAudio" in opts.gateway && typeof opts.gateway.transcribeAudio === "function"
+          ? (opts.gateway as import("../modules/documents/extraction/audio-extractor.js").AudioTranscriber)
+          : undefined,
       sessionService: new SessionService(
         opts.sessionStore,
         opts.config.session,
@@ -633,6 +637,7 @@ export const v1Routes: FastifyPluginAsync<Partial<V1RouteOptions>> = async (
       systemOrganizationId: opts.config.systemOrganizationId as OrganizationId,
       sourcePackStore: opts.sourcePackStore,
       coursePublicationStore: opts.coursePublicationStore,
+      generationQueue: opts.queue,
     });
   }
 
@@ -976,16 +981,29 @@ export const v1Routes: FastifyPluginAsync<Partial<V1RouteOptions>> = async (
       opts.assistantGateway ??
       opts.adminGateway ??
       opts.gateway ??
-      createModelGateway({
-        provider: "gemini",
-        enableFallback: false,
-        geminiApiKey: opts.config.generation.geminiApiKey,
-        geminiApiKeys: opts.config.generation.geminiApiKeys,
-        geminiKeyConfigs: opts.config.generation.geminiKeyConfigs,
-        geminiQuotas: opts.config.generation.geminiQuotas,
-        geminiModel: opts.config.generation.geminiModel,
-        geminiSocksProxyUrl: opts.config.generation.geminiSocksProxyUrl,
-      });
+      (() => {
+        if (
+          opts.config.generation.aiProvider !== "mock" &&
+          opts.config.nodeEnv === "production" &&
+          !opts.redis
+        ) {
+          throw new DomainError(
+            "service_unavailable",
+            "Assistant Gemini gateway cannot be initialized without Redis rate limiter in production.",
+          );
+        }
+        return createModelGateway({
+          provider: opts.config.generation.aiProvider === "mock" ? "mock" : "gemini",
+          enableFallback: false,
+          geminiApiKey: opts.config.generation.geminiApiKey,
+          geminiApiKeys: opts.config.generation.geminiApiKeys,
+          geminiKeyConfigs: opts.config.generation.geminiKeyConfigs,
+          geminiRedis: opts.redis,
+          geminiQuotas: opts.config.generation.geminiQuotas,
+          geminiModel: opts.config.generation.geminiModel,
+          geminiSocksProxyUrl: opts.config.generation.geminiSocksProxyUrl,
+        });
+      })();
 
     await app.register(assistantRoutes, {
       sessionService: new SessionService(
@@ -1179,7 +1197,7 @@ export const v1Routes: FastifyPluginAsync<Partial<V1RouteOptions>> = async (
       userStore: opts.userStore,
       adminStore: opts.adminStore,
       deviceService,
-      documentProcessingService: opts.documentStore && opts.documentChunkStore && opts.storageProvider ? new DocumentProcessingService(opts.documentStore, opts.documentChunkStore, opts.storageProvider, defaultPolicy, opts.auditService, opts.organizationStore, progressService, opts.generationChunkStore, opts.generatedContentStore) : undefined,
+      documentProcessingService: opts.documentStore && opts.documentChunkStore && opts.storageProvider ? new DocumentProcessingService(opts.documentStore, opts.documentChunkStore, opts.storageProvider, defaultPolicy, opts.auditService, opts.organizationStore, progressService, opts.generationChunkStore, opts.generatedContentStore, opts.config?.systemOrganizationId, opts.gateway && "transcribeAudio" in opts.gateway && typeof opts.gateway.transcribeAudio === "function" ? (opts.gateway as import("../modules/documents/extraction/audio-extractor.js").AudioTranscriber) : undefined) : undefined,
       documentService: opts.documentStore && opts.storageProvider && opts.organizationStore ? new DocumentService(opts.documentStore, opts.storageProvider, opts.organizationStore, defaultPolicy, opts.auditService, opts.documentChunkStore, opts.generatedContentStore, opts.generationJobStore, opts.flashcardStore, opts.quizStore, opts.courseStore, opts.moduleStore, opts.lessonStore, opts.entitlementService ?? entitlementService, opts.config?.systemOrganizationId, opts.sourcePackStore, opts.coursePublicationStore) : undefined,
       generationQueue: opts.queue,
       generationJobStore: opts.generationJobStore,
@@ -1208,6 +1226,7 @@ export const v1Routes: FastifyPluginAsync<Partial<V1RouteOptions>> = async (
       questionPatternStore,
       quizQuestionStore: opts.quizQuestionStore,
       gateway: opts.adminGateway ?? opts.gateway,
+      redis: opts.redis,
       ga4Service,
       errorStore: opts.errorStore,
       errorMonitoringService: opts.errorMonitoringService,
@@ -1634,6 +1653,7 @@ export const v1Routes: FastifyPluginAsync<Partial<V1RouteOptions>> = async (
       opts.studioExamStore,
       opts.studioExamQueue,
       questionPatternStore,
+      opts.config?.systemOrganizationId,
     );
 
   const studioAiGateway = opts.gateway ?? opts.adminGateway;

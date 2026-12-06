@@ -31,6 +31,17 @@ import { DrizzleAssertionPublishingStore } from "../apps/api/src/modules/pocket/
 import { AssertionPublishingService } from "../apps/api/src/modules/pocket/assertion-publishing-service.js";
 import { DrizzleSafetyOverrideStore } from "../apps/api/src/modules/pocket/drizzle-safety-override-store.js";
 import { SafetyOverrideService } from "../apps/api/src/modules/pocket/safety-override-service.js";
+import { DEMO_SOURCES } from "./pocket-demo-data/sources.js";
+import { DEMO_DRUGS } from "./pocket-demo-data/drugs.js";
+import { DEMO_DISEASES } from "./pocket-demo-data/diseases.js";
+import { DEMO_TREATMENTS } from "./pocket-demo-data/treatments.js";
+import { DEMO_EMERGENCIES } from "./pocket-demo-data/emergencies.js";
+import {
+  DEMO_DRUG_DISEASE_LINKS,
+  DEMO_DISEASE_TREATMENT_LINKS,
+  DEMO_TREATMENT_DRUGS,
+  DEMO_DRUG_INTERACTIONS,
+} from "./pocket-demo-data/relations.js";
 
 loadMonorepoEnv();
 
@@ -224,294 +235,6 @@ function makeActor(userId: string, spec: DemoUserSpec): Actor {
   };
 }
 
-interface DrugSeed {
-  slug: string;
-  genericNameEn: string;
-  genericNameFa: string;
-  brandNames: string[];
-  drugClass: string;
-  mechanismOfAction: string;
-  standardAdultDoseText: string;
-  counselingPoints: string;
-  status: "published" | "draft";
-  aliases: Array<{ raw: string; lang: "fa" | "en"; type: string }>;
-}
-
-const DEMO_DRUGS: readonly DrugSeed[] = [
-  {
-    slug: `${DEMO_PREFIX}drug-atorvastatin`,
-    genericNameEn: "Atorvastatin (Demo)",
-    genericNameFa: "آتورواستاتین [آزمایشی]",
-    brandNames: ["Lipitor-Demo", "Atorva-Demo"],
-    drugClass: "قلب و عروق - استاتین (HMG-CoA Reductase Inhibitor)",
-    mechanismOfAction: "[محتوای آزمایشی] مهار رقابتی آنزیم HMG-CoA ردوکتاز در کبد و کاهش سنتز کلسترول LDL.",
-    standardAdultDoseText: "[داده آزمایشی غیربالینی] صرفاً جهت تست نمایش دوز استاندارد بزرگسالان.",
-    counselingPoints: "[آزمایشی] این رکورد صرفاً برای آزمون رابط کاربری AVANA Pocket است و توصیه درمانی نیست.",
-    status: "published",
-    aliases: [
-      { raw: "آتورواستاتین آزمایشی", lang: "fa", type: "generic_fa" },
-      { raw: "Atorvastatin Demo", lang: "en", type: "generic_en" },
-    ],
-  },
-  {
-    slug: `${DEMO_PREFIX}drug-amoxicillin-clavulanate`,
-    genericNameEn: "Amoxicillin/Clavulanate (Demo)",
-    genericNameFa: "آموکسی‌سیلین/کلاوولانات [آزمایشی]",
-    brandNames: ["Augmentin-Demo", "Co-Amoxiclave-Demo"],
-    drugClass: "بیماری‌های عفونی - پنی‌سیلین + مهارکننده بتالاکتاماز",
-    mechanismOfAction: "[محتوای آزمایشی] مهار سنتز دیواره سلولی باکتری همراه با مهار آنزیم بتالاکتاماز.",
-    standardAdultDoseText: "[داده آزمایشی غیربالینی] صرفاً جهت تست نمایش رژیم دارویی عفونی.",
-    counselingPoints: "[آزمایشی] توصیه آزمایشی برای بررسی UI؛ مصرف واقعی نیازمند تجویز پزشک است.",
-    status: "published",
-    aliases: [
-      { raw: "کوآموکسی کلاو آزمایشی", lang: "fa", type: "brand_fa" },
-      { raw: "Co-Amoxiclav Demo", lang: "en", type: "brand_en" },
-    ],
-  },
-  {
-    slug: `${DEMO_PREFIX}drug-levetiracetam`,
-    genericNameEn: "Levetiracetam (Demo)",
-    genericNameFa: "لوتیراستام [آزمایشی]",
-    brandNames: ["Keppra-Demo", "Levebel-Demo"],
-    drugClass: "نورولوژی - ضدتشنج (SV2A Modulator)",
-    mechanismOfAction: "[محتوای آزمایشی] اتصال به پروتئین وزیکولی SV2A و تعدیل رهایش نوروترنسمیترها.",
-    standardAdultDoseText: "[داده آزمایشی غیربالینی] صرفاً جهت تست سناریوهای نورولوژی.",
-    counselingPoints: "[آزمایشی] محتوای دمو برای ارزیابی چرخه عمر و حدنصاب داوری.",
-    status: "published",
-    aliases: [
-      { raw: "لوتیراستام آزمایشی", lang: "fa", type: "generic_fa" },
-      { raw: "Keppra Demo", lang: "en", type: "brand_en" },
-    ],
-  },
-  {
-    slug: `${DEMO_PREFIX}drug-metformin`,
-    genericNameEn: "Metformin (Demo)",
-    genericNameFa: "متفورمین [آزمایشی]",
-    brandNames: ["Glucophage-Demo"],
-    drugClass: "غدد - بیگوانید (Biguanide)",
-    mechanismOfAction: "[محتوای آزمایشی] کاهش گلوکونئوژنز کبدی و افزایش حساسیت محیطی به انسولین.",
-    standardAdultDoseText: "[داده آزمایشی غیربالینی] صرفاً جهت تست نمایش تنظیم دوز کلیوی و غدد.",
-    counselingPoints: "[آزمایشی] رکورد آزمایشی؛ جایگزین مشاوره پزشکی نیست.",
-    status: "published",
-    aliases: [
-      { raw: "متفورمین آزمایشی", lang: "fa", type: "generic_fa" },
-      { raw: "Glucophage Demo", lang: "en", type: "brand_en" },
-    ],
-  },
-  {
-    slug: `${DEMO_PREFIX}drug-omeprazole`,
-    genericNameEn: "Omeprazole (Demo)",
-    genericNameFa: "امپرازول [آزمایشی]",
-    brandNames: ["Losec-Demo"],
-    drugClass: "بیماری‌های داخلی - مهارکننده پمپ پروتون (PPI)",
-    mechanismOfAction: "[محتوای آزمایشی] مهار برگشت‌ناپذیر پمپ H+/K+ ATPase در سلول‌های جداری معده.",
-    standardAdultDoseText: "[داده آزمایشی غیربالینی] صرفاً جهت تست سناریوی داخلی و تداخلات.",
-    counselingPoints: "[آزمایشی] داده دمو جهت بررسی رابط کاربری.",
-    status: "published",
-    aliases: [
-      { raw: "امپرازول آزمایشی", lang: "fa", type: "generic_fa" },
-      { raw: "Omeprazole Demo", lang: "en", type: "generic_en" },
-    ],
-  },
-  {
-    slug: `${DEMO_PREFIX}drug-vancomycin`,
-    genericNameEn: "Vancomycin (Demo)",
-    genericNameFa: "وانکومایسین [آزمایشی]",
-    brandNames: ["Vancocin-Demo"],
-    drugClass: "داروسازی بالینی - گلیکوپپتید (TDM Required)",
-    mechanismOfAction: "[محتوای آزمایشی] اتصال به انتهای D-Ala-D-Ala و مهار ساخت پپتیدوگلیکان.",
-    standardAdultDoseText: "[داده آزمایشی غیربالینی] صرفاً جهت تست پایش درمانی دارویی (TDM).",
-    counselingPoints: "[آزمایشی] صرفاً برای آزمایش جریان کاری داروسازی بالینی در Pocket.",
-    status: "published",
-    aliases: [
-      { raw: "وانکومایسین آزمایشی", lang: "fa", type: "generic_fa" },
-      { raw: "Vancomycin TDM Demo", lang: "en", type: "generic_en" },
-    ],
-  },
-  {
-    slug: `${DEMO_PREFIX}drug-warfarin`,
-    genericNameEn: "Warfarin (Demo)",
-    genericNameFa: "وارفارین [آزمایشی]",
-    brandNames: ["Coumadin-Demo"],
-    drugClass: "ایمنی دارویی - ضدانعقاد خوراکی (Vitamin K Antagonist)",
-    mechanismOfAction: "[محتوای آزمایشی] مهار آنزیم VKORC1 و کاهش فاکتورهای انعقادی وابسته به ویتامین K.",
-    standardAdultDoseText: "[داده آزمایشی غیربالینی] صرفاً جهت تست سناریوهای Safety Override و Conflict.",
-    counselingPoints: "[آزمایشی] محتوای آزمایشی برای بررسی هشدارهای ایمنی دارویی.",
-    status: "published",
-    aliases: [
-      { raw: "وارفارین آزمایشی", lang: "fa", type: "generic_fa" },
-      { raw: "Warfarin Demo", lang: "en", type: "generic_en" },
-    ],
-  },
-  {
-    slug: `${DEMO_PREFIX}drug-propranolol`,
-    genericNameEn: "Propranolol (Demo)",
-    genericNameFa: "پروپرانولول [آزمایشی]",
-    brandNames: ["Inderal-Demo"],
-    drugClass: "فارماکولوژی - بتابلوکر غیراختصاصی",
-    mechanismOfAction: "[محتوای آزمایشی] آنتاگونیسم رقابتی گیرنده‌های بتا-۱ و بتا-۲ آدرنرژیک.",
-    standardAdultDoseText: "[داده آزمایشی غیربالینی] صرفاً جهت تست سناریوی فارماکولوژی.",
-    counselingPoints: "[آزمایشی] رکورد دمو برای بررسی جستجو و مصرف محتوا.",
-    status: "published",
-    aliases: [
-      { raw: "پروپرانولول آزمایشی", lang: "fa", type: "generic_fa" },
-      { raw: "Propranolol Demo", lang: "en", type: "generic_en" },
-    ],
-  },
-];
-
-interface DiseaseSeed {
-  slug: string;
-  titleEn: string;
-  titleFa: string;
-  icd10Code: string;
-  definition: string;
-  clinicalPearls: string;
-  status: "published" | "draft";
-}
-
-const DEMO_DISEASES: readonly DiseaseSeed[] = [
-  {
-    slug: `${DEMO_PREFIX}disease-hypertension`,
-    titleEn: "Essential Hypertension (Demo)",
-    titleFa: "پرفشاری خون اولیه [آزمایشی]",
-    icd10Code: "I10-DEMO",
-    definition: "[محتوای آزمایشی] افزایش پایدار فشار خون شریانی بدون علت ثانویه مشخص، جهت تست ماژول قلب و عروق.",
-    clinicalPearls: "[آزمایشی] این صفحه برای آزمایش نمایش بیماری‌ها و ارتباط با داروها ساخته شده است.",
-    status: "published",
-  },
-  {
-    slug: `${DEMO_PREFIX}disease-cap`,
-    titleEn: "Community-Acquired Pneumonia (Demo)",
-    titleFa: "پنومونی اکتسابی از جامعه [آزمایشی]",
-    icd10Code: "J18.9-DEMO",
-    definition: "[محتوای آزمایشی] عفونت حاد پارانشیم ریه خارج از محیط بیمارستان، جهت تست ماژول بیماری‌های عفونی.",
-    clinicalPearls: "[آزمایشی] صرفاً برای آزمایش رابط کاربری AVANA Pocket.",
-    status: "published",
-  },
-  {
-    slug: `${DEMO_PREFIX}disease-epilepsy`,
-    titleEn: "Focal Epilepsy (Demo)",
-    titleFa: "صرع کانونی [آزمایشی]",
-    icd10Code: "G40.2-DEMO",
-    definition: "[محتوای آزمایشی] اختلال تشنجی با منشأ کانونی در قشر مغز، جهت تست ماژول نورولوژی.",
-    clinicalPearls: "[آزمایشی] داده آزمایشی غیربالینی.",
-    status: "published",
-  },
-  {
-    slug: `${DEMO_PREFIX}disease-t2dm`,
-    titleEn: "Type 2 Diabetes Mellitus (Demo)",
-    titleFa: "دیابت ملیتوس نوع ۲ [آزمایشی]",
-    icd10Code: "E11-DEMO",
-    definition: "[محتوای آزمایشی] اختلال متابولیک مزمن با مقاومت به انسولین، جهت تست ماژول غدد.",
-    clinicalPearls: "[آزمایشی] داده دمو جهت بررسی تاریخ اعتبار و انقضای محتوا.",
-    status: "published",
-  },
-  {
-    slug: `${DEMO_PREFIX}disease-gerd`,
-    titleEn: "Gastroesophageal Reflux Disease (Demo)",
-    titleFa: "ریفلاکس معدی-مروی [آزمایشی]",
-    icd10Code: "K21-DEMO",
-    definition: "[محتوای آزمایشی] برگشت محتویات اسیدی معده به مری، جهت تست ماژول بیماری‌های داخلی.",
-    clinicalPearls: "[آزمایشی] داده دمو؛ نباید به عنوان توصیه پزشکی تلقی شود.",
-    status: "published",
-  },
-];
-
-interface TreatmentSeed {
-  slug: string;
-  titleEn: string;
-  titleFa: string;
-  treatmentType: string;
-  pharmacologicalStrategy: string;
-  efficacyMonitoring: string;
-  safetyMonitoring: string;
-  status: "published" | "draft";
-}
-
-const DEMO_TREATMENTS: readonly TreatmentSeed[] = [
-  {
-    slug: `${DEMO_PREFIX}treatment-htn-firstline`,
-    titleEn: "First-Line Hypertension Protocol (Demo)",
-    titleFa: "پروتکل آزمایشی کنترل فشار خون [آزمایشی]",
-    treatmentType: "pharmacological",
-    pharmacologicalStrategy: "[محتوای آزمایشی] استراتژی نمونه برای آزمایش نمایش پروتکل درمانی قلب و عروق.",
-    efficacyMonitoring: "[آزمایشی] پایش دوره‌ای شاخص‌های آزمایشی.",
-    safetyMonitoring: "[آزمایشی] بررسی الکترولیت‌ها و عوارض نمونه.",
-    status: "published",
-  },
-  {
-    slug: `${DEMO_PREFIX}treatment-t2dm-metformin`,
-    titleEn: "Metformin Initiation Protocol (Demo)",
-    titleFa: "پروتکل آزمایشی شروع درمان متفورمین [آزمایشی]",
-    treatmentType: "pharmacological",
-    pharmacologicalStrategy: "[محتوای آزمایشی] الگوی نمونه برای تست ماژول غدد و تنظیم دوز.",
-    efficacyMonitoring: "[آزمایشی] ارزیابی شاخص‌های متابولیک آزمایشی.",
-    safetyMonitoring: "[آزمایشی] پایش عملکرد کلیه در سناریوی دمو.",
-    status: "published",
-  },
-  {
-    slug: `${DEMO_PREFIX}treatment-vancomycin-tdm`,
-    titleEn: "Vancomycin TDM Protocol (Demo)",
-    titleFa: "پروتکل آزمایشی پایش درمانی وانکومایسین [آزمایشی]",
-    treatmentType: "pharmacological",
-    pharmacologicalStrategy: "[محتوای آزمایشی] الگوی نمونه برای تست داروسازی بالینی و حدنصاب دو داور.",
-    efficacyMonitoring: "[آزمایشی] پایش غلظت سرمی در محیط دمو.",
-    safetyMonitoring: "[آزمایشی] پایش عملکرد کلیوی در سناریوی آزمایشی.",
-    status: "published",
-  },
-  {
-    slug: `${DEMO_PREFIX}treatment-warfarin-monitoring`,
-    titleEn: "Warfarin Safety & INR Monitoring (Demo)",
-    titleFa: "پروتکل آزمایشی پایش ایمنی وارفارین [آزمایشی]",
-    treatmentType: "pharmacological",
-    pharmacologicalStrategy: "[محتوای آزمایشی] سناریوی نمونه جهت تست Safety Override در سطح Aggregate.",
-    efficacyMonitoring: "[آزمایشی] پایش آزمایشی INR.",
-    safetyMonitoring: "[آزمایشی] بررسی علائم خونریزی در سناریوی تست.",
-    status: "published",
-  },
-];
-
-interface EmergencySeed {
-  slug: string;
-  titleEn: string;
-  titleFa: string;
-  conditionType: string;
-  immediateTriageGuidance: string;
-  referralAndEscalationCriteria: string;
-  status: "published" | "draft";
-}
-
-const DEMO_EMERGENCIES: readonly EmergencySeed[] = [
-  {
-    slug: `${DEMO_PREFIX}emergency-anaphylaxis`,
-    titleEn: "Anaphylaxis Triage (Demo)",
-    titleFa: "شوک آنافیلاکسی [آزمایشی]",
-    conditionType: "allergic_emergency",
-    immediateTriageGuidance: "[محتوای آزمایشی غیربالینی] سناریوی دمو برای تست حداقل حدنصاب ۲ داور در ستون اورژانس.",
-    referralAndEscalationCriteria: "[آزمایشی] صرفاً جهت بررسی رفتار UI در اورژانس‌ها.",
-    status: "published",
-  },
-  {
-    slug: `${DEMO_PREFIX}emergency-status-epilepticus`,
-    titleEn: "Status Epilepticus Triage (Demo)",
-    titleFa: "صرع پایدار [آزمایشی]",
-    conditionType: "neurological_emergency",
-    immediateTriageGuidance: "[محتوای آزمایشی غیربالینی] سناریوی دمو برای تست نورولوژی و اورژانس.",
-    referralAndEscalationCriteria: "[آزمایشی] صرفاً جهت آزمایش نمایش کارت اورژانس در Pocket.",
-    status: "published",
-  },
-  {
-    slug: `${DEMO_PREFIX}emergency-hypoglycemia`,
-    titleEn: "Severe Hypoglycemia Triage (Demo)",
-    titleFa: "هیپوگلیسمی شدید [آزمایشی]",
-    conditionType: "metabolic_emergency",
-    immediateTriageGuidance: "[محتوای آزمایشی غیربالینی] سناریوی دمو برای تست غدد و اورژانس.",
-    referralAndEscalationCriteria: "[آزمایشی] داده آزمایشی؛ توصیه پزشکی واقعی نیست.",
-    status: "published",
-  },
-];
-
 type PillarKind = "drug" | "disease" | "treatment" | "emergency";
 
 interface AssertionScenarioSpec {
@@ -571,7 +294,7 @@ const SCENARIO_SPECS: readonly AssertionScenarioSpec[] = [
     scenarioId: "POCKET-DEMO-003",
     assertionKey: `${DEMO_PREFIX}003-draft-propranolol`,
     pillarType: "drug",
-    pillarSlug: `${DEMO_PREFIX}drug-propranolol`,
+    pillarSlug: `${DEMO_PREFIX}drug-metoprolol`,
     assertionType: "mechanism_of_action",
     statementText: "[آزمایشی POCKET-DEMO-003] پیش‌نویس مکانیسم اثر پروپرانولول در فارماکولوژی.",
     validUntilOffsetDays: 365,
@@ -583,7 +306,7 @@ const SCENARIO_SPECS: readonly AssertionScenarioSpec[] = [
     scenarioId: "POCKET-DEMO-004",
     assertionKey: `${DEMO_PREFIX}004-in-review-amox`,
     pillarType: "drug",
-    pillarSlug: `${DEMO_PREFIX}drug-amoxicillin-clavulanate`,
+    pillarSlug: `${DEMO_PREFIX}drug-amoxicillin`,
     assertionType: "dosing",
     statementText: "[آزمایشی POCKET-DEMO-004] دوز آزمایشی آموکسی‌سیلین/کلاوولانات در انتظار داوری اولیه (in_review).",
     validUntilOffsetDays: 365,
@@ -615,7 +338,7 @@ const SCENARIO_SPECS: readonly AssertionScenarioSpec[] = [
     scenarioId: "POCKET-DEMO-007",
     assertionKey: `${DEMO_PREFIX}007-reviewed-cap`,
     pillarType: "disease",
-    pillarSlug: `${DEMO_PREFIX}disease-cap`,
+    pillarSlug: `${DEMO_PREFIX}disease-community-acquired-pneumonia`,
     assertionType: "general_info",
     statementText: "[آزمایشی POCKET-DEMO-007] پنومونی اکتسابی از جامعه تاییدشده در مرور اولیه (reviewed)، منتظر تایید بالینی.",
     validUntilOffsetDays: 365,
@@ -699,7 +422,7 @@ const SCENARIO_SPECS: readonly AssertionScenarioSpec[] = [
     scenarioId: "POCKET-DEMO-015",
     assertionKey: `${DEMO_PREFIX}015-pub-amox-dosing`,
     pillarType: "drug",
-    pillarSlug: `${DEMO_PREFIX}drug-amoxicillin-clavulanate`,
+    pillarSlug: `${DEMO_PREFIX}drug-amoxicillin`,
     assertionType: "dosing",
     statementText: "[آزمایشی POCKET-DEMO-015] رژیم نمونه آموکسی‌سیلین/کلاوولانات در بیماری‌های عفونی (منتشرشده با ۲ تایید معتبر).",
     validUntilOffsetDays: 365,
@@ -749,7 +472,7 @@ const SCENARIO_SPECS: readonly AssertionScenarioSpec[] = [
     scenarioId: "POCKET-DEMO-020",
     assertionKey: `${DEMO_PREFIX}020-pub-propranolol-moa`,
     pillarType: "drug",
-    pillarSlug: `${DEMO_PREFIX}drug-propranolol`,
+    pillarSlug: `${DEMO_PREFIX}drug-metoprolol`,
     assertionType: "mechanism_of_action",
     statementText: "[آزمایشی POCKET-DEMO-020] مکانیسم اثر پروپرانولول در فارماکولوژی (منتشرشده و معتبر).",
     validUntilOffsetDays: 365,
@@ -779,7 +502,7 @@ const SCENARIO_SPECS: readonly AssertionScenarioSpec[] = [
     scenarioId: "POCKET-DEMO-023",
     assertionKey: `${DEMO_PREFIX}023-pub-treatment-vanco`,
     pillarType: "treatment",
-    pillarSlug: `${DEMO_PREFIX}treatment-vancomycin-tdm`,
+    pillarSlug: `${DEMO_PREFIX}treatment-cap-inpatient`,
     assertionType: "dosing_rule",
     statementText: "[آزمایشی POCKET-DEMO-023] پروتکل درمانی پایش وانکومایسین (منتشرشده با ۲ تایید معتبر).",
     validUntilOffsetDays: 365,
@@ -791,7 +514,7 @@ const SCENARIO_SPECS: readonly AssertionScenarioSpec[] = [
     scenarioId: "POCKET-DEMO-024",
     assertionKey: `${DEMO_PREFIX}024-pub-near-expiry`,
     pillarType: "disease",
-    pillarSlug: `${DEMO_PREFIX}disease-t2dm`,
+    pillarSlug: `${DEMO_PREFIX}disease-diabetes-type2`,
     assertionType: "general_info",
     statementText: "[آزمایشی POCKET-DEMO-024] محتوای منتشرشده دیابت نوع ۲ نزدیک به تاریخ انقضا (۱۰ روز آینده).",
     validUntilOffsetDays: 10,
@@ -801,7 +524,7 @@ const SCENARIO_SPECS: readonly AssertionScenarioSpec[] = [
     scenarioId: "POCKET-DEMO-025",
     assertionKey: `${DEMO_PREFIX}025-pub-expired-date`,
     pillarType: "disease",
-    pillarSlug: `${DEMO_PREFIX}disease-cap`,
+    pillarSlug: `${DEMO_PREFIX}disease-community-acquired-pneumonia`,
     assertionType: "general_info",
     statementText: "[آزمایشی POCKET-DEMO-025] محتوای منتشرشده پنومونی با تاریخ اعتبار منقضی‌شده (۱۵ روز قبل) - وضعیت DB همچنان published است.",
     validUntilOffsetDays: -15,
@@ -811,7 +534,7 @@ const SCENARIO_SPECS: readonly AssertionScenarioSpec[] = [
     scenarioId: "POCKET-DEMO-026",
     assertionKey: `${DEMO_PREFIX}026-pub-needs-reeval`,
     pillarType: "treatment",
-    pillarSlug: `${DEMO_PREFIX}treatment-t2dm-metformin`,
+    pillarSlug: `${DEMO_PREFIX}treatment-dm2-firstline`,
     assertionType: "dosing_rule",
     statementText: "[آزمایشی POCKET-DEMO-026] محتوای منتشرشده پروتکل متفورمین نیازمند بازبینی دوره‌ای (۵ روز تا سررسید اعتبار).",
     validUntilOffsetDays: 5,
@@ -833,7 +556,7 @@ const SCENARIO_SPECS: readonly AssertionScenarioSpec[] = [
     scenarioId: "POCKET-DEMO-028",
     assertionKey: `${DEMO_PREFIX}028-pub-override-cleared`,
     pillarType: "drug",
-    pillarSlug: `${DEMO_PREFIX}drug-propranolol`,
+    pillarSlug: `${DEMO_PREFIX}drug-metoprolol`,
     assertionType: "safety_warning",
     statementText: "[آزمایشی POCKET-DEMO-028] هشدار ایمنی پروپرانولول دارای Safety Override غیرفعال‌شده (cleared) که مجدداً در دسترس مصرف‌کننده است.",
     validUntilOffsetDays: 365,
@@ -843,7 +566,7 @@ const SCENARIO_SPECS: readonly AssertionScenarioSpec[] = [
     scenarioId: "POCKET-DEMO-029",
     assertionKey: `${DEMO_PREFIX}029-pub-override-history`,
     pillarType: "treatment",
-    pillarSlug: `${DEMO_PREFIX}treatment-warfarin-monitoring`,
+    pillarSlug: `${DEMO_PREFIX}treatment-afib-stroke-prevention`,
     assertionType: "safety_warning",
     statementText: "[آزمایشی POCKET-DEMO-029] پروتکل ایمنی وارفارین دارای تاریخچه چندمرحله‌ای Safety Override (فعال -> رفع -> فعال مجدد).",
     validUntilOffsetDays: 365,
@@ -1082,38 +805,78 @@ async function ensureReviewerCredentials(
   }
 }
 
-async function ensureDemoSource(db: DbClient): Promise<string> {
-  const code = `${DEMO_PREFIX}src-clinical-ref`;
+async function ensureDemoSources(db: DbClient): Promise<Map<string, string>> {
+  const sourceMap = new Map<string, string>();
+  for (const src of DEMO_SOURCES) {
+    const existing = await db
+      .select({ id: schema.pocketSources.id })
+      .from(schema.pocketSources)
+      .where(eq(schema.pocketSources.code, src.code))
+      .limit(1);
+
+    if (existing.length > 0 && existing[0]) {
+      sourceMap.set(src.code, existing[0].id);
+      continue;
+    }
+
+    const [inserted] = await db
+      .insert(schema.pocketSources)
+      .values({
+        code: src.code,
+        title: src.title,
+        publisher: src.publisher,
+        sourceType: src.sourceType,
+        editionOrVersion: src.editionOrVersion,
+        publicationDate: src.publicationDate,
+        validUntilDate: daysFromTodayIsoDate(730),
+        doi: null,
+        canonicalUrl: null,
+        licenseType: src.licenseType,
+        reproductionAllowed: false,
+        displayScope: "citation_pointer_only",
+        storageScope: "metadata_only",
+        auditStatus: src.auditStatus,
+      })
+      .returning({ id: schema.pocketSources.id });
+
+    if (!inserted) throw new Error(`Failed to insert demo pocket_source ${src.code}`);
+    sourceMap.set(src.code, inserted.id);
+  }
+  return sourceMap;
+}
+
+async function ensureSearchAlias(
+  db: DbClient,
+  target: { drugId?: string; diseaseId?: string; emergencyId?: string },
+  rawAlias: string,
+  aliasType: string,
+  language: "en" | "fa",
+  priorityWeight = 100,
+): Promise<void> {
+  const norm = rawAlias.trim().toLowerCase();
+  if (!norm) return;
+  const fkCond = target.drugId
+    ? eq(schema.pocketSearchAliases.drugId, target.drugId)
+    : target.diseaseId
+      ? eq(schema.pocketSearchAliases.diseaseId, target.diseaseId)
+      : eq(schema.pocketSearchAliases.emergencyId, target.emergencyId!);
+
   const existing = await db
-    .select({ id: schema.pocketSources.id })
-    .from(schema.pocketSources)
-    .where(eq(schema.pocketSources.code, code))
+    .select({ id: schema.pocketSearchAliases.id })
+    .from(schema.pocketSearchAliases)
+    .where(and(fkCond, eq(schema.pocketSearchAliases.normalizedAlias, norm)))
     .limit(1);
 
-  if (existing.length > 0 && existing[0]) {
-    return existing[0].id;
+  if (existing.length === 0) {
+    await db.insert(schema.pocketSearchAliases).values({
+      ...target,
+      rawAlias,
+      normalizedAlias: norm,
+      aliasType,
+      language,
+      priorityWeight,
+    });
   }
-
-  const [inserted] = await db
-    .insert(schema.pocketSources)
-    .values({
-      code,
-      title: "[DEMO] مرجع آزمایشی فارماکوتراپی و راهنمای بالینی AVANA",
-      publisher: "AVANA Demo Editorial Board",
-      sourceType: "clinical_guideline",
-      editionOrVersion: "Demo-2026.1",
-      publicationDate: "2026-01-01",
-      validUntilDate: daysFromTodayIsoDate(730),
-      licenseType: "open_demo",
-      reproductionAllowed: true,
-      displayScope: "citation_pointer_only",
-      storageScope: "metadata_only",
-      auditStatus: "approved",
-    })
-    .returning({ id: schema.pocketSources.id });
-
-  if (!inserted) throw new Error("Failed to insert demo pocket_source");
-  return inserted.id;
 }
 
 async function ensureDemoPillars(db: DbClient): Promise<{
@@ -1148,7 +911,10 @@ async function ensureDemoPillars(db: DbClient): Promise<{
           drugClass: d.drugClass,
           mechanismOfAction: d.mechanismOfAction,
           standardAdultDoseText: d.standardAdultDoseText,
+          pediatricDoseText: d.pediatricDoseText,
+          therapeuticMonitoringText: d.therapeuticMonitoringText,
           counselingPoints: d.counselingPoints,
+          toxicityAndOverdoseText: d.toxicityAndOverdoseText,
           organizationId: DEMO_ORG_ID,
           status: d.status,
           publishedAt: d.status === "published" ? new Date() : null,
@@ -1160,27 +926,7 @@ async function ensureDemoPillars(db: DbClient): Promise<{
     drugs.set(d.slug, drugId);
 
     for (const alias of d.aliases) {
-      const norm = alias.raw.trim().toLowerCase();
-      const existingAlias = await db
-        .select({ id: schema.pocketSearchAliases.id })
-        .from(schema.pocketSearchAliases)
-        .where(
-          and(
-            eq(schema.pocketSearchAliases.drugId, drugId),
-            eq(schema.pocketSearchAliases.normalizedAlias, norm),
-          ),
-        )
-        .limit(1);
-      if (existingAlias.length === 0) {
-        await db.insert(schema.pocketSearchAliases).values({
-          drugId,
-          rawAlias: alias.raw,
-          normalizedAlias: norm,
-          aliasType: alias.type,
-          language: alias.lang,
-          priorityWeight: 100,
-        });
-      }
+      await ensureSearchAlias(db, { drugId }, alias.raw, alias.type, alias.lang, 100);
     }
   }
 
@@ -1190,8 +936,9 @@ async function ensureDemoPillars(db: DbClient): Promise<{
       .from(schema.pocketDiseases)
       .where(eq(schema.pocketDiseases.slug, dis.slug))
       .limit(1);
+    let diseaseId: string;
     if (existing.length > 0 && existing[0]) {
-      diseases.set(dis.slug, existing[0].id);
+      diseaseId = existing[0].id;
     } else {
       const [ins] = await db
         .insert(schema.pocketDiseases)
@@ -1201,6 +948,9 @@ async function ensureDemoPillars(db: DbClient): Promise<{
           titleFa: dis.titleFa,
           icd10Code: dis.icd10Code,
           definition: dis.definition,
+          etiology: dis.etiology,
+          pathophysiology: dis.pathophysiology,
+          prognosis: dis.prognosis,
           clinicalPearls: dis.clinicalPearls,
           organizationId: DEMO_ORG_ID,
           status: dis.status,
@@ -1208,8 +958,12 @@ async function ensureDemoPillars(db: DbClient): Promise<{
         })
         .returning({ id: schema.pocketDiseases.id });
       if (!ins) throw new Error(`Failed to insert disease ${dis.slug}`);
-      diseases.set(dis.slug, ins.id);
+      diseaseId = ins.id;
     }
+    diseases.set(dis.slug, diseaseId);
+    await ensureSearchAlias(db, { diseaseId }, dis.titleEn, "title_en", "en", 100);
+    await ensureSearchAlias(db, { diseaseId }, dis.titleFa, "title_fa", "fa", 100);
+    await ensureSearchAlias(db, { diseaseId }, dis.icd10Code, "icd10", "en", 80);
   }
 
   for (const tr of DEMO_TREATMENTS) {
@@ -1228,9 +982,11 @@ async function ensureDemoPillars(db: DbClient): Promise<{
           titleEn: tr.titleEn,
           titleFa: tr.titleFa,
           treatmentType: tr.treatmentType,
+          nonPharmacologicalApproach: tr.nonPharmacologicalApproach,
           pharmacologicalStrategy: tr.pharmacologicalStrategy,
           efficacyMonitoring: tr.efficacyMonitoring,
           safetyMonitoring: tr.safetyMonitoring,
+          guidelineSummary: tr.guidelineSummary,
           organizationId: DEMO_ORG_ID,
           status: tr.status,
           publishedAt: tr.status === "published" ? new Date() : null,
@@ -1247,8 +1003,9 @@ async function ensureDemoPillars(db: DbClient): Promise<{
       .from(schema.pocketEmergencies)
       .where(eq(schema.pocketEmergencies.slug, em.slug))
       .limit(1);
+    let emergencyId: string;
     if (existing.length > 0 && existing[0]) {
-      emergencies.set(em.slug, existing[0].id);
+      emergencyId = existing[0].id;
     } else {
       const [ins] = await db
         .insert(schema.pocketEmergencies)
@@ -1265,8 +1022,11 @@ async function ensureDemoPillars(db: DbClient): Promise<{
         })
         .returning({ id: schema.pocketEmergencies.id });
       if (!ins) throw new Error(`Failed to insert emergency ${em.slug}`);
-      emergencies.set(em.slug, ins.id);
+      emergencyId = ins.id;
     }
+    emergencies.set(em.slug, emergencyId);
+    await ensureSearchAlias(db, { emergencyId }, em.titleEn, "title_en", "en", 100);
+    await ensureSearchAlias(db, { emergencyId }, em.titleFa, "title_fa", "fa", 100);
   }
 
   return { drugs, diseases, treatments, emergencies };
@@ -1315,7 +1075,8 @@ async function runSeed(): Promise<void> {
     const revPostPub = users.get("reviewerPostPubExpired")!;
 
     await ensureReviewerCredentials(db, reviewerService, admin.actor, users);
-    const sourceId = await ensureDemoSource(db);
+    const sourceMap = await ensureDemoSources(db);
+    const sourceId = sourceMap.get("pocket-demo-src-clinical-ref")!;
     const pillars = await ensureDemoPillars(db);
 
     // Ensure a demo release record for tagging if needed
@@ -1437,9 +1198,9 @@ async function runSeed(): Promise<void> {
         sourceId,
         locationReference: `Demo Ref ${spec.scenarioId}`,
         accessedAt: daysFromTodayIsoDate(0),
-        evidenceGrade: "A",
+        evidenceGrade: spec.scenarioId === "POCKET-DEMO-025" ? "C" : "A",
         verifiedByUserId: rev1.id,
-        status: "draft",
+        status: spec.targetOutcome.startsWith("published_") ? "published" : "draft",
       });
 
       createdAssertionIds.set(spec.scenarioId, draft.id);
@@ -1617,54 +1378,530 @@ async function runSeed(): Promise<void> {
       .set({ licenseExpiresAt: daysFromTodayDate(-5) })
       .where(eq(schema.pocketClinicalReviewerCredentials.userId, revPostPub.id));
 
-    // Create sample clinical links & interactions (idempotent)
-    const atorvaId = pillars.drugs.get(`${DEMO_PREFIX}drug-atorvastatin`);
-    const warfarinId = pillars.drugs.get(`${DEMO_PREFIX}drug-warfarin`);
-    const htnId = pillars.diseases.get(`${DEMO_PREFIX}disease-hypertension`);
-    const htnTreatId = pillars.treatments.get(`${DEMO_PREFIX}treatment-htn-firstline`);
-    const pubAtorvaAssertionId = createdAssertionIds.get("POCKET-DEMO-013");
+    // Helper for idempotent creation & publication of clinical assertions via real domain services
+    const sourceIdsList = [...sourceMap.values()];
+    let srcCursor = 0;
+    const nextSourcePair = (): [string, string] => {
+      const s1 = sourceIdsList[srcCursor % sourceIdsList.length]!;
+      const s2 = sourceIdsList[(srcCursor + 1) % sourceIdsList.length]!;
+      srcCursor += 1;
+      return [s1, s2];
+    };
 
-    if (atorvaId && htnId) {
+    async function ensurePublishedAssertion(params: {
+      assertionKey: string;
+      pillarFk: {
+        drugId?: string | null;
+        diseaseId?: string | null;
+        treatmentId?: string | null;
+        emergencyId?: string | null;
+      };
+      assertionType: string;
+      statementText: string;
+      evidenceGrade?: string;
+      multiSource?: boolean;
+    }): Promise<string> {
+      const existing = await db
+        .select({ id: schema.pocketScientificAssertions.id })
+        .from(schema.pocketScientificAssertions)
+        .where(eq(schema.pocketScientificAssertions.assertionKey, params.assertionKey))
+        .limit(1);
+
+      if (existing.length > 0 && existing[0]) {
+        return existing[0].id;
+      }
+
+      const draft = await assertionReviewService.createDraftAssertion(rev1.actor, {
+        ...params.pillarFk,
+        assertionType: params.assertionType,
+        assertionKey: params.assertionKey,
+        statementText: params.statementText,
+        validUntilDate: daysFromTodayIsoDate(365),
+      });
+
+      const [s1, s2] = nextSourcePair();
+      await db.insert(schema.pocketAssertionCitations).values({
+        assertionId: draft.id,
+        sourceId: s1,
+        locationReference: `Synthetic Sec ${params.assertionKey}`,
+        accessedAt: daysFromTodayIsoDate(0),
+        evidenceGrade: params.evidenceGrade ?? "A",
+        verifiedByUserId: rev1.id,
+        status: "published",
+      });
+      if (params.multiSource) {
+        await db.insert(schema.pocketAssertionCitations).values({
+          assertionId: draft.id,
+          sourceId: s2,
+          locationReference: `Synthetic Corroboration ${params.assertionKey}`,
+          accessedAt: daysFromTodayIsoDate(0),
+          evidenceGrade: "B",
+          verifiedByUserId: rev2.id,
+          status: "published",
+        });
+      }
+
+      await assertionReviewService.submitForReview(rev1.actor, {
+        assertionId: draft.id,
+        notes: `ارسال خودکار ${params.assertionKey}`,
+      });
+      await assertionReviewService.recordReviewDecision(rev2.actor, {
+        assertionId: draft.id,
+        decision: "approve",
+        notes: `تایید مرور ${params.assertionKey}`,
+      });
+      await verificationService.verifyAssertion(rev1.actor, {
+        assertionId: draft.id,
+        clinicalReviewNotes: `تایید بالینی ۱ (${params.assertionKey})`,
+      });
+      await verificationService.verifyAssertion(rev2.actor, {
+        assertionId: draft.id,
+        clinicalReviewNotes: `تایید بالینی ۲ (${params.assertionKey})`,
+      });
+      await publishingService.publishAssertion(admin.actor, {
+        assertionId: draft.id,
+        notes: `انتشار محیط آزمایشی لوکال (${params.assertionKey})`,
+      });
+
+      assertionsCreated += 1;
+      return draft.id;
+    }
+
+    // 1. Seed full assertion-backed Drug Monographs (MOA, Dosing + Renal/Hepatic, Safety, Monitoring, Counseling, Toxicity)
+    const drugDosingAssertionMap = new Map<string, string>();
+    for (const d of DEMO_DRUGS) {
+      const drugId = pillars.drugs.get(d.slug);
+      if (!drugId || d.status !== "published") continue;
+
+      const shortSlug = d.slug.replace(`${DEMO_PREFIX}drug-`, "");
+      await ensurePublishedAssertion({
+        assertionKey: `${DEMO_PREFIX}drug-${shortSlug}-moa`,
+        pillarFk: { drugId },
+        assertionType: "mechanism_of_action",
+        statementText: `${d.mechanismOfAction}`,
+      });
+
+      const dosingAssertionId = await ensurePublishedAssertion({
+        assertionKey: `${DEMO_PREFIX}drug-${shortSlug}-dosing`,
+        pillarFk: { drugId },
+        assertionType: "dosing_rule",
+        statementText: `دوز بزرگسالان: ${d.standardAdultDoseText}`,
+        multiSource: true,
+      });
+      drugDosingAssertionMap.set(d.slug, dosingAssertionId);
+
+      const safetyAssertionId = await ensurePublishedAssertion({
+        assertionKey: `${DEMO_PREFIX}drug-${shortSlug}-safety`,
+        pillarFk: { drugId },
+        assertionType: "safety_warning",
+        statementText: `موارد منع مصرف و هشدارهای ایمنی ${d.genericNameFa}: ${d.safetyProfiles.map((s) => s.clinicalTerm).join("؛ ")}.`,
+      });
+
+      await ensurePublishedAssertion({
+        assertionKey: `${DEMO_PREFIX}drug-${shortSlug}-monitoring`,
+        pillarFk: { drugId },
+        assertionType: "therapeutic_monitoring",
+        statementText: `پایش درمانی: ${d.therapeuticMonitoringText}`,
+      });
+
+      await ensurePublishedAssertion({
+        assertionKey: `${DEMO_PREFIX}drug-${shortSlug}-counseling`,
+        pillarFk: { drugId },
+        assertionType: "counseling_points",
+        statementText: `نکات مشاوره‌ای بیمار: ${d.counselingPoints}`,
+      });
+
+      await ensurePublishedAssertion({
+        assertionKey: `${DEMO_PREFIX}drug-${shortSlug}-toxicity`,
+        pillarFk: { drugId },
+        assertionType: "toxicity_overdose",
+        statementText: `مسمومیت و مصرف بیش‌ازحد: ${d.toxicityAndOverdoseText}`,
+      });
+
+      // Dosing Rules + Renal + Hepatic (idempotent per drugId)
+      const existingDosing = await db
+        .select({ id: schema.pocketDrugDosingRules.id })
+        .from(schema.pocketDrugDosingRules)
+        .where(eq(schema.pocketDrugDosingRules.drugId, drugId))
+        .limit(1);
+
+      if (existingDosing.length === 0) {
+        const [dosingRow] = await db
+          .insert(schema.pocketDrugDosingRules)
+          .values({
+            drugId,
+            assertionId: dosingAssertionId,
+            regimenStage: d.dosing.regimenStage,
+            administrationModality: d.dosing.administrationModality,
+            dosingBasis: d.dosing.dosingBasis,
+            doseAmountMin: d.dosing.doseAmountMin,
+            doseAmountMax: d.dosing.doseAmountMax,
+            doseUnit: d.dosing.doseUnit,
+            route: d.dosing.route,
+            frequency: d.dosing.frequency,
+            maxSingleDoseAmount: d.dosing.maxSingleDoseAmount,
+            maxDailyDoseAmount: d.dosing.maxDailyDoseAmount,
+            populationTier: d.dosing.populationTier,
+            pregnancyTrimester: d.dosing.pregnancyTrimester,
+            lactationCompatibility: d.dosing.lactationCompatibility,
+            instructionsPersian: d.dosing.instructionsPersian,
+            status: "published",
+          })
+          .returning({ id: schema.pocketDrugDosingRules.id });
+
+        if (dosingRow && d.renal) {
+          await db
+            .insert(schema.pocketDrugRenalAdjustments)
+            .values({
+              dosingRuleId: dosingRow.id,
+              drugId,
+              assertionId: dosingAssertionId,
+              metricType: d.renal.metricType,
+              tierMinMlMin: d.renal.tierMinMlMin,
+              tierMaxMlMin: d.renal.tierMaxMlMin,
+              dialysisSetting: d.renal.dialysisSetting,
+              adjustmentType: d.renal.adjustmentType,
+              adjustedDoseAmount: d.renal.adjustedDoseAmount,
+              adjustedDoseUnit: d.renal.adjustedDoseUnit,
+              adjustedFrequency: d.renal.adjustedFrequency,
+              percentageOfNormalDose: d.renal.percentageOfNormalDose,
+              clinicalGuidancePersian: d.renal.clinicalGuidancePersian,
+              status: "published",
+            })
+            .onConflictDoNothing();
+        }
+
+        if (dosingRow && d.hepatic) {
+          await db
+            .insert(schema.pocketDrugHepaticAdjustments)
+            .values({
+              dosingRuleId: dosingRow.id,
+              drugId,
+              assertionId: dosingAssertionId,
+              childPughClass: d.hepatic.childPughClass,
+              adjustmentAction: d.hepatic.adjustmentAction,
+              percentageDoseReduction: d.hepatic.percentageDoseReduction,
+              clinicalGuidancePersian: d.hepatic.clinicalGuidancePersian,
+              status: "published",
+            })
+            .onConflictDoNothing();
+        }
+      }
+
+      // Safety Profiles (idempotent per drugId)
+      const existingSafety = await db
+        .select({ id: schema.pocketDrugSafetyProfiles.id })
+        .from(schema.pocketDrugSafetyProfiles)
+        .where(eq(schema.pocketDrugSafetyProfiles.drugId, drugId))
+        .limit(1);
+
+      if (existingSafety.length === 0) {
+        for (const sp of d.safetyProfiles) {
+          await db.insert(schema.pocketDrugSafetyProfiles).values({
+            drugId,
+            assertionId: safetyAssertionId,
+            profileType: sp.profileType,
+            clinicalTerm: sp.clinicalTerm,
+            severity: sp.severity,
+            incidencePercentageMin: sp.incidencePercentageMin ?? null,
+            incidencePercentageMax: sp.incidencePercentageMax ?? null,
+            clinicalManagementNotes: sp.clinicalManagementNotes,
+            status: "published",
+          });
+        }
+      }
+    }
+
+    // 2. Seed assertion-backed Disease sections
+    for (const dis of DEMO_DISEASES) {
+      const diseaseId = pillars.diseases.get(dis.slug);
+      if (!diseaseId || dis.status !== "published") continue;
+      const shortSlug = dis.slug.replace(`${DEMO_PREFIX}disease-`, "");
+
+      await ensurePublishedAssertion({
+        assertionKey: `${DEMO_PREFIX}dis-${shortSlug}-def`,
+        pillarFk: { diseaseId },
+        assertionType: "general_info",
+        statementText: `${dis.titleFa} (${dis.icd10Code}): ${dis.definition}`,
+        multiSource: true,
+      });
+      await ensurePublishedAssertion({
+        assertionKey: `${DEMO_PREFIX}dis-${shortSlug}-patho`,
+        pillarFk: { diseaseId },
+        assertionType: "pathophysiology",
+        statementText: `پاتوفیزیولوژی ${dis.titleFa}: ${dis.pathophysiology}`,
+      });
+      await ensurePublishedAssertion({
+        assertionKey: `${DEMO_PREFIX}dis-${shortSlug}-pearls`,
+        pillarFk: { diseaseId },
+        assertionType: "safety_warning",
+        statementText: `نکات بالینی و ایمنی: ${dis.clinicalPearls}`,
+      });
+    }
+
+    // 3. Seed assertion-backed Treatment sections
+    for (const tr of DEMO_TREATMENTS) {
+      const treatmentId = pillars.treatments.get(tr.slug);
+      if (!treatmentId || tr.status !== "published") continue;
+      const shortSlug = tr.slug.replace(`${DEMO_PREFIX}treatment-`, "");
+
+      await ensurePublishedAssertion({
+        assertionKey: `${DEMO_PREFIX}trt-${shortSlug}-strat`,
+        pillarFk: { treatmentId },
+        assertionType: "general_info",
+        statementText: `استراتژی درمانی ${tr.titleFa}: ${tr.pharmacologicalStrategy}`,
+        multiSource: true,
+      });
+      await ensurePublishedAssertion({
+        assertionKey: `${DEMO_PREFIX}trt-${shortSlug}-eff`,
+        pillarFk: { treatmentId },
+        assertionType: "dosing_rule",
+        statementText: `پایش اثربخشی: ${tr.efficacyMonitoring}`,
+      });
+      await ensurePublishedAssertion({
+        assertionKey: `${DEMO_PREFIX}trt-${shortSlug}-safe`,
+        pillarFk: { treatmentId },
+        assertionType: "safety_warning",
+        statementText: `پایش ایمنی: ${tr.safetyMonitoring}`,
+      });
+    }
+
+    // 4. Seed assertion-backed Emergency protocols, steps, and medications
+    for (const em of DEMO_EMERGENCIES) {
+      const emergencyId = pillars.emergencies.get(em.slug);
+      if (!emergencyId || em.status !== "published") continue;
+      const shortSlug = em.slug.replace(`${DEMO_PREFIX}emergency-`, "");
+
+      const protocolAssertionId = await ensurePublishedAssertion({
+        assertionKey: `${DEMO_PREFIX}em-${shortSlug}-proto`,
+        pillarFk: { emergencyId },
+        assertionType: "emergency_protocol",
+        statementText: `پروتکل تریاژ فوری ${em.titleFa}: ${em.immediateTriageGuidance}`,
+        multiSource: true,
+      });
+
+      const medAssertionId = await ensurePublishedAssertion({
+        assertionKey: `${DEMO_PREFIX}em-${shortSlug}-med`,
+        pillarFk: { emergencyId },
+        assertionType: "emergency_medication",
+        statementText: `دارودرمانی اورژانس ${em.titleFa}: ارجاع و Escalation — ${em.referralAndEscalationCriteria}`,
+      });
+
+      const existingSteps = await db
+        .select({ id: schema.pocketEmergencySteps.id })
+        .from(schema.pocketEmergencySteps)
+        .where(eq(schema.pocketEmergencySteps.emergencyId, emergencyId))
+        .limit(1);
+
+      if (existingSteps.length === 0) {
+        for (const st of em.steps) {
+          await db
+            .insert(schema.pocketEmergencySteps)
+            .values({
+              emergencyId,
+              assertionId: protocolAssertionId,
+              stepOrder: st.stepOrder,
+              actionTitle: st.actionTitle,
+              actionDetails: st.actionDetails,
+              targetTimeWindowMinutes: st.targetTimeWindowMinutes,
+              isCriticalImmediate: st.isCriticalImmediate,
+              status: "published",
+            })
+            .onConflictDoNothing();
+        }
+      }
+
+      const existingMeds = await db
+        .select({ id: schema.pocketEmergencyMedications.id })
+        .from(schema.pocketEmergencyMedications)
+        .where(eq(schema.pocketEmergencyMedications.emergencyId, emergencyId))
+        .limit(1);
+
+      if (existingMeds.length === 0) {
+        for (const m of em.meds) {
+          const drugId = pillars.drugs.get(m.drugSlug);
+          if (!drugId) continue;
+          await db.insert(schema.pocketEmergencyMedications).values({
+            emergencyId,
+            drugId,
+            assertionId: medAssertionId,
+            stepOrder: m.stepOrder,
+            doseAmount: m.doseAmount,
+            doseUnit: m.doseUnit,
+            route: m.route,
+            administrationRate: m.administrationRate,
+            dilutionInstructions: m.dilutionInstructions,
+            maxEmergencyDose: m.maxEmergencyDose,
+            criticalPrecautions: m.criticalPrecautions,
+            status: "published",
+          });
+        }
+      }
+    }
+
+    // 5. Seed Clinical Relationships (Drug-Disease, Disease-Treatment, Treatment-Drugs, Drug Interactions)
+    for (const link of DEMO_DRUG_DISEASE_LINKS) {
+      const drugId = pillars.drugs.get(link.drugSlug);
+      const diseaseId = pillars.diseases.get(link.diseaseSlug);
+      if (!drugId || !diseaseId) continue;
       await db
         .insert(schema.pocketDrugDiseaseLinks)
         .values({
-          drugId: atorvaId,
-          diseaseId: htnId,
-          assertionId: pubAtorvaAssertionId ?? null,
-          relationshipType: "adjunct_therapy",
-          clinicalNotes: "[DEMO] ارتباط آزمایشی دارو و بیماری",
+          drugId,
+          diseaseId,
+          assertionId: drugDosingAssertionMap.get(link.drugSlug) ?? null,
+          relationshipType: link.relationshipType,
+          clinicalNotes: link.clinicalNotes,
         })
         .onConflictDoNothing();
     }
 
-    if (htnId && htnTreatId) {
+    for (const link of DEMO_DISEASE_TREATMENT_LINKS) {
+      const diseaseId = pillars.diseases.get(link.diseaseSlug);
+      const treatmentId = pillars.treatments.get(link.treatmentSlug);
+      if (!diseaseId || !treatmentId) continue;
       await db
         .insert(schema.pocketDiseaseTreatmentLinks)
         .values({
-          diseaseId: htnId,
-          treatmentId: htnTreatId,
-          lineOfTherapy: "first_line",
-          isStandardOfCare: true,
-          clinicalNotes: "[DEMO] ارتباط آزمایشی بیماری و پروتکل",
+          diseaseId,
+          treatmentId,
+          lineOfTherapy: link.lineOfTherapy,
+          isStandardOfCare: link.isStandardOfCare,
+          clinicalNotes: link.clinicalNotes,
         })
         .onConflictDoNothing();
     }
 
-    if (atorvaId && warfarinId && pubAtorvaAssertionId) {
-      const [drugAId, drugBId] = atorvaId < warfarinId ? [atorvaId, warfarinId] : [warfarinId, atorvaId];
+    for (const td of DEMO_TREATMENT_DRUGS) {
+      const treatmentId = pillars.treatments.get(td.treatmentSlug);
+      const drugId = pillars.drugs.get(td.drugSlug);
+      if (!treatmentId || !drugId) continue;
+      const existingTd = await db
+        .select({ id: schema.pocketTreatmentDrugs.id })
+        .from(schema.pocketTreatmentDrugs)
+        .where(and(eq(schema.pocketTreatmentDrugs.treatmentId, treatmentId), eq(schema.pocketTreatmentDrugs.drugId, drugId)))
+        .limit(1);
+      if (existingTd.length === 0) {
+        await db.insert(schema.pocketTreatmentDrugs).values({
+          treatmentId,
+          drugId,
+          assertionId: drugDosingAssertionMap.get(td.drugSlug) ?? null,
+          lineOfTherapy: td.lineOfTherapy,
+          priorityOrder: td.priorityOrder,
+          dosingSummary: td.dosingSummary,
+          clinicalNotes: td.clinicalNotes,
+        });
+      }
+    }
+
+    for (const inter of DEMO_DRUG_INTERACTIONS) {
+      const id1 = pillars.drugs.get(inter.drug1Slug);
+      const id2 = pillars.drugs.get(inter.drug2Slug);
+      const precipitantId = pillars.drugs.get(inter.precipitantSlug);
+      const objectId = pillars.drugs.get(inter.objectSlug);
+      if (!id1 || !id2) continue;
+
+      const [drugAId, drugBId] = id1 < id2 ? [id1, id2] : [id2, id1];
+      const slugA = id1 < id2 ? inter.drug1Slug : inter.drug2Slug;
+      const slugB = id1 < id2 ? inter.drug2Slug : inter.drug1Slug;
+      const shortA = slugA.replace(`${DEMO_PREFIX}drug-`, "");
+      const shortB = slugB.replace(`${DEMO_PREFIX}drug-`, "");
+
+      const interAssertionId = await ensurePublishedAssertion({
+        assertionKey: `${DEMO_PREFIX}inter-${shortA}-${shortB}`,
+        pillarFk: { drugId: drugAId },
+        assertionType: "interaction",
+        statementText: `تداخل دارویی (${inter.severity}): ${inter.clinicalConsequencePersian} — اقدام: ${inter.managementActionPersian}`,
+      });
+
       await db
         .insert(schema.pocketDrugInteractions)
         .values({
           drugAId,
           drugBId,
-          assertionId: pubAtorvaAssertionId,
-          severity: "moderate",
-          mechanismType: "pharmacokinetic",
-          clinicalConsequencePersian: "[DEMO] تداخل آزمایشی جهت نمایش در بخش Related Entities.",
-          managementActionPersian: "[DEMO] پایش آزمایشی بدون توصیه بالینی واقعی.",
+          assertionId: interAssertionId,
+          precipitantDrugId: precipitantId ?? null,
+          objectDrugId: objectId ?? null,
+          severity: inter.severity,
+          mechanismType: inter.mechanismType,
+          clinicalConsequencePersian: inter.clinicalConsequencePersian,
+          managementActionPersian: inter.managementActionPersian,
           status: "published",
         })
         .onConflictDoNothing();
+    }
+
+    // 6. Seed a Resolved Clinical Conflict example (in addition to active conflicts)
+    const a1 = createdAssertionIds.get("POCKET-DEMO-014");
+    const a2 = createdAssertionIds.get("POCKET-DEMO-015");
+    if (a1 && a2) {
+      const existingConflict = await db
+        .select({ id: schema.pocketClinicalConflicts.id })
+        .from(schema.pocketClinicalConflicts)
+        .where(
+          or(
+            and(eq(schema.pocketClinicalConflicts.assertionAId, a1), eq(schema.pocketClinicalConflicts.assertionBId, a2)),
+            and(eq(schema.pocketClinicalConflicts.assertionAId, a2), eq(schema.pocketClinicalConflicts.assertionBId, a1)),
+          ),
+        )
+        .limit(1);
+
+      if (existingConflict.length === 0) {
+        const recorded = await verificationService.recordClinicalConflict(rev3.actor, {
+          assertionAId: a1,
+          assertionBId: a2,
+          conflictSubject: "[DEMO] تعارض حل‌شده آزمایشی (Resolved Conflict)",
+          discrepancyDescription: "[DEMO] اختلاف آزمایشی که پس از بررسی توسط مدیر کل سیستم حل‌وفصل شده است.",
+        });
+        await verificationService.resolveConflict(admin.actor, {
+          conflictId: recorded.id,
+          outcome: "resolved",
+          resolutionNotes: "[DEMO] تعارض پس از تطبیق شواهد آزمایشی حل‌وفصل گردید.",
+        });
+      }
+    }
+
+    // 7. Seed a Synthetic Draft Session & Release record for audit/release completeness
+    const existingRelease = await db
+      .select({ id: schema.pocketReleases.id })
+      .from(schema.pocketReleases)
+      .where(eq(schema.pocketReleases.versionNumber, 9001))
+      .limit(1);
+    if (existingRelease.length === 0) {
+      const [session] = await db
+        .insert(schema.pocketDraftSessions)
+        .values({
+          title: "بسته انتشار آزمایشی جامع Pocket",
+          baseReleaseVersion: 0,
+          status: "published",
+          createdBy: rev1.id,
+          reviewedBy: admin.id,
+          reviewedAt: new Date(),
+          reviewNotes: "تایید جهت دمو لوکال",
+        })
+        .returning({ id: schema.pocketDraftSessions.id });
+
+      if (session) {
+        await db.insert(schema.pocketReleases).values({
+          versionNumber: 9001,
+          draftSessionId: session.id,
+          schemaVersion: 1,
+          manifestChecksum: "0000000000000000000000000000000000000000000000000000000000009001",
+          manifest: {
+            dataset: "synthetic_dataset",
+            environment: "local_demo_only",
+            drugs: DEMO_DRUGS.length,
+            diseases: DEMO_DISEASES.length,
+            treatments: DEMO_TREATMENTS.length,
+            emergencies: DEMO_EMERGENCIES.length,
+          },
+          changesSummary: {
+            note: "Synthetic local demo dataset release — NOT for clinical use",
+          },
+          isRollback: false,
+          publishedBy: admin.id,
+        });
+      }
     }
 
     console.log("-------------------------------------------------------------------");
@@ -1777,6 +2014,22 @@ async function runCleanup(): Promise<void> {
           .where(inArray(schema.pocketDrugInteractions.assertionId, demoAssertionIds));
 
         await tx
+          .delete(schema.pocketDrugSafetyProfiles)
+          .where(inArray(schema.pocketDrugSafetyProfiles.assertionId, demoAssertionIds));
+
+        await tx
+          .delete(schema.pocketDrugDosingRules)
+          .where(inArray(schema.pocketDrugDosingRules.assertionId, demoAssertionIds));
+
+        await tx
+          .delete(schema.pocketEmergencySteps)
+          .where(inArray(schema.pocketEmergencySteps.assertionId, demoAssertionIds));
+
+        await tx
+          .delete(schema.pocketEmergencyMedications)
+          .where(inArray(schema.pocketEmergencyMedications.assertionId, demoAssertionIds));
+
+        await tx
           .delete(schema.pocketDrugDiseaseLinks)
           .where(inArray(schema.pocketDrugDiseaseLinks.assertionId, demoAssertionIds));
 
@@ -1794,6 +2047,20 @@ async function runCleanup(): Promise<void> {
           .delete(schema.pocketScientificAssertions)
           .where(inArray(schema.pocketScientificAssertions.id, demoAssertionIds));
       }
+
+      if (demoDiseaseIds.length > 0) {
+        await tx
+          .delete(schema.pocketDiseaseTreatmentLinks)
+          .where(inArray(schema.pocketDiseaseTreatmentLinks.diseaseId, demoDiseaseIds));
+      }
+
+      await tx
+        .delete(schema.pocketReleases)
+        .where(eq(schema.pocketReleases.versionNumber, 9001));
+
+      await tx
+        .delete(schema.pocketDraftSessions)
+        .where(like(schema.pocketDraftSessions.title, "[DEMO%"));
 
       if (demoDrugIds.length > 0) {
         await tx
@@ -1821,6 +2088,17 @@ async function runCleanup(): Promise<void> {
         .where(like(schema.pocketSources.code, `${DEMO_PREFIX}%`));
 
       if (demoUserIds.length > 0) {
+        const creds = await tx
+          .select({ id: schema.pocketClinicalReviewerCredentials.id })
+          .from(schema.pocketClinicalReviewerCredentials)
+          .where(inArray(schema.pocketClinicalReviewerCredentials.userId, demoUserIds));
+        const credIds = creds.map((c) => c.id);
+        if (credIds.length > 0) {
+          await tx
+            .delete(schema.pocketReviewerCredentialEvents)
+            .where(inArray(schema.pocketReviewerCredentialEvents.credentialId, credIds));
+        }
+
         await tx
           .delete(schema.pocketClinicalReviewerCredentials)
           .where(inArray(schema.pocketClinicalReviewerCredentials.userId, demoUserIds));

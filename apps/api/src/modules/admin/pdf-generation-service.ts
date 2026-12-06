@@ -83,6 +83,36 @@ export class PdfGenerationService {
       // Ensure all embedded fonts (e.g. Estedad) are fully decoded and ready before rendering to PDF
       await page.evaluate(() => (globalThis as unknown as { document?: { fonts?: { ready?: Promise<unknown> } } }).document?.fonts?.ready);
 
+      // Proportionally scale down any ultra-wide display formula so it never clips horizontally in print/PDF
+      await page.evaluate(() => {
+        const doc = (globalThis as unknown as {
+          document?: {
+            querySelectorAll: (sel: string) => ArrayLike<{
+              clientWidth: number;
+              querySelector: (s: string) => { scrollWidth: number; style: { zoom: string } } | null;
+            }>;
+          };
+          getComputedStyle?: (el: unknown) => { paddingLeft: string; paddingRight: string };
+        }).document;
+        const getStyle = (globalThis as unknown as {
+          getComputedStyle?: (el: unknown) => { paddingLeft: string; paddingRight: string };
+        }).getComputedStyle;
+        if (!doc) return;
+        const containers = Array.from(doc.querySelectorAll(".katex-display"));
+        for (const container of containers) {
+          const katexEl = container.querySelector(".katex");
+          if (!katexEl) continue;
+          const style = getStyle ? getStyle(container) : null;
+          const padL = style ? parseFloat(style.paddingLeft) || 0 : 0;
+          const padR = style ? parseFloat(style.paddingRight) || 0 : 0;
+          const available = container.clientWidth - padL - padR;
+          if (available > 0 && katexEl.scrollWidth > available) {
+            const ratio = Math.max(0.55, available / katexEl.scrollWidth);
+            katexEl.style.zoom = ratio.toFixed(3);
+          }
+        }
+      });
+
       const displayHeaderFooter = options?.displayHeaderFooter ?? false;
       const headerTitle = options?.headerTitle ? escapeHtml(options.headerTitle) : "";
       const footerSubtitle = options?.footerSubtitle

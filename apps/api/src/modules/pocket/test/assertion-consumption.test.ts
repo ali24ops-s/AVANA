@@ -2191,5 +2191,70 @@ describe("AVANA Pocket Phase 2C-4A: Clinical Consumption API", () => {
       expect(aggAssertion.isClinicallyVerified).toBe(singleAssertion.isClinicallyVerified);
       expect(aggAssertion.verifiedAt).toBe(singleAssertion.verifiedAt);
     });
+
+    it("Scenario 9: excludes expired assertions (validUntilDate < currentDate) from aggregate and single assertion consumption while retaining null/future dates", async () => {
+      const expiredId = randomUUID();
+      const futureId = randomUUID();
+      const noExpiryId = randomUUID();
+      const reviewerId = randomUUID();
+      const yesterdayIso = new Date(Date.now() - 86_400_000).toISOString().slice(0, 10);
+      const tomorrowIso = new Date(Date.now() + 86_400_000).toISOString().slice(0, 10);
+
+      sharedAssertions.set(expiredId, {
+        ...createAssertionRecord(expiredId, "dosing.expired"),
+        validUntilDate: yesterdayIso,
+      });
+      sharedAssertions.set(futureId, {
+        ...createAssertionRecord(futureId, "dosing.future"),
+        validUntilDate: tomorrowIso,
+      });
+      sharedAssertions.set(noExpiryId, {
+        ...createAssertionRecord(noExpiryId, "dosing.no_expiry"),
+        validUntilDate: null,
+      });
+
+      consumptionStore.registerReviewerCredential({
+        userId: reviewerId,
+        isActive: true,
+        suspendedAt: null,
+        licenseExpiresAt: new Date("2030-01-01T00:00:00Z"),
+      });
+      for (const aId of [expiredId, futureId, noExpiryId]) {
+        consumptionStore.registerVerification({
+          id: randomUUID(),
+          assertionId: aId,
+          reviewerUserId: reviewerId,
+          verificationAction: "clinical_verified",
+          verifiedAt: new Date("2026-03-25T14:30:00Z"),
+        });
+      }
+
+      const aggregateHttpRes = await testApp.inject({
+        method: "GET",
+        url: `/v1/pocket/aggregates/drug/${testDrugId}/assertions`,
+        headers: { authorization: "Bearer token-student" },
+      });
+      expect(aggregateHttpRes.statusCode).toBe(200);
+      const ids = aggregateHttpRes
+        .json()
+        .data.assertions.map((a: { id: string }) => a.id);
+      expect(ids).not.toContain(expiredId);
+      expect(ids).toContain(futureId);
+      expect(ids).toContain(noExpiryId);
+
+      const expiredSingleRes = await testApp.inject({
+        method: "GET",
+        url: `/v1/pocket/assertions/${expiredId}`,
+        headers: { authorization: "Bearer token-student" },
+      });
+      expect(expiredSingleRes.statusCode).toBe(404);
+
+      const futureSingleRes = await testApp.inject({
+        method: "GET",
+        url: `/v1/pocket/assertions/${futureId}`,
+        headers: { authorization: "Bearer token-student" },
+      });
+      expect(futureSingleRes.statusCode).toBe(200);
+    });
   });
 });

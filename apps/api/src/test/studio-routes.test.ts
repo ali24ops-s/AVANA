@@ -2014,6 +2014,493 @@ describe("Studio & Public Quiz HTTP Routes E2E", () => {
       expect(crossTenantRes.statusCode).toBe(403);
     });
   });
+
+  describe("Official Exam Sources & Course Filtering Security", () => {
+    it("filters /v1/studio/exam-sources strictly to official published non-deleted platform courses and enforces it on POST /exam-operations", async () => {
+      const { PgDialect } = await import("drizzle-orm/pg-core");
+      const { courses: coursesTable, modules: modulesTable, lessons: lessonsTable } = await import("@avana/database/schema");
+      const { InMemoryQuestionPatternStore } = await import("../modules/generation/question-patterns-store.js");
+      const dialect = new PgDialect();
+
+      const sysOrgId = "00000000-0000-0000-0000-000000000001";
+      const otherOrgId = "00000000-0000-0000-0000-000000000002";
+
+      const dbCourses = [
+        { id: "c-official-pub", organizationId: sysOrgId, name: "دوره رسمی منتشرشده", isOfficial: true, status: "published", deletedAt: null },
+        { id: "c-personal", organizationId: otherOrgId, name: "دوره شخصی کاربر", isOfficial: false, status: "published", deletedAt: null },
+        { id: "c-unofficial-sys", organizationId: sysOrgId, name: "دوره غیررسمی", isOfficial: false, status: "published", deletedAt: null },
+        { id: "c-official-other-org", organizationId: otherOrgId, name: "دوره رسمی سازمان دیگر", isOfficial: true, status: "published", deletedAt: null },
+        { id: "c-official-draft", organizationId: sysOrgId, name: "دوره رسمی پیش‌نویس", isOfficial: true, status: "draft", deletedAt: null },
+        { id: "c-official-archived", organizationId: sysOrgId, name: "دوره رسمی آرشیو", isOfficial: true, status: "archived", deletedAt: null },
+        { id: "c-official-deleted", organizationId: sysOrgId, name: "دوره رسمی حذف‌شده", isOfficial: true, status: "published", deletedAt: new Date() },
+      ];
+
+      const dbModules = [
+        { id: "m-official-pub", courseId: "c-official-pub", title: "فصل رسمی", sortOrder: 1, deletedAt: null },
+        { id: "m-official-pub-deleted", courseId: "c-official-pub", title: "فصل حذف‌شده", sortOrder: 2, deletedAt: new Date() },
+        { id: "m-personal", courseId: "c-personal", title: "فصل شخصی", sortOrder: 1, deletedAt: null },
+        { id: "m-official-other-org", courseId: "c-official-other-org", title: "فصل سازمان دیگر", sortOrder: 1, deletedAt: null },
+        { id: "m-official-draft", courseId: "c-official-draft", title: "فصل پیش‌نویس", sortOrder: 1, deletedAt: null },
+        { id: "m-official-archived", courseId: "c-official-archived", title: "فصل آرشیو", sortOrder: 1, deletedAt: null },
+        { id: "m-official-deleted", courseId: "c-official-deleted", title: "فصل دوره حذف‌شده", sortOrder: 1, deletedAt: null },
+      ];
+
+      const dbLessons = [
+        { id: "l-1", moduleId: "m-official-pub", title: "درس ۱", sortOrder: 1, deletedAt: null },
+      ];
+
+      let capturedCourseWhereSql = "";
+      let capturedCourseWhereParams: unknown[] = [];
+
+      const mockDb = {
+        select: () => ({
+          from: (table: unknown) => {
+            const chain: Record<string, unknown> = {
+              innerJoin: () => chain,
+              where: (cond: unknown) => {
+                if (table === coursesTable) {
+                  const q = dialect.sqlToQuery(cond as never);
+                  capturedCourseWhereSql = q.sql;
+                  capturedCourseWhereParams = q.params;
+                  const filtered = dbCourses.filter(
+                    (c) =>
+                      c.isOfficial === true &&
+                      c.organizationId === sysOrgId &&
+                      c.status === "published" &&
+                      c.deletedAt === null,
+                  );
+                  return {
+                    orderBy: async () => filtered.map((c) => ({ id: c.id, title: c.name })),
+                  };
+                }
+                if (table === modulesTable) {
+                  // Distinguish between getOfficialExamSources (orderBy) and createExamGenerationOperation (innerJoin -> await)
+                  const q = dialect.sqlToQuery(cond as never);
+                  const requestedIds = q.params.filter((p): p is string => typeof p === "string");
+                  const joinedRows = dbModules
+                    .filter((m) => requestedIds.includes(m.id))
+                    .map((m) => {
+                      const c = dbCourses.find((course) => course.id === m.courseId)!;
+                      return {
+                        id: m.id,
+                        courseId: m.courseId,
+                        moduleDeletedAt: m.deletedAt,
+                        courseIsOfficial: c.isOfficial,
+                        courseOrganizationId: c.organizationId,
+                        courseStatus: c.status,
+                        courseDeletedAt: c.deletedAt,
+                      };
+                    });
+                  const resultObj = Object.assign(Promise.resolve(joinedRows), {
+                    orderBy: async () =>
+                      dbModules
+                        .filter((m) => requestedIds.includes(m.courseId) && m.deletedAt === null)
+                        .map((m) => ({
+                          id: m.id,
+                          courseId: m.courseId,
+                          title: m.title,
+                          sortOrder: m.sortOrder,
+                        })),
+                  });
+                  return resultObj;
+                }
+                if (table === lessonsTable) {
+                  return {
+                    orderBy: async () =>
+                      dbLessons
+                        .filter((l) => l.deletedAt === null)
+                        .map((l) => ({
+                          id: l.id,
+                          moduleId: l.moduleId,
+                          title: l.title,
+                          sortOrder: l.sortOrder,
+                        })),
+                  };
+                }
+                return { orderBy: async () => [] };
+              },
+            };
+            return chain;
+          },
+        }),
+      };
+
+      const patternStore = new InMemoryQuestionPatternStore();
+
+      const dbStudioService = new StudioService(
+        quizStore,
+        bankStore,
+        attemptStore,
+        undefined,
+        orgStore,
+        mockDb as never,
+        examStore,
+        examQueue,
+        patternStore,
+        sysOrgId,
+      );
+
+      const testApp = createApp({ config: loadApiConfig() });
+      await testApp.register(v1Routes, {
+        config: { ...loadApiConfig(), systemOrganizationId: sysOrgId },
+        sessionStore,
+        userStore,
+        organizationStore: orgStore,
+        marketingQuizStore: quizStore,
+        marketingQuestionBankStore: bankStore,
+        marketingQuizAttemptStore: attemptStore,
+        studioService: dbStudioService,
+      });
+      await testApp.ready();
+
+      try {
+        // 1. GET /v1/studio/exam-sources returns ONLY official published non-deleted course
+        const sourcesRes = await testApp.inject({
+          method: "GET",
+          url: "/v1/studio/exam-sources",
+          headers: { authorization: `Bearer ${adminCookie}` },
+        });
+        expect(sourcesRes.statusCode).toBe(200);
+        const body = sourcesRes.json();
+        expect(body.courses).toHaveLength(1);
+        expect(body.courses[0].id).toBe("c-official-pub");
+        expect(body.courses[0].modules).toHaveLength(1);
+        expect(body.courses[0].modules[0].id).toBe("m-official-pub");
+
+        // Verify Drizzle SQL where clause enforces all 4 criteria
+        expect(capturedCourseWhereSql).toContain("is_official");
+        expect(capturedCourseWhereSql).toContain("organization_id");
+        expect(capturedCourseWhereSql).toContain("status");
+        expect(capturedCourseWhereSql).toContain("deleted_at");
+        expect(capturedCourseWhereParams).toContain(true);
+        expect(capturedCourseWhereParams).toContain(sysOrgId);
+        expect(capturedCourseWhereParams).toContain("published");
+
+        // Create a quiz to test POST /exam-operations
+        const quiz = await quizStore.create({
+          organizationId: sysOrgId,
+          slug: `official-filter-quiz-${Date.now()}`,
+          title: "آزمون تست فیلتر رسمی",
+          status: "draft",
+          settings: {},
+        });
+
+        // 2. Rejects personal course moduleId -> 403
+        const personalRes = await testApp.inject({
+          method: "POST",
+          url: `/v1/studio/quizzes/${quiz.id}/exam-operations`,
+          headers: { authorization: `Bearer ${adminCookie}` },
+          payload: { totalQuestions: 2, moduleIds: ["m-personal"] },
+        });
+        expect(personalRes.statusCode).toBe(403);
+
+        // 3. Rejects official course from non-system org -> 403
+        const otherOrgRes = await testApp.inject({
+          method: "POST",
+          url: `/v1/studio/quizzes/${quiz.id}/exam-operations`,
+          headers: { authorization: `Bearer ${adminCookie}` },
+          payload: { totalQuestions: 2, moduleIds: ["m-official-other-org"] },
+        });
+        expect(otherOrgRes.statusCode).toBe(403);
+
+        // 4. Rejects draft and archived official courses -> 403
+        const draftRes = await testApp.inject({
+          method: "POST",
+          url: `/v1/studio/quizzes/${quiz.id}/exam-operations`,
+          headers: { authorization: `Bearer ${adminCookie}` },
+          payload: { totalQuestions: 2, moduleIds: ["m-official-draft"] },
+        });
+        expect(draftRes.statusCode).toBe(403);
+
+        const archivedRes = await testApp.inject({
+          method: "POST",
+          url: `/v1/studio/quizzes/${quiz.id}/exam-operations`,
+          headers: { authorization: `Bearer ${adminCookie}` },
+          payload: { totalQuestions: 2, moduleIds: ["m-official-archived"] },
+        });
+        expect(archivedRes.statusCode).toBe(403);
+
+        // 5. Rejects deleted official course and deleted module -> 404
+        const deletedCourseRes = await testApp.inject({
+          method: "POST",
+          url: `/v1/studio/quizzes/${quiz.id}/exam-operations`,
+          headers: { authorization: `Bearer ${adminCookie}` },
+          payload: { totalQuestions: 2, moduleIds: ["m-official-deleted"] },
+        });
+        expect(deletedCourseRes.statusCode).toBe(404);
+
+        const deletedModuleRes = await testApp.inject({
+          method: "POST",
+          url: `/v1/studio/quizzes/${quiz.id}/exam-operations`,
+          headers: { authorization: `Bearer ${adminCookie}` },
+          payload: { totalQuestions: 2, moduleIds: ["m-official-pub-deleted"] },
+        });
+        expect(deletedModuleRes.statusCode).toBe(404);
+
+        // 6. Allows official published non-deleted course moduleId -> 201
+        const validRes = await testApp.inject({
+          method: "POST",
+          url: `/v1/studio/quizzes/${quiz.id}/exam-operations`,
+          headers: { authorization: `Bearer ${adminCookie}` },
+          payload: { totalQuestions: 2, moduleIds: ["m-official-pub"] },
+        });
+        expect(validRes.statusCode).toBe(201);
+
+        // 7. Rejects mismatched input.courseId vs module's actual courseId -> 400
+        const mismatchQuiz = await quizStore.create({
+          organizationId: sysOrgId,
+          slug: `official-mismatch-quiz-${Date.now()}`,
+          title: "آزمون تست عدم تطبیق دوره",
+          status: "draft",
+          settings: {},
+        });
+        const mismatchRes = await testApp.inject({
+          method: "POST",
+          url: `/v1/studio/quizzes/${mismatchQuiz.id}/exam-operations`,
+          headers: { authorization: `Bearer ${adminCookie}` },
+          payload: {
+            totalQuestions: 2,
+            courseId: "c-official-other-org",
+            moduleIds: ["m-official-pub"],
+          },
+        });
+        expect(mismatchRes.statusCode).toBe(400);
+      } finally {
+        await testApp.close();
+      }
+    });
+
+    it("validates document-sourced exam operations: single/multi file, owner isolation, org isolation, extraction status, and empty content", async () => {
+      const {
+        documents: documentsTable,
+        documentChunks: documentChunksTable,
+      } = await import("@avana/database/schema");
+      const { InMemoryQuestionPatternStore } = await import("../modules/generation/question-patterns-store.js");
+      const dialect = new (await import("drizzle-orm/pg-core")).PgDialect();
+
+      const orgA = "00000000-0000-0000-0000-000000000010";
+      const orgB = "00000000-0000-0000-0000-000000000020";
+
+      // Create userA (orgA admin) and otherUser (orgA admin)
+      const userA = await userStore.createUserWithPassword({
+        email: `doc-owner-${Date.now()}@avana.ir`,
+        passwordHash: "hash123",
+      });
+      userA.globalRole = "student";
+      userA.role = "organization_admin";
+      userStore.insert({ ...userA });
+      orgStore.addOrganization({ id: orgA, name: "Org A", slug: `org-a-${Date.now()}`, createdAt: new Date().toISOString(), updatedAt: new Date().toISOString(), deletedAt: null });
+      orgStore.addMembership({ id: crypto.randomUUID(), organizationId: orgA, userId: userA.id, role: "organization_admin", createdAt: new Date().toISOString(), updatedAt: new Date().toISOString() });
+      const userACookie = (await sessionService.createSession(userA.id)).sessionToken;
+
+      const otherUserId = crypto.randomUUID();
+      const docValid1 = crypto.randomUUID();
+      const docValid2 = crypto.randomUUID();
+      const docOtherOwner = crypto.randomUUID();
+      const docOtherOrg = crypto.randomUUID();
+      const docUnextracted = crypto.randomUUID();
+      const docEmpty = crypto.randomUUID();
+
+      const dbDocs = [
+        { id: docValid1, organizationId: orgA, ownerUserId: userA.id, originalName: "pharma1.pdf", status: "extracted", deletedAt: null },
+        { id: docValid2, organizationId: orgA, ownerUserId: userA.id, originalName: "pharma2.docx", status: "extracted", deletedAt: null },
+        { id: docOtherOwner, organizationId: orgA, ownerUserId: otherUserId, originalName: "other.pdf", status: "extracted", deletedAt: null },
+        { id: docOtherOrg, organizationId: orgB, ownerUserId: userA.id, originalName: "orgb.pdf", status: "extracted", deletedAt: null },
+        { id: docUnextracted, organizationId: orgA, ownerUserId: userA.id, originalName: "raw.pptx", status: "uploaded", deletedAt: null },
+        { id: docEmpty, organizationId: orgA, ownerUserId: userA.id, originalName: "scan.pdf", status: "extracted", deletedAt: null },
+      ];
+
+      const dbChunks = [
+        { documentId: docValid1, content: "محتوای کامل و علمی داروشناسی برای تولید سؤال چهارگزینه‌ای استاندارد." },
+        { documentId: docValid2, content: "محتوای کامل و علمی فیزیولوژی کلیه و تنظیم فشار خون در بدن." },
+        { documentId: docOtherOwner, content: "محتوای فایل کاربر دیگر که نباید در دسترس باشد." },
+        { documentId: docOtherOrg, content: "محتوای فایل سازمان دیگر که نباید در دسترس باشد." },
+        { documentId: docEmpty, content: "   " },
+      ];
+
+      const mockDb = {
+        select: () => ({
+          from: (table: unknown) => ({
+            where: async (cond: unknown) => {
+              const q = dialect.sqlToQuery(cond as never);
+              const ids = q.params.filter((p): p is string => typeof p === "string");
+              if (table === documentsTable) {
+                return dbDocs.filter((d) => ids.includes(d.id));
+              }
+              if (table === documentChunksTable) {
+                return dbChunks.filter((c) => ids.includes(c.documentId));
+              }
+              return [];
+            },
+          }),
+        }),
+      };
+
+      const dbStudioService = new StudioService(
+        quizStore,
+        bankStore,
+        attemptStore,
+        undefined,
+        orgStore,
+        mockDb as never,
+        examStore,
+        examQueue,
+        new InMemoryQuestionPatternStore(),
+        orgA,
+      );
+
+      const testApp = createApp({ config: loadApiConfig() });
+      await testApp.register(v1Routes, {
+        config: { ...loadApiConfig(), systemOrganizationId: orgA },
+        sessionStore,
+        userStore,
+        organizationStore: orgStore,
+        marketingQuizStore: quizStore,
+        marketingQuestionBankStore: bankStore,
+        marketingQuizAttemptStore: attemptStore,
+        studioService: dbStudioService,
+      });
+      await testApp.ready();
+
+      try {
+        const quizA = await quizStore.create({
+          organizationId: orgA,
+          slug: `doc-quiz-${Date.now()}`,
+          title: "آزمون از فایل شخصی",
+          status: "draft",
+          settings: {},
+        });
+
+        // 1. Rejects invalid UUIDs and duplicate IDs in documentIds / documentAllocations with 400 before DB queries
+        const invalidUuidIdsRes = await testApp.inject({
+          method: "POST",
+          url: `/v1/studio/quizzes/${quizA.id}/exam-operations`,
+          headers: { authorization: `Bearer ${userACookie}` },
+          payload: { totalQuestions: 2, sourceType: "documents", documentIds: ["not-a-uuid"] },
+        });
+        expect(invalidUuidIdsRes.statusCode).toBe(400);
+
+        const invalidUuidAllocRes = await testApp.inject({
+          method: "POST",
+          url: `/v1/studio/quizzes/${quizA.id}/exam-operations`,
+          headers: { authorization: `Bearer ${userACookie}` },
+          payload: {
+            totalQuestions: 2,
+            sourceType: "documents",
+            documentAllocations: [{ documentId: "bad-id", quota: 2 }],
+          },
+        });
+        expect(invalidUuidAllocRes.statusCode).toBe(400);
+
+        const dupIdsRes = await testApp.inject({
+          method: "POST",
+          url: `/v1/studio/quizzes/${quizA.id}/exam-operations`,
+          headers: { authorization: `Bearer ${userACookie}` },
+          payload: { totalQuestions: 2, sourceType: "documents", documentIds: [docValid1, docValid1] },
+        });
+        expect(dupIdsRes.statusCode).toBe(400);
+
+        const dupAllocRes = await testApp.inject({
+          method: "POST",
+          url: `/v1/studio/quizzes/${quizA.id}/exam-operations`,
+          headers: { authorization: `Bearer ${userACookie}` },
+          payload: {
+            totalQuestions: 2,
+            sourceType: "documents",
+            documentAllocations: [
+              { documentId: docValid1, quota: 1 },
+              { documentId: docValid1, quota: 1 },
+            ],
+          },
+        });
+        expect(dupAllocRes.statusCode).toBe(400);
+
+        const bothInputsRes = await testApp.inject({
+          method: "POST",
+          url: `/v1/studio/quizzes/${quizA.id}/exam-operations`,
+          headers: { authorization: `Bearer ${userACookie}` },
+          payload: {
+            totalQuestions: 2,
+            sourceType: "documents",
+            documentIds: [docValid1],
+            documentAllocations: [{ documentId: docValid1, quota: 2 }],
+          },
+        });
+        expect(bothInputsRes.statusCode).toBe(400);
+
+        // 2. Rejects file owned by another user -> 403
+        const otherOwnerRes = await testApp.inject({
+          method: "POST",
+          url: `/v1/studio/quizzes/${quizA.id}/exam-operations`,
+          headers: { authorization: `Bearer ${userACookie}` },
+          payload: { totalQuestions: 2, sourceType: "documents", documentIds: [docOtherOwner] },
+        });
+        expect(otherOwnerRes.statusCode).toBe(403);
+
+        // 2. Rejects file belonging to another organization -> 403
+        const otherOrgRes = await testApp.inject({
+          method: "POST",
+          url: `/v1/studio/quizzes/${quizA.id}/exam-operations`,
+          headers: { authorization: `Bearer ${userACookie}` },
+          payload: { totalQuestions: 2, sourceType: "documents", documentIds: [docOtherOrg] },
+        });
+        expect(otherOrgRes.statusCode).toBe(403);
+
+        // 3. Rejects unextracted file -> 400
+        const unextractedRes = await testApp.inject({
+          method: "POST",
+          url: `/v1/studio/quizzes/${quizA.id}/exam-operations`,
+          headers: { authorization: `Bearer ${userACookie}` },
+          payload: { totalQuestions: 2, sourceType: "documents", documentIds: [docUnextracted] },
+        });
+        expect(unextractedRes.statusCode).toBe(400);
+
+        // 4. Rejects file with empty/insufficient extracted content -> 400
+        const emptyRes = await testApp.inject({
+          method: "POST",
+          url: `/v1/studio/quizzes/${quizA.id}/exam-operations`,
+          headers: { authorization: `Bearer ${userACookie}` },
+          payload: { totalQuestions: 2, sourceType: "documents", documentIds: [docEmpty] },
+        });
+        expect(emptyRes.statusCode).toBe(400);
+
+        // 5. Creates Task for a single valid file -> 201
+        const singleRes = await testApp.inject({
+          method: "POST",
+          url: `/v1/studio/quizzes/${quizA.id}/exam-operations`,
+          headers: { authorization: `Bearer ${userACookie}` },
+          payload: { totalQuestions: 2, sourceType: "documents", documentIds: [docValid1] },
+        });
+        expect(singleRes.statusCode).toBe(201);
+        expect(singleRes.json().tasks).toHaveLength(1);
+        expect(singleRes.json().tasks[0].documentId).toBe(docValid1);
+        expect(singleRes.json().tasks[0].courseId).toBeNull();
+
+        // Cancel first operation so we can create multi-file operation on same quiz
+        await examStore.cancelOperation(singleRes.json().operation.id);
+
+        // 6. Creates Tasks for multiple valid files -> 201
+        const multiRes = await testApp.inject({
+          method: "POST",
+          url: `/v1/studio/quizzes/${quizA.id}/exam-operations`,
+          headers: { authorization: `Bearer ${userACookie}` },
+          payload: {
+            totalQuestions: 4,
+            sourceType: "documents",
+            documentIds: [docValid1, docValid2],
+          },
+        });
+        expect(multiRes.statusCode).toBe(201);
+        expect(multiRes.json().tasks).toHaveLength(2);
+        expect(multiRes.json().tasks.map((t: { documentId: string }) => t.documentId)).toEqual([
+          docValid1,
+          docValid2,
+        ]);
+      } finally {
+        await testApp.close();
+      }
+    });
+  });
 });
 
 

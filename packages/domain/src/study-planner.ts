@@ -8,7 +8,16 @@
  * - 100% deterministic, zero AI/external dependency
  */
 
-import { getLocalDateParts, validateTimezone } from "./study-session.js";
+import {
+  formatLocalDateString,
+  getDaysBetween,
+  getDaysSinceSaturday,
+  getLocalDateParts,
+  getPersianWeekDates,
+  getPreviousDateString,
+  type StudySessionRecord,
+  validateTimezone,
+} from "./study-session.js";
 
 // ---------------------------------------------------------------------------
 // Task & Plan Types and Status Enums
@@ -86,24 +95,24 @@ export interface ExamPlannerBudget {
 
 export const EXAM_PLANNER_CONFIG = {
   NORMAL_BUDGET: {
-    mandatoryMinutes: 60,
+    mandatoryMinutes: 45,
     optionalMinutes: 30,
-    extraPracticeMinutes: 30,
-    totalTargetMinutes: 120,
+    extraPracticeMinutes: 0,
+    totalTargetMinutes: 75,
   },
   NEAR_BUDGET: {
-    // 3 <= daysUntilExam < 7
-    mandatoryMinutes: 180,
-    optionalMinutes: 30,
-    extraPracticeMinutes: 30,
-    totalTargetMinutes: 240,
+    // 3 <= daysUntilExam < 7 (within user's chosen budget)
+    mandatoryMinutes: 60,
+    optionalMinutes: 15,
+    extraPracticeMinutes: 0,
+    totalTargetMinutes: 75,
   },
   CRITICAL_BUDGET: {
-    // daysUntilExam < 3
-    mandatoryMinutes: 300,
-    optionalMinutes: 30,
-    extraPracticeMinutes: 30,
-    totalTargetMinutes: 360,
+    // daysUntilExam < 3 (within user's chosen budget)
+    mandatoryMinutes: 75,
+    optionalMinutes: 0,
+    extraPracticeMinutes: 0,
+    totalTargetMinutes: 75,
   },
   PRIORITY_BOOST: {
     CRITICAL: 800, // < 3 days
@@ -241,26 +250,141 @@ export function calculateExamDaysRemaining(
 }
 
 /**
- * Resolves the deterministic daily study time budget based on the nearest upcoming exam.
+ * Resolves the deterministic daily study time budget based on the user's chosen
+ * targetMinutes and the nearest upcoming exam.
  *
  * Rules:
- * - daysUntilExam >= 7 or null/undefined -> 60 min mandatory, 30 min optional, 30 min extra (total 120 min)
- * - 3 <= daysUntilExam < 7 -> 180 min mandatory, 30 min optional, 30 min extra (total 240 min)
- * - daysUntilExam < 3 -> 300 min mandatory, 30 min optional, 30 min extra (total 360 min)
+ * - Respects the user's targetMinutes (default 45 min); never forcibly inflates total time near exams.
+ * - Near/critical exams shift category allocation toward mandatory exam-priority tasks.
  */
 export function resolveExamUrgencyBudget(
   daysUntilExam: number | null | undefined,
+  targetMinutes: number = STUDY_PLANNER_CONFIG.DEFAULT_TARGET_MINUTES,
 ): ExamPlannerBudget {
-  if (daysUntilExam === null || daysUntilExam === undefined || daysUntilExam < 0) {
-    return { ...EXAM_PLANNER_CONFIG.NORMAL_BUDGET };
+  const safeTarget = Math.max(
+    STUDY_PLANNER_CONFIG.MIN_TARGET_MINUTES,
+    Math.min(
+      STUDY_PLANNER_CONFIG.MAX_TARGET_MINUTES,
+      Math.round(targetMinutes || STUDY_PLANNER_CONFIG.DEFAULT_TARGET_MINUTES),
+    ),
+  );
+
+  if (daysUntilExam !== null && daysUntilExam !== undefined && daysUntilExam >= 0) {
+    if (daysUntilExam < 3) {
+      return {
+        mandatoryMinutes: safeTarget,
+        optionalMinutes: 0,
+        extraPracticeMinutes: 0,
+        totalTargetMinutes: safeTarget,
+      };
+    }
+    if (daysUntilExam < 7) {
+      const mandatoryMinutes = Math.round(safeTarget * 0.8);
+      const optionalMinutes = Math.max(0, safeTarget - mandatoryMinutes);
+      return {
+        mandatoryMinutes,
+        optionalMinutes,
+        extraPracticeMinutes: 0,
+        totalTargetMinutes: safeTarget,
+      };
+    }
   }
-  if (daysUntilExam < 3) {
-    return { ...EXAM_PLANNER_CONFIG.CRITICAL_BUDGET };
+
+  const mandatoryMinutes = Math.round(safeTarget * 0.65);
+  const optionalMinutes = Math.max(0, safeTarget - mandatoryMinutes);
+  return {
+    mandatoryMinutes,
+    optionalMinutes,
+    extraPracticeMinutes: 0,
+    totalTargetMinutes: safeTarget,
+  };
+}
+
+export const MAX_EXAM_TIME_INCREASE_MINUTES = 30;
+
+export interface AdaptiveDailyDurationParams {
+  preferredMinutes: number;
+  daysUntilExam?: number | null;
+  remainingContentRatio?: number | null;
+  isRestDay?: boolean;
+}
+
+/**
+ * Pure function: Computes the adaptive daily study duration based on the user's
+ * preferred duration, exam proximity, remaining content ratio, and rest-day status.
+ *
+ * Rules:
+ * - Rest day -> 0 minutes (no study tasks).
+ * - Normal conditions (no exam or > 7 days) -> preferredMinutes.
+ * - Exam 3..7 days -> up to +25% of preferredMinutes, scaled by remainingContentRatio.
+ * - Exam < 3 days -> up to +40% of preferredMinutes, scaled by remainingContentRatio.
+ * - Absolute increase cap is 30 minutes; never jumps to 240/360.
+ * - If remainingContentRatio is unknown (null/undefined), keeps preferredMinutes.
+ */
+export function resolveAdaptiveDailyDuration(
+  params: AdaptiveDailyDurationParams,
+): number {
+  const { preferredMinutes, daysUntilExam, remainingContentRatio, isRestDay } =
+    params;
+
+  if (isRestDay) {
+    return 0;
   }
-  if (daysUntilExam < 7) {
-    return { ...EXAM_PLANNER_CONFIG.NEAR_BUDGET };
+
+  const safePreferred = Math.max(
+    STUDY_PLANNER_CONFIG.MIN_TARGET_MINUTES,
+    Math.min(
+      STUDY_PLANNER_CONFIG.MAX_TARGET_MINUTES,
+      Math.round(
+        preferredMinutes || STUDY_PLANNER_CONFIG.DEFAULT_TARGET_MINUTES,
+      ),
+    ),
+  );
+
+  if (
+    daysUntilExam === null ||
+    daysUntilExam === undefined ||
+    daysUntilExam < 0 ||
+    daysUntilExam > 7
+  ) {
+    return safePreferred;
   }
-  return { ...EXAM_PLANNER_CONFIG.NORMAL_BUDGET };
+
+  if (
+    remainingContentRatio === null ||
+    remainingContentRatio === undefined ||
+    isNaN(remainingContentRatio)
+  ) {
+    return safePreferred;
+  }
+
+  const clampedRatio = Math.max(0, Math.min(1, remainingContentRatio));
+  if (clampedRatio <= 0) {
+    return safePreferred;
+  }
+
+  const maxPercentBoost = daysUntilExam < 3 ? 0.4 : 0.25;
+  const rawIncrease = Math.round(
+    safePreferred * maxPercentBoost * clampedRatio,
+  );
+  const cappedIncrease = Math.min(MAX_EXAM_TIME_INCREASE_MINUTES, rawIncrease);
+
+  return Math.min(
+    STUDY_PLANNER_CONFIG.MAX_TARGET_MINUTES,
+    safePreferred + cappedIncrease,
+  );
+}
+
+/**
+ * Soft design target for daily task count proportional to targetMinutes.
+ * Keeps daily plans concise and achievable (e.g. 30m -> 2, 60m -> 3, 90m -> 4, 120m -> 5).
+ */
+export function getTargetTaskCountLimit(targetMinutes: number): number {
+  if (targetMinutes <= 0) return 0;
+  if (targetMinutes <= 35) return 2;
+  if (targetMinutes <= 70) return 3;
+  if (targetMinutes <= 100) return 4;
+  return 5;
 }
 
 /**
@@ -315,7 +439,8 @@ export function isResourceInExamScope(
 // ---------------------------------------------------------------------------
 
 export const STUDY_PLANNER_CONFIG = {
-  DEFAULT_TARGET_MINUTES: 120,
+  DEFAULT_TARGET_MINUTES: 75,
+  EXTRA_PRACTICE_DEFAULT_MINUTES: 30,
   MIN_TARGET_MINUTES: 10,
   MAX_TARGET_MINUTES: 360,
   DEFAULT_LESSON_MINUTES: 20,
@@ -335,12 +460,14 @@ export interface DailyStudyPlan {
   status: StudyPlanStatus;
   targetDurationMinutes: number;
   completedDurationMinutes: number;
+  isRestDay?: boolean;
   createdAt: string;
   updatedAt: string;
 }
 
 export interface StudyTaskMetadata {
   category?: StudyTaskCategory;
+  isOptional?: boolean;
   isExamRelated?: boolean;
   examDaysRemaining?: number;
   examCourseName?: string;
@@ -353,6 +480,9 @@ export interface StudyTaskMetadata {
   quizTitle?: string;
   lastScore?: number;
   chapterNumbers?: number[];
+  questionCount?: number;
+  selectedQuestionIds?: string[];
+  lessonIds?: string[];
   [key: string]: unknown;
 }
 
@@ -412,6 +542,10 @@ export interface CapacitySelectionOptions {
    * Optional budget for splitting packed tasks into mandatory / optional / extra_practice categories.
    */
   budget?: ExamPlannerBudget;
+  /**
+   * Optional soft maximum number of tasks to pack into the daily plan.
+   */
+  maxTasks?: number;
 }
 
 // ---------------------------------------------------------------------------
@@ -482,6 +616,8 @@ export function selectCandidatesForDailyPlan(
   const skipped: PlannerCandidate[] = [];
 
   const budget = options.budget;
+  const maxTasks =
+    options.maxTasks && options.maxTasks > 0 ? options.maxTasks : Infinity;
   let allocatedMandatory = 0;
   let allocatedOptional = 0;
   let allocatedExtra = 0;
@@ -493,6 +629,10 @@ export function selectCandidatesForDailyPlan(
 
     for (const candidate of uniqueCandidates) {
       if (candidate.estimatedMinutes <= 0) continue;
+      if (selected.length >= maxTasks) {
+        skipped.push(candidate);
+        continue;
+      }
 
       const currentTotal = allocatedMandatory + allocatedOptional + allocatedExtra;
 
@@ -506,6 +646,22 @@ export function selectCandidatesForDailyPlan(
             },
           });
           allocatedMandatory += candidate.estimatedMinutes;
+        } else {
+          skipped.push(candidate);
+        }
+        continue;
+      }
+
+      if (candidate.metadata?.category === "extra_practice") {
+        if (currentTotal + candidate.estimatedMinutes <= targetMinutes) {
+          selected.push({
+            ...candidate,
+            metadata: {
+              ...candidate.metadata,
+              category: "extra_practice",
+            },
+          });
+          allocatedExtra += candidate.estimatedMinutes;
         } else {
           skipped.push(candidate);
         }
@@ -570,6 +726,10 @@ export function selectCandidatesForDailyPlan(
     let totalMinutes = 0;
     for (const candidate of uniqueCandidates) {
       if (candidate.estimatedMinutes <= 0) continue;
+      if (selected.length >= maxTasks) {
+        skipped.push(candidate);
+        continue;
+      }
 
       if (totalMinutes + candidate.estimatedMinutes <= targetMinutes) {
         selected.push({
@@ -984,4 +1144,633 @@ export function pickBalancedLessonsFromStreams(
   }
 
   return selected;
+}
+
+// ---------------------------------------------------------------------------
+// Weekly View, Rest Days, Study Consistency & Smart Return Engine
+// ---------------------------------------------------------------------------
+
+export const PERSIAN_WEEKDAY_LABELS = [
+  "شنبه",
+  "یکشنبه",
+  "دوشنبه",
+  "سه‌شنبه",
+  "چهارشنبه",
+  "پنج‌شنبه",
+  "جمعه",
+] as const;
+
+export const MAX_REST_DAYS_PER_WEEK = 2;
+
+/**
+ * Normalizes restDays input into a sorted, deduplicated array of weekday indices (0=Sat..6=Fri),
+ * capped at MAX_REST_DAYS_PER_WEEK (2).
+ */
+export function normalizeRestDays(input: unknown): number[] {
+  if (!Array.isArray(input)) return [];
+  const valid = new Set<number>();
+  for (const item of input) {
+    const num = typeof item === "number" ? item : parseInt(String(item), 10);
+    if (Number.isInteger(num) && num >= 0 && num <= 6) {
+      valid.add(num);
+      if (valid.size >= MAX_REST_DAYS_PER_WEEK) break;
+    }
+  }
+  return Array.from(valid).sort((a, b) => a - b);
+}
+
+/**
+ * Returns Persian weekday index (0=Saturday .. 6=Friday) for a YYYY-MM-DD calendar date.
+ */
+export function getWeekdayIndexFromDateString(dateStr: string): number {
+  const [y, m, d] = dateStr.split("-").map((n) => parseInt(n, 10));
+  if (!y || !m || !d) return 0;
+  const utcMidday = new Date(Date.UTC(y, m - 1, d, 12, 0, 0));
+  const parts = getLocalDateParts(utcMidday, "UTC");
+  return getDaysSinceSaturday(parts.weekday);
+}
+
+export interface WeeklyPlannerDaySummary {
+  date: string;
+  weekdayIndex: number;
+  weekdayLabel: string;
+  isToday: boolean;
+  isRestDay: boolean;
+  actualMinutes: number;
+  targetMinutes: number;
+  completedTasksCount: number;
+  totalTasksCount: number;
+  completionPercent: number;
+}
+
+export interface WeeklyPlannerSummary {
+  weekStartDate: string;
+  weekEndDate: string;
+  weeklyTotalMinutes: number;
+  weeklyTargetMinutes: number;
+  hasAnyData: boolean;
+  days: WeeklyPlannerDaySummary[];
+}
+
+export interface StudyConsistencyResult {
+  studyDaysThisWeek: number;
+  totalMinutesThisWeek: number;
+  consistentWeeksCount: number;
+  currentStreakDays: number;
+  bestStreakDays: number;
+}
+
+function getDateMinutesMapFromSessions(
+  sessions: readonly StudySessionRecord[],
+  timeZone: string,
+): Map<string, number> {
+  const validTz = validateTimezone(timeZone);
+  const secondsByDate = new Map<string, number>();
+
+  for (const s of sessions) {
+    if (!s || s.durationSeconds <= 0 || !s.startedAt) continue;
+    const d = new Date(s.startedAt);
+    if (isNaN(d.getTime())) continue;
+    const parts = getLocalDateParts(d, validTz);
+    const dateKey = formatLocalDateString(parts.year, parts.month, parts.day);
+    secondsByDate.set(
+      dateKey,
+      (secondsByDate.get(dateKey) ?? 0) + s.durationSeconds,
+    );
+  }
+
+  const minutesByDate = new Map<string, number>();
+  for (const [dateKey, secs] of secondsByDate.entries()) {
+    minutesByDate.set(dateKey, Math.max(1, Math.round(secs / 60)));
+  }
+  return minutesByDate;
+}
+
+/**
+ * Pure function: Builds the 7-day Persian week summary (Saturday to Friday).
+ * Historical plans retain their own targetDurationMinutes and isRestDay snapshot.
+ * Unstudied past days without a plan are NOT retroactively marked as rest days.
+ */
+export function buildWeeklyPlannerSummary(params: {
+  weekDates: readonly string[];
+  todayDate: string;
+  plans: readonly DailyStudyPlan[];
+  tasksByPlanId: ReadonlyMap<string, readonly StudyTask[]>;
+  sessions: readonly StudySessionRecord[];
+  preferredTargetMinutes: number;
+  restDays: readonly number[];
+  timeZone?: string;
+}): WeeklyPlannerSummary {
+  const {
+    weekDates,
+    todayDate,
+    plans,
+    tasksByPlanId,
+    sessions,
+    preferredTargetMinutes,
+    restDays,
+    timeZone = "Asia/Tehran",
+  } = params;
+
+  const validTz = validateTimezone(timeZone);
+  const restDaySet = new Set(normalizeRestDays(restDays));
+  const planByDate = new Map<string, DailyStudyPlan>();
+  for (const p of plans) {
+    planByDate.set(p.planDate, p);
+  }
+
+  const sessionMinutesByDate = getDateMinutesMapFromSessions(sessions, validTz);
+
+  const days: WeeklyPlannerDaySummary[] = weekDates.map((date) => {
+    const weekdayIndex = getWeekdayIndexFromDateString(date);
+    const weekdayLabel = PERSIAN_WEEKDAY_LABELS[weekdayIndex] ?? "";
+    const isToday = date === todayDate;
+    const plan = planByDate.get(date);
+    const tasks = plan ? tasksByPlanId.get(plan.id) ?? [] : [];
+
+    const completedTasksCount = tasks.filter(
+      (t) => t.status === "completed",
+    ).length;
+    const totalTasksCount = tasks.length;
+
+    let isRestDay = false;
+    let targetMinutes = 0;
+
+    if (plan) {
+      isRestDay = Boolean(plan.isRestDay);
+      targetMinutes = isRestDay ? 0 : plan.targetDurationMinutes;
+    } else if (date >= todayDate) {
+      isRestDay = restDaySet.has(weekdayIndex);
+      targetMinutes = isRestDay ? 0 : preferredTargetMinutes;
+    }
+
+    const sessionMinutes = sessionMinutesByDate.get(date) ?? 0;
+    const planCompletedMinutes = plan?.completedDurationMinutes ?? 0;
+    const actualMinutes =
+      sessionMinutes > 0 ? sessionMinutes : planCompletedMinutes;
+
+    let completionPercent = 0;
+    if (targetMinutes > 0) {
+      completionPercent = Math.min(
+        100,
+        Math.round((actualMinutes / targetMinutes) * 100),
+      );
+    } else if (actualMinutes > 0 || completedTasksCount > 0) {
+      completionPercent = 100;
+    }
+
+    return {
+      date,
+      weekdayIndex,
+      weekdayLabel,
+      isToday,
+      isRestDay,
+      actualMinutes,
+      targetMinutes,
+      completedTasksCount,
+      totalTasksCount,
+      completionPercent,
+    };
+  });
+
+  const weeklyTotalMinutes = days.reduce((sum, d) => sum + d.actualMinutes, 0);
+  const weeklyTargetMinutes = days.reduce((sum, d) => sum + d.targetMinutes, 0);
+  const hasAnyData = days.some(
+    (d) =>
+      d.actualMinutes > 0 ||
+      d.completedTasksCount > 0 ||
+      d.totalTasksCount > 0 ||
+      d.isRestDay,
+  );
+
+  return {
+    weekStartDate: weekDates[0] ?? todayDate,
+    weekEndDate: weekDates[weekDates.length - 1] ?? todayDate,
+    weeklyTotalMinutes,
+    weeklyTargetMinutes,
+    hasAnyData,
+    days,
+  };
+}
+
+/**
+ * Pure function: Calculates multi-dimensional study consistency metrics.
+ *
+ * Rules:
+ * - Only real study (session > 0 or completed tasks/minutes > 0) counts as studied.
+ * - Scheduled rest days (historical plan.isRestDay or today's restDay) do NOT break streaks.
+ * - Unstudied past days without a rest-day plan are NEVER treated as rest days.
+ * - Historical calculations do NOT mutate when current preferences change.
+ */
+export function calculateStudyConsistency(params: {
+  plans: readonly DailyStudyPlan[];
+  tasksByPlanId: ReadonlyMap<string, readonly StudyTask[]>;
+  sessions: readonly StudySessionRecord[];
+  currentWeekDates: readonly string[];
+  todayDate: string;
+  restDays: readonly number[];
+  defaultTargetMinutes?: number;
+  timeZone?: string;
+}): StudyConsistencyResult {
+  const {
+    plans,
+    tasksByPlanId,
+    sessions,
+    currentWeekDates,
+    todayDate,
+    restDays,
+    defaultTargetMinutes = STUDY_PLANNER_CONFIG.DEFAULT_TARGET_MINUTES,
+    timeZone = "Asia/Tehran",
+  } = params;
+
+  const validTz = validateTimezone(timeZone);
+  const restDaySet = new Set(normalizeRestDays(restDays));
+  const sessionMinutesByDate = getDateMinutesMapFromSessions(sessions, validTz);
+
+  const studiedDates = new Set<string>();
+  const restDayDates = new Set<string>();
+  const planMinutesByDate = new Map<string, number>();
+
+  for (const [dateStr, mins] of sessionMinutesByDate.entries()) {
+    if (mins > 0 && dateStr <= todayDate) {
+      studiedDates.add(dateStr);
+    }
+  }
+
+  for (const plan of plans) {
+    if (plan.planDate > todayDate) continue;
+    if (plan.isRestDay) {
+      restDayDates.add(plan.planDate);
+    }
+    const tasks = tasksByPlanId.get(plan.id) ?? [];
+    const hasCompletedTask = tasks.some((t) => t.status === "completed");
+    if (plan.completedDurationMinutes > 0 || hasCompletedTask) {
+      studiedDates.add(plan.planDate);
+      planMinutesByDate.set(plan.planDate, plan.completedDurationMinutes);
+    }
+  }
+
+  // Only today can use current restDays preference if today's plan doesn't exist yet
+  if (
+    !plans.some((p) => p.planDate === todayDate) &&
+    restDaySet.has(getWeekdayIndexFromDateString(todayDate))
+  ) {
+    restDayDates.add(todayDate);
+  }
+
+  // 1. Study days & total minutes this week
+  let studyDaysThisWeek = 0;
+  let totalMinutesThisWeek = 0;
+  for (const d of currentWeekDates) {
+    if (studiedDates.has(d)) {
+      studyDaysThisWeek++;
+    }
+    const sMins = sessionMinutesByDate.get(d) ?? 0;
+    const pMins = planMinutesByDate.get(d) ?? 0;
+    totalMinutesThisWeek += sMins > 0 ? sMins : pMins;
+  }
+
+  // 2. Consistent weeks count (Persian weeks with >= 4 days reaching daily study goal)
+  const planByDate = new Map<string, DailyStudyPlan>();
+  for (const plan of plans) {
+    if (plan.planDate <= todayDate) {
+      planByDate.set(plan.planDate, plan);
+    }
+  }
+
+  const goalReachedDaysByWeek = new Map<string, number>();
+  for (const d of studiedDates) {
+    if (restDayDates.has(d)) continue;
+    const plan = planByDate.get(d);
+    const sMins = sessionMinutesByDate.get(d) ?? 0;
+    const pMins = planMinutesByDate.get(d) ?? 0;
+    const actualMinutes = sMins > 0 ? sMins : pMins;
+    const targetMinutes =
+      plan && plan.targetDurationMinutes > 0
+        ? plan.targetDurationMinutes
+        : defaultTargetMinutes;
+    if (targetMinutes <= 0 || actualMinutes < targetMinutes) {
+      continue;
+    }
+
+    const [y, m, day] = d.split("-").map((n) => parseInt(n, 10));
+    if (!y || !m || !day) continue;
+    const weekStart = getPersianWeekDates(
+      new Date(Date.UTC(y, m - 1, day, 12, 0, 0)),
+      "UTC",
+    ).thisWeekStartDate;
+    goalReachedDaysByWeek.set(
+      weekStart,
+      (goalReachedDaysByWeek.get(weekStart) ?? 0) + 1,
+    );
+  }
+  let consistentWeeksCount = 0;
+  for (const count of goalReachedDaysByWeek.values()) {
+    if (count >= 4) {
+      consistentWeeksCount++;
+    }
+  }
+
+  // 3. Current streak & best streak (rest days preserve streak without incrementing)
+  let currentStreakDays = 0;
+  let bestStreakDays = 0;
+
+  if (studiedDates.size > 0) {
+    // Find earliest date among studiedDates
+    const sortedStudied = Array.from(studiedDates).sort();
+    const earliest = sortedStudied[0];
+
+    // Walk forward from earliest to todayDate
+    let cursor = earliest;
+    let runningStreak = 0;
+    let guard = 0;
+    while (cursor <= todayDate && guard < 1500) {
+      guard++;
+      if (studiedDates.has(cursor)) {
+        runningStreak++;
+        if (runningStreak > bestStreakDays) {
+          bestStreakDays = runningStreak;
+        }
+      } else if (restDayDates.has(cursor)) {
+        // Rest day preserves streak without breaking or incrementing
+      } else if (cursor < todayDate) {
+        runningStreak = 0;
+      }
+
+      if (cursor === todayDate) break;
+      // Advance by 1 day
+      const [y, m, d] = cursor.split("-").map((n) => parseInt(n, 10));
+      const next = new Date(Date.UTC(y, m - 1, d + 1, 12, 0, 0));
+      const nextParts = getLocalDateParts(next, "UTC");
+      cursor = formatLocalDateString(
+        nextParts.year,
+        nextParts.month,
+        nextParts.day,
+      );
+    }
+
+    // Current streak: walk backward from todayDate
+    let backCursor = todayDate;
+    let backGuard = 0;
+    while (backCursor >= earliest && backGuard < 1500) {
+      backGuard++;
+      if (studiedDates.has(backCursor)) {
+        currentStreakDays++;
+      } else if (restDayDates.has(backCursor)) {
+        // Rest day preserves streak
+      } else if (backCursor === todayDate) {
+        // Today hasn't been studied yet; check yesterday onward
+      } else {
+        break;
+      }
+      backCursor = getPreviousDateString(backCursor);
+    }
+  }
+
+  return {
+    studyDaysThisWeek,
+    totalMinutesThisWeek,
+    consistentWeeksCount,
+    currentStreakDays,
+    bestStreakDays,
+  };
+}
+
+export interface StudyReturnAssessment {
+  isReturning: boolean;
+  daysAway: number;
+  message: string;
+}
+
+/**
+ * Pure function: Evaluates absence/backlog and shapes candidates for a calm,
+ * achievable return after >= 3 days without study, while preventing SRS backlog
+ * from crowding out active learning on any day.
+ */
+export function assessStudyReturnAndShapeCandidates(params: {
+  candidates: readonly PlannerCandidate[];
+  studiedDates: ReadonlySet<string>;
+  todayDate: string;
+  targetMinutes: number;
+}): {
+  candidates: PlannerCandidate[];
+  returnSummary: StudyReturnAssessment | null;
+} {
+  const { candidates, studiedDates, todayDate, targetMinutes } = params;
+
+  const pastStudied = Array.from(studiedDates)
+    .filter((d) => d < todayDate)
+    .sort();
+  const lastStudiedDate =
+    pastStudied.length > 0 ? pastStudied[pastStudied.length - 1] : null;
+  const daysAway = lastStudiedDate
+    ? Math.max(0, getDaysBetween(lastStudiedDate, todayDate))
+    : 0;
+  const isReturning = daysAway >= 3;
+
+  // Cap SRS_DUE flashcards so a large card backlog never consumes the entire daily budget
+  const srsCapMinutes = isReturning
+    ? Math.min(15, Math.max(10, Math.round(targetMinutes * 0.4)))
+    : targetMinutes <= 60
+      ? Math.min(20, Math.max(10, Math.round(targetMinutes * 0.45)))
+      : 30;
+
+  let shaped = candidates.map((c) => {
+    if (
+      c.type === "review_flashcards" &&
+      c.metadata?.learningStage === "SRS_DUE" &&
+      c.estimatedMinutes > srsCapMinutes
+    ) {
+      return {
+        ...c,
+        estimatedMinutes: srsCapMinutes,
+      };
+    }
+    return c;
+  });
+
+  if (!isReturning) {
+    const message =
+      lastStudiedDate !== null
+        ? "عالیه! با همین روند منظم پیش برو؛ برنامه امروز متناسب با مسیر یادگیری تو چیده شده است."
+        : studiedDates.has(todayDate)
+          ? "عالیه! امروز مطالعه رو شروع کردی؛ با همین ریتم منظم ادامه بده."
+          : "برنامه امروزت آماده است؛ با یک قدم کوتاه و منظم، مطالعه روزانه رو شروع کن.";
+    return {
+      candidates: shaped,
+      returnSummary: {
+        isReturning: false,
+        daysAway,
+        message,
+      },
+    };
+  }
+
+  // On return after >= 3 days: boost the primary active lesson or exam item
+  // and drop low-priority UNSEEN backfill if higher-priority items already exist
+  const hasCoreItem = shaped.some(
+    (c) =>
+      c.metadata?.isExamRelated ||
+      c.metadata?.learningStage === "ACTIVE_STREAM" ||
+      c.metadata?.learningStage === "SRS_DUE",
+  );
+  if (hasCoreItem) {
+    shaped = shaped.filter((c) => c.metadata?.learningStage !== "UNSEEN");
+  }
+
+  shaped = shaped.map((c) => {
+    if (c.metadata?.learningStage === "ACTIVE_STREAM") {
+      return { ...c, priority: c.priority + 120 };
+    }
+    return c;
+  });
+
+  return {
+    candidates: shaped,
+    returnSummary: {
+      isReturning: true,
+      daysAway,
+      message:
+        "خوش برگشتی! برنامه امروز سبک و روی اولویت‌های اصلی چیده شده تا راحت به روال برگردی.",
+    },
+  };
+}
+
+// ---------------------------------------------------------------------------
+// Smart Quiz Question Selection & Time Estimation
+// ---------------------------------------------------------------------------
+
+export interface QuizQuestionSelectionInput {
+  id: string;
+  lessonId?: string | null;
+  topic?: string | null;
+  difficulty?: string | null;
+}
+
+export interface SelectQuizQuestionsParams {
+  questions: readonly QuizQuestionSelectionInput[];
+  allocatedMinutes: number;
+  perQuestionTimeSeconds?: number | null;
+  quizDifficulty?: string | null;
+  weakLessonIds?: ReadonlySet<string>;
+  recentlyAnsweredQuestionIds?: ReadonlySet<string>;
+}
+
+export interface SelectQuizQuestionsResult {
+  selectedQuestionIds: string[];
+  questionCount: number;
+  estimatedMinutes: number;
+}
+
+/**
+ * Estimates average seconds required per question based on explicit quiz setting
+ * (`perQuestionTimeSeconds`) or difficulty level.
+ */
+export function estimateQuizSecondsPerQuestion(
+  perQuestionTimeSeconds?: number | null,
+  difficulty?: string | null,
+): number {
+  if (
+    typeof perQuestionTimeSeconds === "number" &&
+    !isNaN(perQuestionTimeSeconds) &&
+    perQuestionTimeSeconds > 0
+  ) {
+    return Math.max(15, Math.min(300, Math.round(perQuestionTimeSeconds)));
+  }
+
+  const normalized = (difficulty ?? "medium").trim().toLowerCase();
+  if (normalized === "hard" || normalized === "سخت") {
+    return 90;
+  }
+  if (normalized === "easy" || normalized === "آسان") {
+    return 45;
+  }
+  return 60;
+}
+
+/**
+ * Pure function: Selects a focused, time-bounded subset of real quiz questions
+ * prioritizing weak-lesson questions and avoiding recently answered ones.
+ * Never fabricates questions when fewer than targetCount exist.
+ */
+export function selectQuizQuestionsForPlan(
+  params: SelectQuizQuestionsParams,
+): SelectQuizQuestionsResult {
+  const {
+    questions,
+    allocatedMinutes,
+    perQuestionTimeSeconds,
+    quizDifficulty,
+    weakLessonIds,
+    recentlyAnsweredQuestionIds,
+  } = params;
+
+  if (!questions || questions.length === 0 || allocatedMinutes <= 0) {
+    return {
+      selectedQuestionIds: [],
+      questionCount: 0,
+      estimatedMinutes: 0,
+    };
+  }
+
+  const avgSeconds =
+    perQuestionTimeSeconds && perQuestionTimeSeconds > 0
+      ? estimateQuizSecondsPerQuestion(perQuestionTimeSeconds, quizDifficulty)
+      : Math.round(
+          questions.reduce(
+            (sum, q) =>
+              sum +
+              estimateQuizSecondsPerQuestion(
+                null,
+                q.difficulty ?? quizDifficulty,
+              ),
+            0,
+          ) / questions.length,
+        );
+
+  const targetCount = Math.max(
+    1,
+    Math.floor((allocatedMinutes * 60) / Math.max(15, avgSeconds)),
+  );
+
+  // Rank deterministically into 4 tiers:
+  // 0: weak & not recently answered
+  // 1: not weak & not recently answered
+  // 2: weak & recently answered
+  // 3: not weak & recently answered
+  const getTier = (q: QuizQuestionSelectionInput): number => {
+    const isWeak = Boolean(q.lessonId && weakLessonIds?.has(q.lessonId));
+    const isRecent = Boolean(recentlyAnsweredQuestionIds?.has(q.id));
+    if (isWeak && !isRecent) return 0;
+    if (!isWeak && !isRecent) return 1;
+    if (isWeak && isRecent) return 2;
+    return 3;
+  };
+
+  const ranked = questions
+    .map((q, idx) => ({ q, tier: getTier(q), idx }))
+    .sort((a, b) => {
+      if (a.tier !== b.tier) return a.tier - b.tier;
+      return a.idx - b.idx;
+    })
+    .map((item) => item.q);
+
+  const selected = ranked.slice(0, Math.min(targetCount, ranked.length));
+  const totalSeconds = selected.reduce(
+    (sum, q) =>
+      sum +
+      estimateQuizSecondsPerQuestion(
+        perQuestionTimeSeconds,
+        q.difficulty ?? quizDifficulty,
+      ),
+    0,
+  );
+
+  const estimatedMinutes = Math.max(5, Math.ceil(totalSeconds / 60));
+
+  return {
+    selectedQuestionIds: selected.map((q) => q.id),
+    questionCount: selected.length,
+    estimatedMinutes,
+  };
 }

@@ -774,6 +774,7 @@ export function StudioQuizEditorPage() {
             <StudioMultiChapterExamSection
               quizId={quiz.id}
               quizTitle={quiz.title}
+              organizationId={quiz.organizationId ?? undefined}
               studioApi={studioApi}
               onQuestionsTransferred={loadQuiz}
             />

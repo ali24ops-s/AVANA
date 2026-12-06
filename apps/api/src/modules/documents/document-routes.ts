@@ -54,6 +54,8 @@ import type { EntitlementService } from "../commerce/entitlement-service.js";
 
 import type { GenerationChunkStore } from "../generation/generation-chunk-store.js";
 import type { GenerationProgressService } from "../generation/generation-progress-service.js";
+import { isAudioMimeType, type AudioTranscriber } from "./extraction/audio-extractor.js";
+import type { GenerationQueue } from "../generation/generation-queue.js";
 
 export interface DocumentRouteOptions {
   sessionService: AuthMiddlewareDeps["sessionService"];
@@ -76,6 +78,8 @@ export interface DocumentRouteOptions {
   systemOrganizationId?: OrganizationId;
   sourcePackStore?: import("../source-packs/source-pack-store.js").SourcePackStore;
   coursePublicationStore?: CoursePublicationStore;
+  audioTranscriber?: AudioTranscriber;
+  generationQueue?: GenerationQueue;
 }
 
 const UUID_RE =
@@ -139,6 +143,7 @@ export const documentRoutes: FastifyPluginAsync<DocumentRouteOptions> = async (
     generationChunkStore,
     generatedContentStore,
     systemOrganizationId,
+    opts.audioTranscriber,
   );
 
   /**
@@ -695,12 +700,12 @@ export const documentRoutes: FastifyPluginAsync<DocumentRouteOptions> = async (
 
   // ---------------------------------------------------------------------------
   // POST /v1/organizations/:organizationId/documents/:documentId/extract
-  // Trigger text extraction (worker-ready processing service).
+  // Trigger text extraction (async background queue for audio; sync for text docs).
   // ---------------------------------------------------------------------------
   app.post(
     "/v1/organizations/:organizationId/documents/:documentId/extract",
     { preHandler: [requireAuth] },
-    async (request, _reply) => {
+    async (request, reply) => {
       const actor = getActor(request);
       const params = request.params as {
         organizationId: string;
@@ -708,6 +713,30 @@ export const documentRoutes: FastifyPluginAsync<DocumentRouteOptions> = async (
       };
       const organizationId = getOrganizationId(params);
       const documentId = getDocumentId(params);
+
+      const doc = await documentService.getDocument(
+        actor,
+        organizationId,
+        documentId,
+      );
+
+      if (
+        isAudioMimeType(doc.mime_type) &&
+        opts.generationQueue?.enqueueAudioExtractionJob
+      ) {
+        const status = await processingService.enqueueAudioExtraction(
+          actor,
+          organizationId,
+          documentId,
+          opts.generationQueue,
+          { requestId: request.id },
+        );
+        reply.code(202);
+        return {
+          request_id: request.id,
+          status,
+        };
+      }
 
       const status = await processingService.processDocument(
         actor,
@@ -758,7 +787,7 @@ export const documentRoutes: FastifyPluginAsync<DocumentRouteOptions> = async (
   app.post(
     "/v1/organizations/:organizationId/documents/:documentId/reprocess",
     { preHandler: [requireAuth] },
-    async (request, _reply) => {
+    async (request, reply) => {
       const actor = getActor(request);
       const params = request.params as {
         organizationId: string;
@@ -766,6 +795,30 @@ export const documentRoutes: FastifyPluginAsync<DocumentRouteOptions> = async (
       };
       const organizationId = getOrganizationId(params);
       const documentId = getDocumentId(params);
+
+      const doc = await documentService.getDocument(
+        actor,
+        organizationId,
+        documentId,
+      );
+
+      if (
+        isAudioMimeType(doc.mime_type) &&
+        opts.generationQueue?.enqueueAudioExtractionJob
+      ) {
+        const status = await processingService.enqueueAudioExtraction(
+          actor,
+          organizationId,
+          documentId,
+          opts.generationQueue,
+          { reprocess: true, requestId: request.id },
+        );
+        reply.code(202);
+        return {
+          request_id: request.id,
+          status,
+        };
+      }
 
       const status = await processingService.reprocessDocument(
         actor,

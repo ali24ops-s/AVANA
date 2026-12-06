@@ -323,46 +323,15 @@ export class PocketAdminService {
     const limit = Math.min(Math.max(Number(query.limit ?? 20) || 20, 1), 100);
     const offset = Math.max(Number(query.offset ?? 0) || 0, 0);
 
-    // Fetch only eligible statuses when status filter is omitted
-    let rows: Awaited<ReturnType<PocketAdminStore["listAssertions"]>>["rows"] = [];
-    let totalCount = 0;
-
-    if (status) {
-      const res = await this.store.listAssertions({
-        status,
-        aggregateType,
-        q: query.q,
-        sortBy,
-        sortOrder,
-        limit,
-        offset,
-      });
-      rows = res.rows;
-      totalCount = res.totalCount;
-    } else {
-      const allEligible = await Promise.all(
-        REVIEWER_ELIGIBLE_STATUSES.map((s) =>
-          this.store.listAssertions({
-            status: s,
-            aggregateType,
-            q: query.q,
-            sortBy,
-            sortOrder,
-            limit: 100,
-            offset: 0,
-          }),
-        ),
-      );
-      totalCount = allEligible.reduce((acc, r) => acc + r.totalCount, 0);
-      const merged = allEligible.flatMap((r) => r.rows);
-      const dir = sortOrder === "asc" ? 1 : -1;
-      merged.sort((a, b) => {
-        const ta = (sortBy === "createdAt" ? a.createdAt : a.updatedAt).getTime();
-        const tb = (sortBy === "createdAt" ? b.createdAt : b.updatedAt).getTime();
-        return (ta - tb) * dir;
-      });
-      rows = merged.slice(offset, offset + limit);
-    }
+    const { rows, totalCount } = await this.store.listAssertions({
+      statuses: status ? [status] : REVIEWER_ELIGIBLE_STATUSES,
+      aggregateType,
+      q: query.q,
+      sortBy,
+      sortOrder,
+      limit,
+      offset,
+    });
 
     const contexts = rows.map((row) => ({
       assertionId: row.id,

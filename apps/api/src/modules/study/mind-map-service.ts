@@ -14,7 +14,8 @@
  * - Zero financial debit (free user capability per current product spec).
  */
 
-import { randomUUID } from "node:crypto";
+import { randomUUID, createHash } from "node:crypto";
+import type { Redis } from "ioredis";
 import {
   DomainError,
   type Actor,
@@ -73,7 +74,27 @@ import {
 
 export const PERSONAL_MINDMAP_LEASE_DURATION_MS = 180_000; // 3 minutes
 export const MINDMAP_HEARTBEAT_INTERVAL_MS = 10_000; // 10 seconds
+const MIND_MAP_SHARED_CACHE_PROMPT_VERSION =
+  "2.0-deep+2.0-skeleton-repair+2.0-hydration+2.0-coverage";
+const MIND_MAP_EXPAND_SHARED_CACHE_PROMPT_VERSION = "2.0-specialized";
+const MIND_MAP_SHARED_CACHE_TTL_SECONDS = 7 * 24 * 60 * 60; // 7 days
+const MIND_MAP_LOCK_TTL_MS = 180_000; // 3 minutes
+const MIND_MAP_LOCK_POLL_INTERVAL_MS = 250;
+const MIND_MAP_LOCK_MAX_WAIT_MS = 120_000;
+const MIND_MAP_IN_MEMORY_CACHE_MAX_ENTRIES = 200;
 const UUID_REGEX = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+const LUA_RELEASE_LOCK = `
+if redis.call("GET", KEYS[1]) == ARGV[1] then
+  return redis.call("DEL", KEYS[1])
+else
+  return 0
+end
+`;
+
+function sha256Hex(value: string): string {
+  return createHash("sha256").update(value, "utf8").digest("hex");
+}
 
 export type MindMapLifecycleStage =
   | "REQUEST_RECEIVED"
@@ -274,6 +295,9 @@ export function hasValidSupplementaryContent(node: MindMapNodeBase): boolean {
 }
 
 export class MindMapService {
+  private readonly officialSharedCache = new Map<string, string>();
+  private readonly inFlightOfficialGenerations = new Map<string, Promise<string>>();
+
   constructor(
     private readonly store: PersonalSummaryStore,
     private readonly gateway: ModelGateway,
@@ -287,7 +311,175 @@ export class MindMapService {
     private readonly systemOrganizationId?: OrganizationId,
     private readonly lifecycleLogger?: (event: MindMapLifecycleEvent) => void,
     private readonly walletService?: WalletService,
+    private readonly redis?: Redis,
   ) {}
+
+  private setInMemoryOfficialCache(key: string, serializedValue: string): void {
+    if (this.officialSharedCache.size >= MIND_MAP_IN_MEMORY_CACHE_MAX_ENTRIES) {
+      const oldestKey = this.officialSharedCache.keys().next().value;
+      if (oldestKey !== undefined) {
+        this.officialSharedCache.delete(oldestKey);
+      }
+    }
+    this.officialSharedCache.set(key, serializedValue);
+  }
+
+  /**
+   * Race-safe shared cache resolver for official published module outputs.
+   * Uses in-process singleflight + optional Redis distributed lock & cache.
+   */
+  private async resolveWithSharedCache<T>(
+    cacheKey: string,
+    validate: (raw: unknown) => T | null,
+    producer: () => Promise<T>,
+  ): Promise<{ value: T; cacheHit: boolean }> {
+    const parseAndValidate = (serialized: string): T | null => {
+      try {
+        return validate(JSON.parse(serialized));
+      } catch {
+        return null;
+      }
+    };
+
+    // 1. Fast path: in-memory cache
+    const memHit = this.officialSharedCache.get(cacheKey);
+    if (memHit) {
+      const valid = parseAndValidate(memHit);
+      if (valid !== null) {
+        return { value: valid, cacheHit: true };
+      }
+      this.officialSharedCache.delete(cacheKey);
+    }
+
+    // 2. Fast path: Redis cache
+    if (this.redis) {
+      try {
+        const redisHit = await this.redis.get(cacheKey);
+        if (redisHit) {
+          const valid = parseAndValidate(redisHit);
+          if (valid !== null) {
+            this.setInMemoryOfficialCache(cacheKey, redisHit);
+            return { value: valid, cacheHit: true };
+          }
+        }
+      } catch {
+        // Non-fatal Redis read failure; fall through to singleflight/producer
+      }
+    }
+
+    // 3. In-process singleflight deduplication
+    let cacheHitOnFlight = false;
+    let flightPromise = this.inFlightOfficialGenerations.get(cacheKey);
+    if (flightPromise) {
+      cacheHitOnFlight = true;
+    } else {
+      flightPromise = (async () => {
+        const lockKey = `${cacheKey}:lock`;
+        const lockToken = randomUUID();
+        let lockAcquired = false;
+
+        if (this.redis) {
+          try {
+            const res = await this.redis.set(
+              lockKey,
+              lockToken,
+              "PX",
+              MIND_MAP_LOCK_TTL_MS,
+              "NX",
+            );
+            lockAcquired = res === "OK";
+          } catch {
+            lockAcquired = false;
+          }
+
+          // Another worker/process holds the lock: wait for it to populate Redis cache
+          if (!lockAcquired) {
+            const deadline = Date.now() + MIND_MAP_LOCK_MAX_WAIT_MS;
+            while (Date.now() < deadline) {
+              await new Promise((r) => setTimeout(r, MIND_MAP_LOCK_POLL_INTERVAL_MS));
+              try {
+                const cached = await this.redis.get(cacheKey);
+                if (cached && parseAndValidate(cached) !== null) {
+                  this.setInMemoryOfficialCache(cacheKey, cached);
+                  return cached;
+                }
+                const lockExists = await this.redis.exists(lockKey);
+                if (!lockExists) {
+                  // Previous holder finished/failed without writing cache; try acquiring lock
+                  const retryLock = await this.redis.set(
+                    lockKey,
+                    lockToken,
+                    "PX",
+                    MIND_MAP_LOCK_TTL_MS,
+                    "NX",
+                  );
+                  if (retryLock === "OK") {
+                    lockAcquired = true;
+                    break;
+                  }
+                }
+              } catch {
+                break;
+              }
+            }
+          }
+        }
+
+        try {
+          // Double-check Redis cache after acquiring lock
+          if (this.redis) {
+            try {
+              const cachedAfterLock = await this.redis.get(cacheKey);
+              if (cachedAfterLock && parseAndValidate(cachedAfterLock) !== null) {
+                this.setInMemoryOfficialCache(cacheKey, cachedAfterLock);
+                return cachedAfterLock;
+              }
+            } catch {
+              // ignore
+            }
+          }
+
+          const produced = await producer();
+          const serialized = JSON.stringify(produced);
+          this.setInMemoryOfficialCache(cacheKey, serialized);
+          if (this.redis) {
+            try {
+              await this.redis.set(
+                cacheKey,
+                serialized,
+                "EX",
+                MIND_MAP_SHARED_CACHE_TTL_SECONDS,
+              );
+            } catch {
+              // Non-fatal Redis write failure
+            }
+          }
+          return serialized;
+        } finally {
+          if (this.inFlightOfficialGenerations.get(cacheKey) === flightPromise) {
+            this.inFlightOfficialGenerations.delete(cacheKey);
+          }
+          if (this.redis && lockAcquired) {
+            try {
+              await this.redis.eval(LUA_RELEASE_LOCK, 1, lockKey, lockToken);
+            } catch {
+              // ignore lock release failure; TTL will expire it
+            }
+          }
+        }
+      })();
+
+      this.inFlightOfficialGenerations.set(cacheKey, flightPromise);
+    }
+
+    const serializedResult = await flightPromise;
+    const parsed = parseAndValidate(serializedResult);
+    if (parsed === null) {
+      // Defensive fallback if serialization somehow failed validation
+      return { value: await producer(), cacheHit: false };
+    }
+    return { value: parsed, cacheHit: cacheHitOnFlight };
+  }
 
   public emitLifecycle(event: MindMapLifecycleEvent): void {
     if (this.lifecycleLogger) {
@@ -304,7 +496,7 @@ export class MindMapService {
     actor: Actor,
     identifier: string,
     expectedCourseId?: CourseId | string | null,
-  ): Promise<{ moduleId: string; courseId: CourseId; organizationId: OrganizationId; moduleTitle: string; documentId: string | null }> {
+  ): Promise<{ moduleId: string; courseId: CourseId; organizationId: OrganizationId; moduleTitle: string; documentId: string | null; isOfficialPublished: boolean }> {
     let canonicalExpectedCourseId = expectedCourseId ? expectedCourseId.trim() : undefined;
     if (canonicalExpectedCourseId && !UUID_REGEX.test(canonicalExpectedCourseId)) {
       if (typeof this.courseStore.findByIdOrSlug === "function") {
@@ -376,12 +568,16 @@ export class MindMapService {
       );
     }
 
+    const isOfficialPublished =
+      isSystemResource && (!course.status || course.status === "published");
+
     return {
       moduleId: moduleRecord.id,
       courseId: course.id,
       organizationId: course.organizationId,
       moduleTitle: moduleRecord.title,
       documentId: moduleRecord.documentId ? String(moduleRecord.documentId) : null,
+      isOfficialPublished,
     };
   }
 
@@ -2571,7 +2767,7 @@ ${JSON.stringify(compactSummary, null, 2)}`;
       const moduleAccess = await this.verifyModuleAccess(actor, moduleId, courseIdParam);
       resolvedModuleId = moduleAccess.moduleId;
       courseId = moduleAccess.courseId;
-      const { organizationId, moduleTitle, documentId } = moduleAccess;
+      const { organizationId, moduleTitle, documentId, isOfficialPublished } = moduleAccess;
 
       this.emitLifecycle({
         timestamp: new Date().toISOString(),
@@ -2724,7 +2920,8 @@ ${JSON.stringify(compactSummary, null, 2)}`;
         }
       }
 
-      const sourceOutline = extractSourceOutline(source.sourceText);
+      const generateBaseAiPipeline = async (): Promise<MindMapAiBase> => {
+        const sourceOutline = extractSourceOutline(source.sourceText);
 
       const systemPrompt = `شما معمار ارشد دانش پزشکی و داروشناسی در پلتفرم آوانا (AVANA) هستید.
 وظیفه شما در این مرحله، طراحی **اسکلت سلسله‌مراتبی و دسته‌بندی مفهومی (Hierarchical Skeleton)** نقشه ذهنی از کل به جزء بر اساس متن منبع است (بدون نگارش پاراگراف‌های توضیحی).
@@ -3065,6 +3262,37 @@ ${source.sourceText}
         );
       }
 
+      return effectiveAiBase;
+      };
+
+      let effectiveAiBase: MindMapAiBase;
+      if (isOfficialPublished) {
+        const sourceHash = sha256Hex(
+          `${source.sourceType}|${source.sourceId}|${source.sourceText}`,
+        );
+        const settingsHash = sha256Hex(
+          JSON.stringify({
+            model: this.gateway.model ?? "gemini-3.5-flash-lite",
+            sourceType: source.sourceType,
+          }),
+        );
+        const cacheKey = `mindmap:official:v1:${resolvedModuleId}:${sourceHash}:${MIND_MAP_SHARED_CACHE_PROMPT_VERSION}:${settingsHash}`;
+        const resolved = await this.resolveWithSharedCache<MindMapAiBase>(
+          cacheKey,
+          (raw) => {
+            try {
+              return validateMindMapAiBase(raw);
+            } catch {
+              return null;
+            }
+          },
+          generateBaseAiPipeline,
+        );
+        effectiveAiBase = JSON.parse(JSON.stringify(resolved.value)) as MindMapAiBase;
+      } else {
+        effectiveAiBase = await generateBaseAiPipeline();
+      }
+
       stopHeartbeat();
 
       // Reconciliation
@@ -3311,7 +3539,8 @@ ${source.sourceText}
     nodeId: string,
     courseId?: string | null,
   ): Promise<ExpandMindMapNodeResponse> {
-    const { moduleId: resolvedModuleId, organizationId, documentId } = await this.verifyModuleAccess(actor, moduleId, courseId);
+    const { moduleId: resolvedModuleId, organizationId, documentId, isOfficialPublished } =
+      await this.verifyModuleAccess(actor, moduleId, courseId);
 
     const latest = await this.store.findLatestCompleted(
       actor.userId,
@@ -3410,29 +3639,86 @@ ${source.sourceText.slice(0, 15000)}
 لطفاً با اتکا به متن منبع فوق، یک مینی‌درس تخصصی، عمیق و غیرتکراری برای این گره تولید کنید. به چرایی و مکانیسم‌های علمی، کاربردهای بالینی واقعی، دام‌های آزمونی و تمایزهای مهم بپردازید و از تکرار توضیح اولیه خودداری فرمایید. خروجی فقط JSON معتبر باشد.`;
 
     try {
-      const response = await this.gateway.complete({
-        promptVersion: "2.0-specialized",
-        correlationId: `expand_${nodeId}_${Date.now()}`,
-        documentId: (documentId ?? latest.id) as DocumentId,
-        organizationId,
-        messages: [
-          { role: "system", content: systemPrompt },
-          { role: "user", content: userPrompt },
-        ],
-        stage: "review_summary",
-      });
+      const produceExpansion = async () => {
+        const response = await this.gateway.complete({
+          promptVersion: "2.0-specialized",
+          correlationId: `expand_${nodeId}_${Date.now()}`,
+          documentId: (documentId ?? latest.id) as DocumentId,
+          organizationId,
+          messages: [
+            { role: "system", content: systemPrompt },
+            { role: "user", content: userPrompt },
+          ],
+          stage: "review_summary",
+        });
 
-      const parsed = cleanAndParseJson<{
-        detailedExplanation?: string;
-        examples?: string[];
-        examTips?: string[];
-        structuredDetails?: Record<string, unknown>;
-      }>(response.text, "mind_map_expansion");
+        const parsed = cleanAndParseJson<{
+          detailedExplanation?: string;
+          examples?: string[];
+          examTips?: string[];
+          structuredDetails?: Record<string, unknown>;
+        }>(response.text, "mind_map_expansion");
 
-      const detailedExplanation = typeof parsed.detailedExplanation === "string" ? parsed.detailedExplanation.trim() : "";
-      const examples = Array.isArray(parsed.examples) ? parsed.examples.filter((e) => typeof e === "string") : [];
-      const examTips = Array.isArray(parsed.examTips) ? parsed.examTips.filter((t) => typeof t === "string") : [];
-      const structuredDetails = cleanStructuredDetails(parsed.structuredDetails);
+        return {
+          detailedExplanation:
+            typeof parsed.detailedExplanation === "string" ? parsed.detailedExplanation.trim() : "",
+          examples: Array.isArray(parsed.examples)
+            ? parsed.examples.filter((e): e is string => typeof e === "string")
+            : [],
+          examTips: Array.isArray(parsed.examTips)
+            ? parsed.examTips.filter((t): t is string => typeof t === "string")
+            : [],
+          structuredDetails: cleanStructuredDetails(parsed.structuredDetails),
+        };
+      };
+
+      const isOfficialAiNode = isOfficialPublished && Boolean(payload.aiBase?.nodes?.[nodeId]);
+      let expanded: {
+        detailedExplanation: string;
+        examples: string[];
+        examTips: string[];
+        structuredDetails: ReturnType<typeof cleanStructuredDetails>;
+      };
+
+      if (isOfficialAiNode) {
+        const expandSourceHash = sha256Hex(source.sourceText.slice(0, 15000));
+        const nodeContextHash = sha256Hex(
+          JSON.stringify({
+            title: nodeTitle,
+            parentTitle: parentNode ? parentNode.title : null,
+            shortDescription: targetNode.shortDescription ?? "",
+            keyPoints: targetNode.keyPoints ?? [],
+            model: this.gateway.model ?? "gemini-3.5-flash-lite",
+          }),
+        );
+        const expandCacheKey = `mindmap:official:expand:v1:${resolvedModuleId}:${nodeId}:${expandSourceHash}:${MIND_MAP_EXPAND_SHARED_CACHE_PROMPT_VERSION}:${nodeContextHash}`;
+        const resolved = await this.resolveWithSharedCache(
+          expandCacheKey,
+          (raw) => {
+            if (!raw || typeof raw !== "object" || Array.isArray(raw)) return null;
+            const obj = raw as Record<string, unknown>;
+            if (typeof obj.detailedExplanation !== "string" || !Array.isArray(obj.examples)) {
+              return null;
+            }
+            return {
+              detailedExplanation: obj.detailedExplanation,
+              examples: obj.examples.filter((e): e is string => typeof e === "string"),
+              examTips: Array.isArray(obj.examTips)
+                ? obj.examTips.filter((t): t is string => typeof t === "string")
+                : [],
+              structuredDetails: cleanStructuredDetails(
+                obj.structuredDetails as Record<string, unknown> | undefined,
+              ),
+            };
+          },
+          produceExpansion,
+        );
+        expanded = resolved.value;
+      } else {
+        expanded = await produceExpansion();
+      }
+
+      const { detailedExplanation, examples, examTips, structuredDetails } = expanded;
 
       // Cache into payload
       if (payload.aiBase?.nodes?.[nodeId]) {

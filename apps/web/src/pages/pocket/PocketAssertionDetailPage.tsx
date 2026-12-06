@@ -11,11 +11,19 @@ import {
   AlertTriangle,
   Calendar,
 } from "lucide-react";
+import { toPersianDigits } from "@avana/domain";
 import {
   PocketPageHeader,
   AggregateTypeBadge,
   VerificationBadge,
 } from "../../components/pocket/index.js";
+import {
+  formatAssertionType,
+  formatClinicalSetting,
+  formatJurisdiction,
+  formatTargetPopulation,
+  sanitizePocketDisplayText,
+} from "../../components/pocket/pocketFormatters.js";
 import {
   Card,
   Button,
@@ -32,6 +40,13 @@ import {
   useRecordClinicalConflict,
 } from "../../hooks/usePocketVerifications.js";
 import { usePocketPermissions } from "../../hooks/usePocketPermissions.js";
+
+const PILLAR_LABELS: Readonly<Record<string, string>> = {
+  drug: "داروها",
+  disease: "بیماری‌ها",
+  treatment: "درمان‌ها",
+  emergency: "اورژانس‌ها",
+};
 
 export function PocketAssertionDetailPage() {
   const { id } = useParams<{ id: string }>();
@@ -162,33 +177,39 @@ export function PocketAssertionDetailPage() {
 
   const verifications = verificationsData?.verifications ?? [];
   const conflicts = verificationsData?.conflicts ?? [];
+  const pillarLabel = PILLAR_LABELS[assertion.aggregateType] ?? assertion.aggregateType;
+
+  const assertionTypeLabel = formatAssertionType(assertion.assertionType);
 
   return (
     <div className="max-w-5xl mx-auto px-4 py-6" dir="rtl">
       <PocketPageHeader
-        title={`بیانیه علمی: ${assertion.assertionKey}`}
-        subtitle={`مربوط به رکن ${assertion.aggregateType} | شناسه ریشه ادعا: ${assertion.assertionRootId}`}
+        title={`بیانیه علمی: ${assertionTypeLabel}`}
+        subtitle={`مربوط به رکن ${pillarLabel}`}
         badge={
-          <div className="flex items-center gap-2">
+          <div className="flex items-center gap-2 flex-wrap">
             <AggregateTypeBadge type={assertion.aggregateType} size="md" />
-            <span className="inline-flex items-center gap-1 text-xs px-2.5 py-0.5 rounded-full bg-slate-100 dark:bg-slate-800 text-[var(--color-text-secondary)] font-mono font-medium border border-slate-200 dark:border-slate-700">
+            <span className="inline-flex items-center gap-1 text-xs px-2.5 py-0.5 rounded-full bg-slate-100 dark:bg-slate-800 text-[var(--color-text-secondary)] font-mono font-medium border border-slate-200 dark:border-slate-700 whitespace-nowrap">
               <Layers className="w-3 h-3 text-[#008080]" />
-              نگارش {assertion.versionNumber}
+              نسخه {toPersianDigits(assertion.versionNumber)}
             </span>
             <VerificationBadge
               isVerified={assertion.isClinicallyVerified}
               verifiedAt={assertion.verifiedAt}
               size="md"
+              className="whitespace-nowrap"
             />
           </div>
         }
         breadcrumbs={[
           { label: "خانه پاکت", to: "/pocket" },
           {
-            label: `موجودیت ${assertion.aggregateType}`,
+            label: pillarLabel,
             to: `/pocket/${assertion.aggregateType}/${assertion.aggregateId}`,
           },
-          { label: assertion.assertionKey },
+          {
+            label: assertionTypeLabel,
+          },
         ]}
         backLink={{
           to: `/pocket/${assertion.aggregateType}/${assertion.aggregateId}`,
@@ -233,27 +254,27 @@ export function PocketAssertionDetailPage() {
       <Card className="p-6 md:p-8 rounded-[20px] bg-[var(--color-surface)] border border-[var(--color-border)] mb-8 shadow-xs">
         <div className="mb-4">
           <span className="text-xs font-semibold px-2.5 py-1 rounded-full bg-teal-50 dark:bg-teal-950/40 text-[#008080] dark:text-teal-300 border border-teal-200 dark:border-teal-800">
-            نوع بیانیه: {assertion.assertionType}
+            دسته‌بندی علمی: {assertionTypeLabel}
           </span>
         </div>
 
         <p className="text-base md:text-lg font-medium text-[var(--color-text-primary)] leading-relaxed mb-6">
-          {assertion.statementText}
+          {sanitizePocketDisplayText(assertion.statementText)}
         </p>
 
         {/* Clinical Scopes */}
         <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 pt-4 border-t border-[var(--color-border)] text-xs text-[var(--color-text-secondary)]">
           <div className="flex items-center gap-2">
             <Users className="w-4 h-4 text-[#008080]" />
-            <span>جامعه هدف: <strong className="text-[var(--color-text-primary)]">{assertion.targetPopulation}</strong></span>
+            <span>جامعه هدف: <strong className="text-[var(--color-text-primary)]">{formatTargetPopulation(assertion.targetPopulation)}</strong></span>
           </div>
           <div className="flex items-center gap-2">
             <Building2 className="w-4 h-4 text-[#008080]" />
-            <span>محیط بالینی: <strong className="text-[var(--color-text-primary)]">{assertion.clinicalSetting}</strong></span>
+            <span>محیط بالینی: <strong className="text-[var(--color-text-primary)]">{formatClinicalSetting(assertion.clinicalSetting)}</strong></span>
           </div>
           <div className="flex items-center gap-2">
             <Globe className="w-4 h-4 text-[#008080]" />
-            <span>حوزه قضایی: <strong className="text-[var(--color-text-primary)]">{assertion.jurisdiction}</strong></span>
+            <span>حوزه قضایی: <strong className="text-[var(--color-text-primary)]">{formatJurisdiction(assertion.jurisdiction)}</strong></span>
           </div>
           <div className="flex items-center gap-2">
             <Calendar className="w-4 h-4 text-[#008080]" />
@@ -327,9 +348,9 @@ export function PocketAssertionDetailPage() {
                   {v.clinicalReviewNotes && (
                     <div className="mt-2 p-3 rounded-[12px] bg-slate-50 dark:bg-slate-900 border border-[var(--color-border)] text-xs leading-relaxed text-[var(--color-text-secondary)]">
                       <strong className="text-[var(--color-text-primary)] block mb-1">
-                        یادداشت تخصصی داور (Privileged Reviewer Critique):
+                        یادداشت تخصصی داور بالینی:
                       </strong>
-                      {v.clinicalReviewNotes}
+                      {sanitizePocketDisplayText(v.clinicalReviewNotes)}
                     </div>
                   )}
                 </div>
@@ -382,7 +403,7 @@ export function PocketAssertionDetailPage() {
                 {/* Privileged discrepancy description (only rendered if returned by backend) */}
                 {c.discrepancyDescription && (
                   <p className="text-xs text-[var(--color-text-secondary)] leading-relaxed mt-1">
-                    {c.discrepancyDescription}
+                    {sanitizePocketDisplayText(c.discrepancyDescription)}
                   </p>
                 )}
               </div>

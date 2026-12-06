@@ -3140,6 +3140,8 @@ export function buildReviewSummaryUserPrompt(
       `PREVENTING CLICHÉS & PRESERVING SCIENTIFIC INTEGRITY:`,
       `- Avoid repeating the same point across overview, keyPoints, examPoints, and finalTakeaways.`,
       `- Do not convert the summary into a fragmented list of isolated one-word bullets; maintain explanatory coherence.`,
+      `- NO REDUNDANT FIELD PREFIXES: Do NOT prepend labels such as "نکته طلایی امتحانی:", "نکته آزمونی:", "نکته حفظی:", "مکانیسم:", "طبقه‌بندی:", or "وجه تمایز:" inside 'examPoints', 'memorizationPoints', 'mechanisms', 'classifications', or 'comparisons[].keyDifferences' — the UI already renders structural labels automatically.`,
+      `- LATEX & SYMBOL FORMATTING: Always wrap Greek letters, chemical/biochemical symbols, and formulas (e.g., $\\kappa$, $\\beta$, $NF-\\kappa B$, $11\\beta-HSD2$) inside '$...$' delimiters so they render properly instead of raw TeX commands.`,
       `- Strict source grounding: Never hallucinate doses, mechanisms, or numbers.`,
       ``,
       `==================================================`,
@@ -3202,6 +3204,13 @@ export function buildReviewSummaryUserPrompt(
                 conceptA: "مفهوم یا داروی اول",
                 conceptB: "مفهوم یا داروی دوم",
                 keyDifferences: "تفاوت کلیدی، تفاوت در عوارض یا انتخاب بالینی",
+                axes: [
+                  {
+                    criterion: "معیار مقایسه (مثلاً عارضه شاخص یا گیرنده)",
+                    valueA: "ویژگی مفهوم اول",
+                    valueB: "ویژگی مفهوم دوم",
+                  },
+                ],
               },
             ],
             memorizationPoints: ["اعداد، دوزها، درصدها و موارد حفظی مهم"],
@@ -3266,6 +3275,8 @@ export function buildReviewSummaryUserPrompt(
     `  * 8. Final Takeaways: 'finalTakeaways' synthesizes core principles compactly without repeating overview or examPoints.`,
     `- SUBJECT-ADAPTIVE GUIDANCE: Adapt emphasis to field (Pharmacology, Biochemistry, Physiology, Pathology, or Theoretical topics). Omit irrelevant sections.`,
     `- PREVENTING CLICHÉS: Avoid repeating points across sections and maintain coherent explanatory prose.`,
+    `- NO REDUNDANT FIELD PREFIXES: Do NOT prepend "نکته طلایی امتحانی:", "نکته آزمونی:", "نکته حفظی:", "مکانیسم:", "طبقه‌بندی:", or "وجه تمایز:" inside 'examPoints', 'memorizationPoints', 'mechanisms', 'classifications', or 'comparisons[].keyDifferences'.`,
+    `- LATEX & SYMBOL FORMATTING: Always wrap Greek letters and formulas (e.g., $NF-\\kappa B$, $11\\beta-HSD2$) inside '$...$' delimiters.`,
     ``,
     `SOURCE CHUNKS:`,
     chunkContext,
@@ -3299,6 +3310,13 @@ export function buildReviewSummaryUserPrompt(
               conceptA: "مفهوم یا داروی اول",
               conceptB: "مفهوم یا داروی دوم",
               keyDifferences: "تفاوت کلیدی، تفاوت در عوارض یا انتخاب بالینی",
+              axes: [
+                {
+                  criterion: "معیار مقایسه",
+                  valueA: "ویژگی اول",
+                  valueB: "ویژگی دوم",
+                },
+              ],
             },
           ],
           memorizationPoints: [
@@ -3374,6 +3392,13 @@ export function getReviewSummaryTemplate(): string {
                 conceptA: "مفهوم اول",
                 conceptB: "مفهوم دوم",
                 keyDifferences: "تفاوت کلیدی",
+                axes: [
+                  {
+                    criterion: "معیار مقایسه",
+                    valueA: "ویژگی اول",
+                    valueB: "ویژگی دوم",
+                  },
+                ],
               },
             ],
             memorizationPoints: ["اعداد و نکات حفظی مهم"],

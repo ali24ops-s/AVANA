@@ -146,10 +146,10 @@ export function createApp({
     }
   });
 
-  // Register multipart parsing for document uploads (max 50 MB).
+  // Register multipart parsing for document uploads (max 200 MB for audio; docs capped at 50 MB in service).
   void app.register(multipart, {
     limits: {
-      fileSize: 50 * 1024 * 1024,
+      fileSize: 200 * 1024 * 1024,
       files: 1,
     },
   });

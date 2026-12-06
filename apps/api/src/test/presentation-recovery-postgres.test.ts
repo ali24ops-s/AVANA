@@ -9,9 +9,11 @@ import {
   presentationSlides,
 } from "@avana/database/schema";
 import {
+  asPresentationBatchId,
   asPresentationProjectId,
   asPresentationSlideId,
   asUserId,
+  type UUID,
 } from "@avana/domain";
 import { DrizzlePresentationGenerationOperationStore } from "../modules/presentation/presentation-generation-operation-store.js";
 
@@ -211,5 +213,117 @@ describe("Real PostgreSQL: Presentation Billing Concurrency & Recovery Locking",
 
     const winnerCount = (res1 ? 1 : 0) + (res2 ? 1 : 0);
     expect(winnerCount).toBe(1);
+  });
+
+  it("Real PG: acquireBatchModelSlot enforces ON CONFLICT + FOR UPDATE across independent connections", async () => {
+    if (!isConnected || !client1 || !client2) {
+      console.warn(
+        "[SKIPPED] Real PostgreSQL not available in current test environment (no valid TEST_DATABASE_URL).",
+      );
+      return;
+    }
+
+    const store1 = new DrizzlePresentationGenerationOperationStore(client1.db);
+    const store2 = new DrizzlePresentationGenerationOperationStore(client2.db);
+    const batchId = asPresentationBatchId(randomUUID() as UUID);
+    const projectId = asPresentationProjectId(testProjectId as UUID);
+    const userId = asUserId(testUserId as UUID);
+
+    try {
+      const [slot1, slot2] = await Promise.all([
+        store1.acquireBatchModelSlot({ batchId, projectId, userId, leaseSeconds: 60 }),
+        store2.acquireBatchModelSlot({ batchId, projectId, userId, leaseSeconds: 60 }),
+      ]);
+
+      const roles = [slot1.role, slot2.role].sort();
+      expect(roles).toEqual(["leader", "wait"]);
+
+      const rowCountRes = await client1.db.execute<{ count: number }>(sql`
+        SELECT COUNT(*)::int AS count
+        FROM presentation_generation_operations
+        WHERE idempotency_key = ${`batch_model_pin:${batchId}`};
+      `);
+      expect(rowCountRes.rows[0]?.count).toBe(1);
+    } finally {
+      await client1.db.execute(
+        sql`DELETE FROM presentation_generation_operations WHERE batch_id = ${batchId}::uuid;`,
+      );
+    }
+  });
+
+  it("Real PG: pinBatchModel, unauthorized/valid releaseBatchModelLock, and Restart recovery", async () => {
+    if (!isConnected || !client1 || !client2) {
+      console.warn(
+        "[SKIPPED] Real PostgreSQL not available in current test environment (no valid TEST_DATABASE_URL).",
+      );
+      return;
+    }
+
+    const store1 = new DrizzlePresentationGenerationOperationStore(client1.db);
+    const store2 = new DrizzlePresentationGenerationOperationStore(client2.db);
+    const batchId = asPresentationBatchId(randomUUID() as UUID);
+    const batchId2 = asPresentationBatchId(randomUUID() as UUID);
+    const projectId = asPresentationProjectId(testProjectId as UUID);
+    const userId = asUserId(testUserId as UUID);
+
+    try {
+      // 1. Connection 1 acquires leader lock
+      const slot1 = await store1.acquireBatchModelSlot({
+        batchId,
+        projectId,
+        userId,
+        leaseSeconds: 60,
+      });
+      expect(slot1.role).toBe("leader");
+      if (slot1.role !== "leader") throw new Error("Expected leader");
+
+      // 2. Unauthorized lock release must be rejected
+      const unauthorizedRelease = await store2.releaseBatchModelLock(batchId, "unauthorized-token");
+      expect(unauthorizedRelease).toBe(false);
+
+      // 3. Persist pinned model with valid lockToken
+      const pinned = await store1.pinBatchModel({
+        batchId,
+        projectId,
+        userId,
+        model: "gemini-3.5-flash-lite",
+        lockToken: slot1.lockToken,
+      });
+      expect(pinned).toBe("gemini-3.5-flash-lite");
+
+      // 4. Simulate Restart: fresh store on connection 2 recovers pinned model
+      const restartedStore = new DrizzlePresentationGenerationOperationStore(client2.db);
+      const recovered = await restartedStore.acquireBatchModelSlot({
+        batchId,
+        projectId,
+        userId,
+      });
+      expect(recovered).toEqual({ role: "pinned", model: "gemini-3.5-flash-lite" });
+
+      // 5. Valid owner lock release on a separate unpinned batch allows connection 2 to acquire leader
+      const slot2a = await store1.acquireBatchModelSlot({
+        batchId: batchId2,
+        projectId,
+        userId,
+        leaseSeconds: 60,
+      });
+      expect(slot2a.role).toBe("leader");
+      if (slot2a.role !== "leader") throw new Error("Expected leader");
+
+      const validRelease = await store1.releaseBatchModelLock(batchId2, slot2a.lockToken);
+      expect(validRelease).toBe(true);
+
+      const slot2b = await store2.acquireBatchModelSlot({
+        batchId: batchId2,
+        projectId,
+        userId,
+        leaseSeconds: 60,
+      });
+      expect(slot2b.role).toBe("leader");
+    } finally {
+      await client1.db.execute(
+        sql`DELETE FROM presentation_generation_operations WHERE batch_id IN (${batchId}::uuid, ${batchId2}::uuid);`,
+      );
+    }
   });
 });

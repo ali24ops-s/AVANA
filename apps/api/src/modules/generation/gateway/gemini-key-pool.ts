@@ -31,6 +31,8 @@ export interface KeySlotConfig {
   id?: string;
   /** Non-confidential Project/Account group identifier (e.g. "project-1"). */
   projectId?: string;
+  /** Priority order (1 = highest priority, tried first). */
+  priority?: number;
 }
 
 export interface GeminiKeySlot {
@@ -38,6 +40,8 @@ export interface GeminiKeySlot {
   id: string;
   /** Non-confidential Project/Account identifier. */
   projectId: string;
+  /** Priority order (1 = highest priority). */
+  priority: number;
   /** Raw secret API key. */
   apiKey: string;
   /** Current health state. */
@@ -130,6 +134,7 @@ export class GeminiKeyPool {
           apiKey: trimmed,
           id: cfg.id || `key-${sanitizedConfigs.length + 1}`,
           projectId: cfg.projectId || `project-${sanitizedConfigs.length + 1}`,
+          priority: cfg.priority ?? sanitizedConfigs.length + 1,
         });
       }
     }
@@ -144,6 +149,7 @@ export class GeminiKeyPool {
     this.slots = sanitizedConfigs.map((cfg, index) => ({
       id: cfg.id || `key-${index + 1}`,
       projectId: cfg.projectId || `project-${index + 1}`,
+      priority: cfg.priority ?? index + 1,
       apiKey: cfg.apiKey,
       state: "healthy",
       cooldownUntil: null,
@@ -283,8 +289,9 @@ export class GeminiKeyPool {
       );
     }
 
-    // 3. Sort by LRU (least recently used first)
+    // 3. Sort strictly by Project/Key Priority (1 -> 2 -> 3), then LRU within same priority
     candidates.sort((a, b) => {
+      if (a.priority !== b.priority) return a.priority - b.priority;
       if (a.lastUsedAt === null && b.lastUsedAt === null) return 0;
       if (a.lastUsedAt === null) return -1;
       if (b.lastUsedAt === null) return 1;
@@ -294,6 +301,7 @@ export class GeminiKeyPool {
     const estimatedTokens = options.estimatedTokens ?? 1000;
     let minRetryAfterMs = 60_000;
     let lastDenialReason: ReservationResult["reason"] = "rpm_exceeded";
+    let hasOnlyRpdOrModelDenials = true;
     const evaluatedProjects = new Set<string>();
 
     // 4. Evaluate candidates against the distributed rate limiter
@@ -322,6 +330,9 @@ export class GeminiKeyPool {
       }
 
       evaluatedProjects.add(slot.projectId);
+      if (res.reason !== "rpd_exceeded" && res.reason !== "model_unavailable") {
+        hasOnlyRpdOrModelDenials = false;
+      }
       if (res.retryAfterMs && res.retryAfterMs < minRetryAfterMs) {
         minRetryAfterMs = res.retryAfterMs;
       }
@@ -330,11 +341,16 @@ export class GeminiKeyPool {
       }
     }
 
-    // All available projects are currently rate-limited
+    // All available projects are currently rate-limited or exhausted for this model
     const waitSec = Math.max(1, Math.ceil(minRetryAfterMs / 1000));
     throw new DomainError(
       "rate_limit_exceeded",
-      `Gemini rate limit exceeded for all available projects (${lastDenialReason}). Retry in ${waitSec}s.`,
+      `Gemini rate limit exceeded for all available projects on model ${options.model} (${lastDenialReason}). Retry in ${waitSec}s.`,
+      {
+        reason: hasOnlyRpdOrModelDenials ? lastDenialReason : "rpm_exceeded",
+        model: options.model,
+        retryAfterMs: minRetryAfterMs,
+      },
     );
   }
 
@@ -353,7 +369,7 @@ export class GeminiKeyPool {
    */
   async reportSuccessAsync(
     slotId: string,
-    options?: { reservationId?: string; actualTokens?: number },
+    options?: { reservationId?: string; actualTokens?: number; model?: string },
   ): Promise<void> {
     this.reportSuccess(slotId);
     const slot = this.slots.find((s) => s.id === slotId);
@@ -370,6 +386,7 @@ export class GeminiKeyPool {
     await this.rateLimiter.reportSlotState({
       projectId: slot.projectId,
       slotId: slot.id,
+      model: options?.model,
       state: "healthy",
     });
   }
@@ -405,13 +422,20 @@ export class GeminiKeyPool {
    */
   async reportFailureAsync(
     slotId: string,
-    reason: "invalid" | "quota_exhausted" | "rate_limited" | "server_error",
+    reason: "invalid" | "quota_exhausted" | "rate_limited" | "server_error" | "model_unavailable",
     cooldownMs?: number,
-    options?: { reservationId?: string },
+    options?: { reservationId?: string; model?: string },
   ): Promise<void> {
-    this.reportFailure(slotId, reason, cooldownMs);
     const slot = this.slots.find((s) => s.id === slotId);
     if (!slot) return;
+
+    slot.failureCount += 1;
+    // Only invalid API keys affect the slot globally across all models;
+    // quota_exhausted, rate_limited, and model_unavailable are scoped per (projectId, model) in RateLimiter.
+    if (reason === "invalid") {
+      slot.state = "invalid";
+      slot.cooldownUntil = null;
+    }
 
     if (options?.reservationId) {
       // Release estimated tokens on failure
@@ -426,10 +450,43 @@ export class GeminiKeyPool {
       await this.rateLimiter.reportSlotState({
         projectId: slot.projectId,
         slotId: slot.id,
+        model: options?.model,
         state: reason,
         cooldownMs,
       });
     }
+  }
+
+  /**
+   * Checks whether any other Project has healthy keys AND is not RPD-exhausted/unavailable for `model`.
+   */
+  async hasOtherHealthyProjectsForModelAsync(
+    failedSlotId: string,
+    model: string,
+  ): Promise<boolean> {
+    const failedSlot = this.slots.find((s) => s.id === failedSlotId);
+    const excludeProjectId = failedSlot?.projectId ?? "";
+    const now = Date.now();
+    this.recoverExpiredCooldowns(now);
+
+    const candidateProjects = new Set<string>();
+    for (const s of this.slots) {
+      if (s.projectId === excludeProjectId) continue;
+      if (s.state === "invalid") continue;
+      candidateProjects.add(s.projectId);
+    }
+
+    for (const projId of candidateProjects) {
+      const exhausted = await this.rateLimiter.isModelExhaustedOrUnavailable(
+        projId,
+        model,
+        now,
+      );
+      if (!exhausted) {
+        return true;
+      }
+    }
+    return false;
   }
 
   /**

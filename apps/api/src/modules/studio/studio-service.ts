@@ -16,6 +16,7 @@ import {
   MAX_TOTAL_QUESTIONS,
   MAX_BATCH_SIZE,
   toPersianDigits,
+  isUUID,
   type ChapterQuotaAllocation,
   type StudioExamOperationStatus,
   type StudioExamPatternSnapshot,
@@ -37,6 +38,8 @@ import {
   marketingQuizzes,
   marketingQuizQuestions,
   marketingQuestionBank,
+  documents,
+  documentChunks,
 } from "@avana/database/schema";
 import { eq, and, isNull, inArray, notInArray, ilike, or, desc, sql, asc } from "drizzle-orm";
 import type {
@@ -103,6 +106,7 @@ export class StudioService {
     studioExamStore?: StudioExamStore,
     private readonly studioExamQueue?: StudioExamQueue,
     questionPatternStore?: QuestionPatternStore,
+    private readonly systemOrganizationId?: string,
   ) {
     this.studioExamStoreInstance =
       studioExamStore ?? (db ? new DrizzleStudioExamStore(db) : undefined);
@@ -1648,6 +1652,123 @@ export class StudioService {
     return { courses: coursesTree, questionTypes, topics };
   }
 
+  private resolveSystemOrganizationId(): string | undefined {
+    const raw = this.systemOrganizationId ?? process.env.SYSTEM_ORGANIZATION_ID;
+    const trimmed = typeof raw === "string" ? raw.trim() : "";
+    return trimmed.length > 0 ? trimmed : undefined;
+  }
+
+  /**
+   * Retrieves ONLY official, platform-owned, published, non-deleted courses
+   * (isOfficial = true, organizationId = systemOrganizationId, status = 'published', deletedAt IS NULL)
+   * with their modules and lessons for Marketing Studio exam generation.
+   */
+  async getOfficialExamSources(
+    actor: Actor,
+  ): Promise<QuestionBankSourcesResponse> {
+    await this.assertStudioAccess(actor);
+
+    const questionTypes = [
+      { id: "all", label: "همه انواع سؤالات" },
+      { id: "multiple_choice", label: "چهارگزینه‌ای استاندارد" },
+      { id: "conceptual", label: "مفهومی و اصول پایه" },
+      { id: "mechanism_of_action", label: "مکانیسم اثر دارو" },
+      { id: "clinical_pharmacology", label: "فارماکولوژی بالینی و کاربرد درمانی" },
+      { id: "adverse_effects", label: "عوارض ناخواسته و سمیت دارویی" },
+      { id: "drug_comparison", label: "مقایسه داروها و انتخاب بهینه" },
+      { id: "drug_interactions", label: "تداخلات دارویی مهم" },
+      { id: "dosage_calculations", label: "محاسبات دارویی و دوزینگ" },
+      { id: "clinical_scenario", label: "سناریوی بالینی و کیس پزشکی" },
+    ];
+
+    const sysOrgId = this.resolveSystemOrganizationId();
+    if (!this.db || !sysOrgId) {
+      return { courses: [], questionTypes, topics: [] };
+    }
+
+    const courseRows = await this.db
+      .select({ id: courses.id, title: courses.name })
+      .from(courses)
+      .where(
+        and(
+          eq(courses.isOfficial, true),
+          eq(courses.organizationId, sysOrgId),
+          eq(courses.status, "published"),
+          isNull(courses.deletedAt),
+        ),
+      )
+      .orderBy(courses.name);
+
+    if (courseRows.length === 0) {
+      return { courses: [], questionTypes, topics: [] };
+    }
+
+    const courseIds = courseRows.map((c) => c.id);
+
+    const moduleRows = await this.db
+      .select({
+        id: modules.id,
+        courseId: modules.courseId,
+        title: modules.title,
+        sortOrder: modules.sortOrder,
+      })
+      .from(modules)
+      .where(and(inArray(modules.courseId, courseIds), isNull(modules.deletedAt)))
+      .orderBy(asc(modules.sortOrder));
+
+    const moduleIds = moduleRows.map((m) => m.id);
+
+    const lessonRows =
+      moduleIds.length > 0
+        ? await this.db
+            .select({
+              id: lessons.id,
+              moduleId: lessons.moduleId,
+              title: lessons.title,
+              sortOrder: lessons.sortOrder,
+            })
+            .from(lessons)
+            .where(and(inArray(lessons.moduleId, moduleIds), isNull(lessons.deletedAt)))
+            .orderBy(asc(lessons.sortOrder))
+        : [];
+
+    const lessonsByModule = new Map<
+      string,
+      Array<{ id: string; title: string }>
+    >();
+    for (const l of lessonRows) {
+      const arr = lessonsByModule.get(l.moduleId) ?? [];
+      arr.push({ id: l.id, title: l.title });
+      lessonsByModule.set(l.moduleId, arr);
+    }
+
+    const modulesByCourse = new Map<
+      string,
+      Array<{
+        id: string;
+        title: string;
+        lessons: Array<{ id: string; title: string }>;
+      }>
+    >();
+    for (const m of moduleRows) {
+      const arr = modulesByCourse.get(m.courseId) ?? [];
+      arr.push({
+        id: m.id,
+        title: m.title,
+        lessons: lessonsByModule.get(m.id) ?? [],
+      });
+      modulesByCourse.set(m.courseId, arr);
+    }
+
+    const coursesTree = courseRows.map((c) => ({
+      id: c.id,
+      title: c.title,
+      modules: modulesByCourse.get(c.id) ?? [],
+    }));
+
+    return { courses: coursesTree, questionTypes, topics: [] };
+  }
+
   /**
    * Unified search across Course Questions, Marketing Question Bank, and Previous Studio Quizzes.
    * Guaranteed deduplication across sources.
@@ -2212,9 +2333,131 @@ export class StudioService {
       );
     }
 
-    // 3. Resolve and validate chapter allocations
+    // 3. Determine source path (official courses OR personal documents) & resolve allocations
+    const hasChapterInput =
+      (Array.isArray(input.moduleIds) && input.moduleIds.length > 0) ||
+      (Array.isArray(input.chapterAllocations) && input.chapterAllocations.length > 0);
+    const hasDocumentInput =
+      (Array.isArray(input.documentIds) && input.documentIds.length > 0) ||
+      (Array.isArray(input.documentAllocations) && input.documentAllocations.length > 0);
+
+    if (hasChapterInput && hasDocumentInput) {
+      throw new DomainError(
+        "bad_request",
+        "در حال حاضر امکان ترکیب همزمان دوره و فایل شخصی در یک عملیات وجود ندارد.",
+      );
+    }
+
+    if (!hasChapterInput && !hasDocumentInput) {
+      throw new DomainError(
+        "bad_request",
+        "حداقل باید یک فصل یا یک فایل برای تولید سؤالات آزمون انتخاب شود.",
+      );
+    }
+
+    const isDocumentSource = hasDocumentInput;
     let allocations: ChapterQuotaAllocation[] = [];
-    if (Array.isArray(input.chapterAllocations) && input.chapterAllocations.length > 0) {
+    let documentAllocations: Array<{ documentId: string; quota: number }> = [];
+
+    if (isDocumentSource) {
+      const MAX_STUDIO_DOCUMENTS = 10;
+      const hasDocAllocations =
+        Array.isArray(input.documentAllocations) && input.documentAllocations.length > 0;
+      const hasDocIds =
+        Array.isArray(input.documentIds) && input.documentIds.length > 0;
+
+      if (hasDocAllocations && hasDocIds) {
+        throw new DomainError(
+          "bad_request",
+          "امکان ارسال همزمان documentIds و documentAllocations وجود ندارد.",
+        );
+      }
+
+      if (hasDocAllocations) {
+        const allocationsInput = input.documentAllocations!;
+        if (allocationsInput.length > MAX_STUDIO_DOCUMENTS) {
+          throw new DomainError(
+            "bad_request",
+            `حداکثر ${toPersianDigits(MAX_STUDIO_DOCUMENTS)} فایل در هر عملیات مجاز است.`,
+          );
+        }
+        const seen = new Set<string>();
+        let sum = 0;
+        for (let i = 0; i < allocationsInput.length; i++) {
+          const item = allocationsInput[i];
+          const trimmed = typeof item.documentId === "string" ? item.documentId.trim() : "";
+          if (!trimmed || !isUUID(trimmed)) {
+            throw new DomainError(
+              "bad_request",
+              `شناسه فایل در ردیف ${toPersianDigits(i + 1)} نامعتبر است.`,
+              { index: i, documentId: item.documentId },
+            );
+          }
+          if (seen.has(trimmed)) {
+            throw new DomainError(
+              "bad_request",
+              `شناسه فایل تکراری در درخواست وجود دارد: ${trimmed}`,
+              { duplicateDocumentId: trimmed },
+            );
+          }
+          seen.add(trimmed);
+          if (
+            typeof item.quota !== "number" ||
+            !Number.isInteger(item.quota) ||
+            item.quota < 1
+          ) {
+            throw new DomainError(
+              "bad_request",
+              "سهمیه سؤالات هر فایل باید یک عدد صحیح حداقل برابر ۱ باشد.",
+              { documentId: trimmed, quota: item.quota },
+            );
+          }
+          sum += item.quota;
+          documentAllocations.push({ documentId: trimmed, quota: item.quota });
+        }
+        if (sum !== totalQuestions) {
+          throw new DomainError(
+            "bad_request",
+            `مجموع سهمیه فایل‌ها (${toPersianDigits(sum)}) با تعداد کل سؤالات درخواستی (${toPersianDigits(totalQuestions)}) برابر نیست.`,
+            { sum, totalQuestions },
+          );
+        }
+      } else if (hasDocIds) {
+        const rawIds = input.documentIds!;
+        if (rawIds.length > MAX_STUDIO_DOCUMENTS) {
+          throw new DomainError(
+            "bad_request",
+            `حداکثر ${toPersianDigits(MAX_STUDIO_DOCUMENTS)} فایل در هر عملیات مجاز است.`,
+          );
+        }
+        const seen = new Set<string>();
+        const cleanDocIds: string[] = [];
+        for (let i = 0; i < rawIds.length; i++) {
+          const trimmed = typeof rawIds[i] === "string" ? rawIds[i].trim() : "";
+          if (!trimmed || !isUUID(trimmed)) {
+            throw new DomainError(
+              "bad_request",
+              `شناسه فایل در ردیف ${toPersianDigits(i + 1)} نامعتبر است.`,
+              { index: i, documentId: rawIds[i] },
+            );
+          }
+          if (seen.has(trimmed)) {
+            throw new DomainError(
+              "bad_request",
+              `شناسه فایل تکراری در درخواست وجود دارد: ${trimmed}`,
+              { duplicateDocumentId: trimmed },
+            );
+          }
+          seen.add(trimmed);
+          cleanDocIds.push(trimmed);
+        }
+        const distributed = distributeQuestionQuotas(totalQuestions, cleanDocIds);
+        documentAllocations = distributed.map((d) => ({
+          documentId: d.moduleId,
+          quota: d.quota,
+        }));
+      }
+    } else if (Array.isArray(input.chapterAllocations) && input.chapterAllocations.length > 0) {
       // Validate user-provided custom allocations
       const seen = new Set<string>();
       let sum = 0;
@@ -2262,39 +2505,158 @@ export class StudioService {
     } else if (Array.isArray(input.moduleIds) && input.moduleIds.length > 0) {
       // Automatic balanced distribution using domain algorithm
       allocations = distributeQuestionQuotas(totalQuestions, input.moduleIds);
-    } else {
-      throw new DomainError(
-        "bad_request",
-        "حداقل باید یک فصل برای تولید سؤالات آزمون انتخاب شود.",
-      );
     }
 
-    // 4. Validate modules exist in DB and resolve courseId for each module
-    const targetModuleIds = allocations.map((a) => a.moduleId);
+    // 4. Validate source entities in DB (documents OR official modules)
     const moduleCourseMap = new Map<string, string>();
 
-    if (this.db) {
-      const foundModules = await this.db
-        .select({ id: modules.id, courseId: modules.courseId })
-        .from(modules)
-        .where(inArray(modules.id, targetModuleIds));
+    if (isDocumentSource) {
+      const targetDocIds = documentAllocations.map((a) => a.documentId);
+      if (this.db) {
+        const isPlatformAdmin =
+          actor.globalRole === "platform_admin" || actor.role === "platform_admin";
+        const validOrgs = isPlatformAdmin ? [] : await this.getValidStudioOrgIds(actor);
 
-      for (const m of foundModules) {
-        moduleCourseMap.set(m.id, m.courseId);
-      }
+        const foundDocs = await this.db
+          .select({
+            id: documents.id,
+            organizationId: documents.organizationId,
+            ownerUserId: documents.ownerUserId,
+            originalName: documents.originalName,
+            status: documents.status,
+            deletedAt: documents.deletedAt,
+          })
+          .from(documents)
+          .where(inArray(documents.id, targetDocIds));
 
-      for (const modId of targetModuleIds) {
-        if (!moduleCourseMap.has(modId)) {
-          throw new DomainError("not_found", `فصل با شناسه ${modId} در سیستم یافت نشد.`, {
-            missingModuleId: modId,
-          });
+        const docsById = new Map(foundDocs.map((d) => [d.id, d]));
+
+        const chunkRows = await this.db
+          .select({
+            documentId: documentChunks.documentId,
+            content: documentChunks.content,
+          })
+          .from(documentChunks)
+          .where(inArray(documentChunks.documentId, targetDocIds));
+
+        const contentLengthByDoc = new Map<string, number>();
+        for (const row of chunkRows) {
+          const prev = contentLengthByDoc.get(row.documentId) ?? 0;
+          contentLengthByDoc.set(
+            row.documentId,
+            prev + (typeof row.content === "string" ? row.content.trim().length : 0),
+          );
+        }
+
+        for (const docId of targetDocIds) {
+          const doc = docsById.get(docId);
+          if (!doc || doc.deletedAt !== null) {
+            throw new DomainError("not_found", `فایل با شناسه ${docId} یافت نشد.`, {
+              missingDocumentId: docId,
+            });
+          }
+          if (doc.ownerUserId !== actor.userId) {
+            throw new DomainError(
+              "forbidden",
+              "شما مجاز به استفاده از فایل متعلق به کاربر دیگر نیستید.",
+              { documentId: docId },
+            );
+          }
+          if (quiz.organizationId && doc.organizationId !== quiz.organizationId) {
+            throw new DomainError(
+              "forbidden",
+              "فایل انتخاب‌شده متعلق به سازمان این آزمون نیست.",
+              { documentId: docId, organizationId: doc.organizationId },
+            );
+          }
+          if (!isPlatformAdmin && !validOrgs.includes(doc.organizationId)) {
+            throw new DomainError(
+              "forbidden",
+              "دسترسی سازمانی به فایل انتخاب‌شده مجاز نیست.",
+              { documentId: docId, organizationId: doc.organizationId },
+            );
+          }
+          if (doc.status !== "extracted" && doc.status !== "ready") {
+            throw new DomainError(
+              "bad_request",
+              `فایل «${doc.originalName}» هنوز استخراج نشده یا استخراج آن ناموفق بوده است.`,
+              { documentId: docId, status: doc.status },
+            );
+          }
+          const textLen = contentLengthByDoc.get(docId) ?? 0;
+          if (textLen < 20) {
+            throw new DomainError(
+              "bad_request",
+              `فایل «${doc.originalName}» فاقد متن قابل استفاده برای تولید سؤال است.`,
+              { documentId: docId, textLength: textLen },
+            );
+          }
         }
       }
     } else {
-      // Fallback for isolated in-memory testing when db client is not wired
-      const defaultCourseId = input.courseId ?? "00000000-0000-0000-0000-000000000000";
-      for (const modId of targetModuleIds) {
-        moduleCourseMap.set(modId, defaultCourseId);
+      const targetModuleIds = allocations.map((a) => a.moduleId);
+      if (this.db) {
+        const sysOrgId = this.resolveSystemOrganizationId();
+        const foundModules = await this.db
+          .select({
+            id: modules.id,
+            courseId: modules.courseId,
+            moduleDeletedAt: modules.deletedAt,
+            courseIsOfficial: courses.isOfficial,
+            courseOrganizationId: courses.organizationId,
+            courseStatus: courses.status,
+            courseDeletedAt: courses.deletedAt,
+          })
+          .from(modules)
+          .innerJoin(courses, eq(modules.courseId, courses.id))
+          .where(inArray(modules.id, targetModuleIds));
+
+        const foundById = new Map(foundModules.map((m) => [m.id, m]));
+
+        for (const modId of targetModuleIds) {
+          const mod = foundById.get(modId);
+          if (!mod || mod.moduleDeletedAt !== null || mod.courseDeletedAt !== null) {
+            throw new DomainError("not_found", `فصل با شناسه ${modId} در سیستم یافت نشد.`, {
+              missingModuleId: modId,
+            });
+          }
+          if (
+            !mod.courseIsOfficial ||
+            !sysOrgId ||
+            mod.courseOrganizationId !== sysOrgId
+          ) {
+            throw new DomainError(
+              "forbidden",
+              "فقط دوره‌های رسمی آوانا برای تولید آزمون در استدیو مجاز هستند.",
+              { moduleId: modId, courseId: mod.courseId },
+            );
+          }
+          if (mod.courseStatus !== "published") {
+            throw new DomainError(
+              "forbidden",
+              "فقط دوره‌های رسمی منتشرشده برای تولید آزمون در استدیو مجاز هستند.",
+              { moduleId: modId, courseId: mod.courseId, status: mod.courseStatus },
+            );
+          }
+          if (input.courseId && mod.courseId !== input.courseId) {
+            throw new DomainError(
+              "bad_request",
+              "فصل انتخاب‌شده متعلق به دوره مشخص‌شده نیست.",
+              {
+                moduleId: modId,
+                expectedCourseId: input.courseId,
+                actualCourseId: mod.courseId,
+              },
+            );
+          }
+          moduleCourseMap.set(mod.id, mod.courseId);
+        }
+      } else {
+        // Fallback for isolated in-memory testing when db client is not wired
+        const defaultCourseId = input.courseId ?? "00000000-0000-0000-0000-000000000000";
+        for (const modId of targetModuleIds) {
+          moduleCourseMap.set(modId, defaultCourseId);
+        }
       }
     }
 
@@ -2307,36 +2669,68 @@ export class StudioService {
     }
 
     const patternSnapshots = await this.loadActiveExamPatternSnapshots();
-    const executableAllocations = filterExecutableTasks(allocations);
     const taskParams: CreateOperationTaskParams[] = [];
     let globalPatternStartIndex = 0;
 
-    for (const alloc of executableAllocations) {
-      const courseId = moduleCourseMap.get(alloc.moduleId)!;
-      const batchSizes = splitQuotaIntoBatches(alloc.quota, MAX_BATCH_SIZE);
-      const batches: CreateOperationBatchParams[] = [];
+    if (isDocumentSource) {
+      const executableDocAllocations = documentAllocations.filter((a) => a.quota > 0);
+      for (const alloc of executableDocAllocations) {
+        const batchSizes = splitQuotaIntoBatches(alloc.quota, MAX_BATCH_SIZE);
+        const batches: CreateOperationBatchParams[] = [];
 
-      for (let i = 0; i < batchSizes.length; i++) {
-        const batchSize = batchSizes[i];
-        const patternAllocations = allocateQuestionPatterns({
-          targetCount: batchSize,
-          patternSnapshots,
-          startIndex: globalPatternStartIndex,
-        });
-        globalPatternStartIndex += batchSize;
-        batches.push({
-          batchIndex: i + 1,
-          targetCount: batchSize,
-          patternAllocations,
+        for (let i = 0; i < batchSizes.length; i++) {
+          const batchSize = batchSizes[i];
+          const patternAllocations = allocateQuestionPatterns({
+            targetCount: batchSize,
+            patternSnapshots,
+            startIndex: globalPatternStartIndex,
+          });
+          globalPatternStartIndex += batchSize;
+          batches.push({
+            batchIndex: i + 1,
+            targetCount: batchSize,
+            patternAllocations,
+          });
+        }
+
+        taskParams.push({
+          courseId: null,
+          moduleId: null,
+          documentId: alloc.documentId,
+          targetQuestionCount: alloc.quota,
+          batches,
         });
       }
+    } else {
+      const executableAllocations = filterExecutableTasks(allocations);
+      for (const alloc of executableAllocations) {
+        const courseId = moduleCourseMap.get(alloc.moduleId)!;
+        const batchSizes = splitQuotaIntoBatches(alloc.quota, MAX_BATCH_SIZE);
+        const batches: CreateOperationBatchParams[] = [];
 
-      taskParams.push({
-        courseId,
-        moduleId: alloc.moduleId,
-        targetQuestionCount: alloc.quota,
-        batches,
-      });
+        for (let i = 0; i < batchSizes.length; i++) {
+          const batchSize = batchSizes[i];
+          const patternAllocations = allocateQuestionPatterns({
+            targetCount: batchSize,
+            patternSnapshots,
+            startIndex: globalPatternStartIndex,
+          });
+          globalPatternStartIndex += batchSize;
+          batches.push({
+            batchIndex: i + 1,
+            targetCount: batchSize,
+            patternAllocations,
+          });
+        }
+
+        taskParams.push({
+          courseId,
+          moduleId: alloc.moduleId,
+          documentId: null,
+          targetQuestionCount: alloc.quota,
+          batches,
+        });
+      }
     }
 
     // 6. Persist operation, tasks, and batches in Store (inside atomic transaction with conflict check)
@@ -2346,10 +2740,13 @@ export class StudioService {
       createdBy: actor.userId,
       totalRequestedQuestions: totalQuestions,
       config: {
+        sourceType: isDocumentSource ? "documents" : "official_course",
         difficulty: input.difficulty ?? "medium",
         instructions: input.instructions ?? "",
         sampleQuestions: input.sampleQuestions ?? [],
-        allChapterAllocations: allocations,
+        ...(isDocumentSource
+          ? { allDocumentAllocations: documentAllocations }
+          : { allChapterAllocations: allocations }),
         idempotencyKey: input.idempotencyKey,
       },
       patternSnapshots,
