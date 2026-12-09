@@ -24,12 +24,12 @@
 import { Worker, type Job } from "bullmq";
 import {
   DomainError,
+  normalizeRequestedContentTypes,
   type Actor,
   type CourseId,
   type DocumentId,
   type GenerationJobId,
   type OrganizationId,
-  type GeneratedContentType,
 } from "@avana/domain";
 import {
   GenerationService,
@@ -71,7 +71,7 @@ function toPayload(job: Job): GenerationJobPayload {
     organizationId: data.organizationId as OrganizationId,
     documentId: data.documentId as DocumentId,
     courseId: data.courseId as CourseId,
-    types: (data.types as GeneratedContentType[]) ?? ["lesson"],
+    types: normalizeRequestedContentTypes(data.types as string[] | string | undefined) ?? [],
     promptVersion:
       typeof data.promptVersion === "string" ? data.promptVersion : undefined,
     generationKey:
@@ -403,6 +403,20 @@ export async function processGenerationJob(
     }
     await refundGenerationDebit(deps, jobId, payload, "job_stopped_pre_execution");
     return { job_id: jobId, status: "stopped" };
+  }
+
+  // Ensure requested types are resolved from payload or persisted generation_jobs.type; never guess defaults.
+  if (!payload.types || payload.types.length === 0) {
+    const recoveredTypes = normalizeRequestedContentTypes(existingJob.type);
+    if (!recoveredTypes || recoveredTypes.length === 0) {
+      const configErr = new DomainError(
+        "bad_request",
+        "تنظیمات خروجی‌های جاب نامعتبر یا ناقص است و امکان اجرای تولید وجود ندارد.",
+      );
+      await markFailed(generationJobStore, jobId, payload, configErr);
+      throw configErr;
+    }
+    payload.types = recoveredTypes;
   }
 
   // Mark running (idempotent — reuses existing started_at) and acquire 10-minute lease.

@@ -19,6 +19,7 @@ import {
   Trash2,
 } from "lucide-react";
 import {
+  buildGenerationPipelineStages,
   normalizeGenerationStage,
   type CanonicalGenerationStage,
   CANONICAL_STAGE_LABELS_FA,
@@ -37,29 +38,23 @@ export interface GenerationDetailsModalProps {
   onRetry?: (documentId: string, courseId?: string | null, organizationId?: string) => void;
   onStop?: (documentId: string, courseId?: string | null, organizationId?: string) => Promise<void> | void;
   onDelete?: (documentId: string, courseId?: string | null, organizationId?: string) => Promise<void> | void;
+  retryError?: string | null;
+  needsManualSelection?: boolean;
+  onClearRetryError?: () => void;
 }
 
-const ORDERED_STAGES: Array<{
-  stage: CanonicalGenerationStage;
-  label: string;
-  icon: typeof BookOpen;
-}> = [
-  { stage: "queued", label: "صف", icon: Clock },
-  { stage: "planning", label: "برنامه‌ریزی", icon: Sparkles },
-  { stage: "lessons", label: "تولید درس‌ها", icon: BookOpen },
-  { stage: "flashcards", label: "تولید فلش‌کارت‌ها", icon: Layers },
-  { stage: "mcqs", label: "تولید سوالات", icon: HelpCircle },
-  { stage: "completed", label: "تکمیل", icon: CheckCircle2 },
-];
-
-const STAGE_ORDER: CanonicalGenerationStage[] = [
-  "queued",
-  "planning",
-  "lessons",
-  "flashcards",
-  "mcqs",
-  "completed",
-];
+const STAGE_META: Record<
+  CanonicalGenerationStage,
+  { label: string; icon: typeof BookOpen }
+> = {
+  queued: { label: CANONICAL_STAGE_LABELS_FA.queued, icon: Clock },
+  planning: { label: CANONICAL_STAGE_LABELS_FA.planning, icon: Sparkles },
+  lessons: { label: CANONICAL_STAGE_LABELS_FA.lessons, icon: BookOpen },
+  flashcards: { label: CANONICAL_STAGE_LABELS_FA.flashcards, icon: Layers },
+  mcqs: { label: CANONICAL_STAGE_LABELS_FA.mcqs, icon: HelpCircle },
+  summary: { label: CANONICAL_STAGE_LABELS_FA.summary, icon: FileText },
+  completed: { label: CANONICAL_STAGE_LABELS_FA.completed, icon: CheckCircle2 },
+};
 
 function sanitizeErrorMessage(rawError?: string | null): string {
   if (!rawError) {
@@ -113,6 +108,9 @@ export function GenerationDetailsModal({
   onRetry,
   onStop,
   onDelete,
+  retryError,
+  needsManualSelection,
+  onClearRetryError,
 }: GenerationDetailsModalProps) {
   const [internalSelectedId, setInternalSelectedId] = useState<string | null>(null);
   const [confirmingAction, setConfirmingAction] = useState<"stop" | "delete" | null>(null);
@@ -127,8 +125,15 @@ export function GenerationDetailsModal({
 
   const currentItem = items.find((i) => i.documentId === activeDocId) || items[0];
 
+  const pipelinePlan = buildGenerationPipelineStages(currentItem?.requestedTypes);
+  const orderedStages = pipelinePlan.stages.map((stage) => ({
+    stage,
+    ...STAGE_META[stage],
+  }));
+
   const normalizedStage = normalizeGenerationStage(currentItem?.stage, currentItem?.status);
-  const currentStageIndex = Math.max(0, STAGE_ORDER.indexOf(normalizedStage));
+  const matchedStageIndex = pipelinePlan.stages.indexOf(normalizedStage);
+  const currentStageIndex = matchedStageIndex >= 0 ? matchedStageIndex : 0;
   const isCompleted = currentItem?.status === "completed";
   const isFailed = currentItem?.status === "failed";
   const isStopped = currentItem?.status === "stopped";
@@ -151,7 +156,7 @@ export function GenerationDetailsModal({
     : currentItem?.progress
     ? currentItem.progress.percentage
     : isGenerating
-    ? Math.round(((currentStageIndex + 0.5) / ORDERED_STAGES.length) * 100)
+    ? Math.round(((currentStageIndex + 0.5) / orderedStages.length) * 100)
     : 0;
 
   const handleExecuteStop = async () => {
@@ -453,6 +458,43 @@ export function GenerationDetailsModal({
             </div>
           )}
 
+          {/* Retry validation / trigger error */}
+          {retryError && (
+            <div className="flex flex-col gap-2.5 p-3.5 rounded-2xl bg-amber-500/10 border border-amber-500/30 text-amber-800 dark:text-amber-200 text-xs">
+              <div className="flex items-start justify-between gap-2">
+                <div className="flex items-start gap-2">
+                  <AlertCircle className="w-4 h-4 shrink-0 mt-0.5 text-amber-600 dark:text-amber-400" />
+                  <span>{retryError}</span>
+                </div>
+                {onClearRetryError && (
+                  <button
+                    type="button"
+                    onClick={onClearRetryError}
+                    className="p-1 rounded-lg hover:bg-amber-500/20 text-amber-700 dark:text-amber-300 shrink-0"
+                    aria-label="بستن خطا"
+                  >
+                    <X className="w-3.5 h-3.5" />
+                  </button>
+                )}
+              </div>
+              {needsManualSelection && onNavigateToReview && (
+                <div className="flex justify-end">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      onClose();
+                      onNavigateToReview(currentItem.courseId, currentItem.documentId);
+                    }}
+                    className="px-3.5 py-1.5 rounded-xl bg-[var(--color-primary-default)] hover:bg-[var(--color-primary-hover)] text-white text-xs font-bold flex items-center gap-1.5 transition-colors"
+                  >
+                    <span>انتخاب دستی خروجی‌ها</span>
+                    <ChevronLeft className="w-3.5 h-3.5" />
+                  </button>
+                </div>
+              )}
+            </div>
+          )}
+
           {/* Error Message Details (if failed) */}
           {isFailed && (
             <div className="p-4 rounded-2xl bg-rose-500/10 border border-rose-500/30 text-rose-700 dark:text-rose-300 text-xs space-y-2">
@@ -484,8 +526,15 @@ export function GenerationDetailsModal({
               <span>مراحل پایپ‌لاین تولید هوشمند (Timeline)</span>
             </h3>
 
+            {!pipelinePlan.isConfigurationKnown && (
+              <div className="flex items-start gap-2 p-3 rounded-xl bg-amber-500/10 border border-amber-500/30 text-amber-800 dark:text-amber-200 text-xs">
+                <AlertCircle className="w-4 h-4 shrink-0 mt-0.5 text-amber-600 dark:text-amber-400" />
+                <span>تنظیمات خروجی‌های این فرآیند نامشخص است؛ مراحل اختصاصی خروجی‌ها نمایش داده نمی‌شوند.</span>
+              </div>
+            )}
+
             <div className="space-y-2">
-              {ORDERED_STAGES.map((s, idx) => {
+              {orderedStages.map((s, idx) => {
                 const isStepCompleted = isCompleted || (idx < currentStageIndex && !isFailed);
                 const isStepActive = !isCompleted && !isFailed && idx === currentStageIndex;
                 const isStepFailed = isFailed && idx === currentStageIndex;

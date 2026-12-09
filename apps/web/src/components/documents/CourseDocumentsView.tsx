@@ -934,7 +934,10 @@ export function CourseDocumentsView({
               const isSelectable =
                 doc.status === "extracted" ||
                 doc.status === "review_pending" ||
-                doc.status === "ready";
+                doc.status === "ready" ||
+                doc.status === "generating" ||
+                doc.status === "pending_generation" ||
+                (doc.status === "failed" && Boolean(doc.quality_analyzed_at));
               return (
                 <DocumentStatusCard
                   key={doc.id}

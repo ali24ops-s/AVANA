@@ -15,14 +15,13 @@ import {
   buildActor,
   DomainError,
   defaultPolicy,
-  normalizeRequestedContentTypes,
 } from "@avana/domain";
+import { selectLatestValidGenerationJob, type GenerationJobStore, type GenerationJobRecord } from "../generation-jobs-store.js";
 import type { DocumentRecord, DocumentStore, ModuleStore, LessonStore, ModuleRecord } from "../../learning/learning-store.js";
 import type { GeneratedContentStore } from "../generation-store.js";
 import type { GenerationProgressService } from "../generation-progress-service.js";
 import type { FlashcardStore, QuizStore, QuizQuestionStore, FlashcardRecord, QuizRecord } from "../../study/study-store.js";
 import type { OrganizationStore } from "../../organizations/organization-store.js";
-import type { GenerationJobStore, GenerationJobRecord } from "../generation-jobs-store.js";
 import type { GenerationQueryService } from "./generation-query-service.js";
 
 export type DocumentContentStatusResource = {
@@ -304,7 +303,14 @@ export class GenerationContentStatusService {
       (c) => c.deletedAt === null && c.status === "regenerating",
     );
 
-    // 6. Resolve requested content types from latest generation job if available
+    const progressRecord = await this.progressService.getRecord(documentId, organizationId);
+    const generationProgress = this.progressService.toResource(
+      progressRecord,
+      doc.status,
+      doc.errorCode,
+    );
+
+    // 6. Resolve requested content types from latest valid generation job if available
     let requestedTypes: GeneratedContentType[] | undefined = undefined;
     let latestJob: GenerationJobRecord | undefined = undefined;
     if (this.generationJobStore) {
@@ -312,16 +318,16 @@ export class GenerationContentStatusService {
         documentId,
         organizationId,
       );
-      const activeJobs = jobs.filter(
-        (j) => j.deletedAt === null && (!courseId || !j.courseId || j.courseId === courseId),
+      const selected = selectLatestValidGenerationJob(
+        jobs,
+        documentId,
+        organizationId,
+        courseId ?? doc.courseId,
+        { progressStatus: generationProgress.status },
       );
-      if (activeJobs.length > 0) {
-        activeJobs.sort(
-          (a, b) =>
-            new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime(),
-        );
-        latestJob = activeJobs[0];
-        requestedTypes = normalizeRequestedContentTypes(latestJob.type);
+      if (selected) {
+        latestJob = selected.job;
+        requestedTypes = selected.requestedTypes;
       }
     }
 
@@ -411,13 +417,6 @@ export class GenerationContentStatusService {
       flashcardsAccepted ||
       examAccepted ||
       reviewSummaryAccepted,
-    );
-
-    const progressRecord = await this.progressService.getRecord(documentId, organizationId);
-    const generationProgress = this.progressService.toResource(
-      progressRecord,
-      doc.status,
-      doc.errorCode,
     );
 
     return {

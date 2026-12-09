@@ -121,7 +121,7 @@ export class BullMqGenerationQueue implements GenerationQueue {
   async enqueueAudioExtractionJob(
     payload: AudioExtractionJobPayload,
   ): Promise<{ jobId: string; status: "pending_extraction" }> {
-    const bullJobId = payload.jobId ?? `extract-audio:${payload.documentId}`;
+    const bullJobId = payload.jobId ?? `extract-audio-${payload.documentId}`;
     const existingJob = await this.queue.getJob(bullJobId);
     if (existingJob) {
       const state = await existingJob.getState();

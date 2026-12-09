@@ -284,6 +284,11 @@ export interface AdminGenerationDetailSource {
 }
 
 export interface AdminGenerationDetail extends AdminGenerationJobRecord {
+  organizationId?: string;
+  documentId?: string;
+  courseId?: string;
+  questionPatternId?: string | null;
+  questionPatternVersion?: number | null;
   provider?: string;
   model?: string;
   startedAt?: string;

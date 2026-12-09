@@ -24,7 +24,11 @@ import {
   type UserId,
   type OrganizationId,
   type CourseId,
+  type DocumentId,
   type LessonId,
+  type QuestionPatternId,
+  type SourcePackRole,
+  normalizeRequestedContentTypes,
   asCourseDraftSessionId,
   asCourseDraftChangeId,
   type DraftEntityType,
@@ -3023,21 +3027,67 @@ export const adminRoutes: FastifyPluginAsync<AdminRouteOptions> = async (
           return reply.status(404).send({ code: "not_found" });
         }
         
-        if (job.status !== "failed") {
-          return reply.status(400).send({ code: "invalid_status", message: "Only failed generation jobs can be retried" });
+        if (job.status !== "failed" && job.status !== "stopped") {
+          return reply.status(400).send({
+            code: "invalid_status",
+            message: "Only failed or stopped generation jobs can be retried",
+          });
         }
-        
-        if (!job.payload) {
-          return reply.status(400).send({ code: "missing_payload", message: "Original job payload is missing, cannot retry" });
+
+        const organizationId = (job.organizationId ?? job.organization?.id) as
+          | OrganizationId
+          | undefined;
+        const documentId = (job.documentId ?? job.document?.id) as
+          | DocumentId
+          | undefined;
+        const courseId = (job.courseId ?? job.course?.id) as
+          | CourseId
+          | undefined;
+
+        if (!organizationId || !documentId || !courseId) {
+          return reply.status(400).send({
+            code: "incomplete_job_metadata",
+            message: "اطلاعات پایه جاب (سازمان، سند یا دوره) برای تلاش مجدد ناقص است.",
+          });
+        }
+
+        const requestedTypes = normalizeRequestedContentTypes(job.type);
+        if (!requestedTypes || requestedTypes.length === 0) {
+          return reply.status(400).send({
+            code: "invalid_job_configuration",
+            message: "تنظیمات خروجی‌های جاب اولیه نامعتبر یا ناقص است و امکان تلاش مجدد خودکار وجود ندارد.",
+          });
         }
 
         // Keep the manual audit log intent since queue might not emit one for 'retry' specifically
         await opts.adminStore.retryGenerationJob(user.userId, id);
-        
+
         if (opts.generationQueue) {
           const retryPayload: GenerationJobPayload = {
-            ...(job.payload as unknown as GenerationJobPayload),
+            requestId: request.id,
+            actorUserId: asUserId(job.user?.id ?? user.userId),
+            actorRole: "platform_admin",
+            organizationId,
+            documentId,
+            courseId,
+            types: requestedTypes,
+            generationKey: `doc:${documentId}:admin:retry:${randomUUID()}`,
             generationContext: "admin",
+            ...(job.sources && job.sources.length > 0
+              ? {
+                  sources: job.sources.map((s) => ({
+                    documentId: asDocumentId(s.documentId),
+                    order: s.orderIndex,
+                    role: (s.role as SourcePackRole) || undefined,
+                  })),
+                }
+              : {}),
+            ...(job.questionPatternId
+              ? { questionPatternId: job.questionPatternId as QuestionPatternId }
+              : {}),
+            ...(typeof job.questionPatternVersion === "number"
+              ? { questionPatternVersion: job.questionPatternVersion }
+              : {}),
           };
           await opts.generationQueue.enqueueGenerationJob(retryPayload);
         }
@@ -4318,6 +4368,7 @@ export const adminRoutes: FastifyPluginAsync<AdminRouteOptions> = async (
         const targetOrg = course.organizationId ?? (session as { organizationId?: OrganizationId }).organizationId;
         if (targetOrg) {
           studyService.invalidateTopicSummaryCache(targetOrg);
+          studyService.invalidateFlashcardSummaryCache(targetOrg);
         }
       }
       return reply.send(result);
@@ -4369,6 +4420,7 @@ export const adminRoutes: FastifyPluginAsync<AdminRouteOptions> = async (
         const course = await opts.courseStore?.findById(courseId);
         if (course?.organizationId) {
           studyService.invalidateTopicSummaryCache(course.organizationId);
+          studyService.invalidateFlashcardSummaryCache(course.organizationId);
         }
       }
       return reply.send(result);

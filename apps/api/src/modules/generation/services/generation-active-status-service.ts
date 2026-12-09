@@ -4,6 +4,7 @@ import {
   type AuthorizationPolicy,
   type CourseId,
   type DocumentId,
+  type GeneratedContentType,
   type OrganizationId,
   type GenerationProgressStatus,
   type GenerationPipelineStage,
@@ -13,6 +14,7 @@ import {
   DomainError,
   defaultPolicy,
 } from "@avana/domain";
+import { selectLatestValidGenerationJob } from "../generation-jobs-store.js";
 import type { DocumentStore } from "../../learning/learning-store.js";
 import type { GeneratedContentStore } from "../generation-store.js";
 import type { GenerationProgressService } from "../generation-progress-service.js";
@@ -36,6 +38,10 @@ export type ActiveGenerationResource = {
   lastActivityAt: string | null;
   error: string | null;
   updatedAt: string;
+  latestJobId?: string | null;
+  requestedTypes?: GeneratedContentType[];
+  questionPatternId?: string | null;
+  questionPatternVersion?: number | null;
 };
 
 /**
@@ -425,10 +431,39 @@ export class GenerationActiveStatusService {
           (doc.updatedAt && now - new Date(doc.updatedAt).getTime() < THREE_MINUTES_MS));
 
       if (isActive || isStopped || isRecent) {
+        let latestJobId: string | null = null;
+        let requestedTypes: GeneratedContentType[] | undefined = undefined;
+        let questionPatternId: string | null = null;
+        let questionPatternVersion: number | null = null;
+        let resolvedCourseId: CourseId | null = doc.courseId ?? null;
+
+        if (this.queryService.generationJobStore) {
+          const jobs = await this.queryService.generationJobStore.listByDocument(
+            doc.id,
+            organizationId,
+          );
+          const selected = selectLatestValidGenerationJob(
+            jobs,
+            doc.id,
+            organizationId,
+            doc.courseId,
+            { progressStatus: res.status },
+          );
+          if (selected) {
+            latestJobId = selected.job.id;
+            requestedTypes = selected.requestedTypes;
+            questionPatternId = selected.job.questionPatternId ?? null;
+            questionPatternVersion = selected.job.questionPatternVersion ?? null;
+            if (!resolvedCourseId && selected.job.courseId) {
+              resolvedCourseId = selected.job.courseId;
+            }
+          }
+        }
+
         items.push({
           documentId: doc.id,
           documentName: doc.originalName,
-          courseId: doc.courseId ?? null,
+          courseId: resolvedCourseId,
           organizationId: doc.organizationId,
           status: res.status,
           stage: res.stage,
@@ -438,6 +473,10 @@ export class GenerationActiveStatusService {
           lastActivityAt: res.lastActivityAt,
           error: res.error,
           updatedAt: record?.updatedAt ?? doc.updatedAt,
+          latestJobId,
+          requestedTypes,
+          questionPatternId,
+          questionPatternVersion,
         });
       }
     }

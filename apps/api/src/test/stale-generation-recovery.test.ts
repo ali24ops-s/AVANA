@@ -271,7 +271,7 @@ describe("Stale Generation Recovery & Lease Architecture (Regression Test Suite)
     expect(types).toContain("review_summary");
   });
 
-  it("Scenario 2: Gateway failure properly transitions document to failed and records error without wiping drafts", async () => {
+  it("Scenario 2: Gateway failure preserves extracted document status without wiping drafts", async () => {
     const { course, document } = await setupCourseAndDocument();
 
     // Configure model gateway to throw service_unavailable
@@ -292,8 +292,8 @@ describe("Stale Generation Recovery & Lease Architecture (Regression Test Suite)
       document.id,
       officialOrgId,
     );
-    expect(updatedDoc?.status).toBe("failed");
-    expect(updatedDoc?.errorCode).toBe("service_unavailable");
+    expect(updatedDoc?.status).toBe("extracted");
+    expect(updatedDoc?.errorCode).toBeNull();
 
     const updatedCourse = await courseStore.findById(course.id);
     expect(updatedCourse?.status).toBe("draft");

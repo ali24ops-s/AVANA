@@ -5252,12 +5252,12 @@ export class GenerationService {
         );
       }
 
-      // Transition documents to generating state immediately
+      // Transition only unextracted/pre-generation documents to generating state;
+      // documents that already completed extraction keep their extraction status
+      // so generation failures never erase extracted state.
       for (const sDoc of allSourceDocs) {
         if (
-          sDoc.status === "extracted" ||
           sDoc.status === "uploaded" ||
-          sDoc.status === "failed" ||
           sDoc.status === "pending_generation"
         ) {
           await this.documentStore.update({
@@ -6002,11 +6002,55 @@ export class GenerationService {
         err instanceof Error ? err.message : String(err),
       );
       for (const sDoc of allSourceDocs) {
+        const latestDoc = await this.requireDocument(organizationId, sDoc.id).catch(() => sDoc);
+        const hasExtractedState =
+          latestDoc.status === "extracted" ||
+          latestDoc.status === "review_pending" ||
+          latestDoc.status === "ready" ||
+          (latestDoc.pageCount !== null &&
+            latestDoc.pageCount > 0 &&
+            latestDoc.qualityAnalyzedAt !== null);
+
+        if (hasExtractedState) {
+          // Preserve extracted status on generation failure; never downgrade to "failed".
+          if (sDoc.id === doc.id) {
+            docStatus = latestDoc.status;
+          }
+          continue;
+        }
+
+        if (
+          latestDoc.status === "generating" ||
+          latestDoc.status === "pending_generation"
+        ) {
+          const docChunks = await this.chunkStore.listByDocument(sDoc.id);
+          if (docChunks.length > 0) {
+            const existingDrafts = await this.generatedContentStore.listByDocument(
+              sDoc.id,
+              organizationId,
+            );
+            const restoredStatus: DocumentRecord["status"] =
+              existingDrafts.some((d) => !d.deletedAt && d.status !== "rejected")
+                ? "review_pending"
+                : "extracted";
+            await this.documentStore.update({
+              ...latestDoc,
+              status: restoredStatus,
+              errorCode: null,
+              updatedAt: nowErr,
+            });
+            if (sDoc.id === doc.id) {
+              docStatus = restoredStatus;
+            }
+            continue;
+          }
+        }
+
         await this.documentStore.update({
-          ...sDoc,
+          ...latestDoc,
           status: "failed",
           errorCode,
-          retryCount: (sDoc.retryCount || 0) + 1,
+          retryCount: (latestDoc.retryCount || 0) + 1,
           updatedAt: nowErr,
         });
       }

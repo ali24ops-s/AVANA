@@ -25,7 +25,7 @@ import { useAuth } from "../../providers/AuthProvider.js";
 import { canUserGenerateContent } from "../../utils/generationPermissions.js";
 import { ComingSoonGenerationModal } from "../generation/ComingSoonGenerationModal.js";
 import type { DocumentResource, DocumentStatus } from "@avana/contracts";
-import { formatPersianOf, toPersianDigits } from "@avana/domain";
+import { formatPersianOf, normalizeRequestedContentTypes, toPersianDigits } from "@avana/domain";
 import { getUserFriendlyErrorMessage, type ErrorContext } from "../../lib/api/error-mapper.js";
 
 export interface DocumentStatusCardProps {
@@ -403,12 +403,15 @@ export function DocumentStatusCard({
       if (!resolvedCourseId) {
         throw new Error("لطفاً ابتدا یک دوره آموزشی انتخاب کنید.");
       }
+      if (!options?.types || options.types.length === 0) {
+        throw new Error("تنظیمات خروجی‌های تولید نامعتبر یا خالی است.");
+      }
       return genApi.triggerGeneration(
         organizationId,
         resolvedCourseId,
         document.id,
         {
-          types: options?.types ?? ["lesson", "flashcard", "quiz", "review_summary"],
+          types: options.types,
           ...(options?.question_pattern_id ? { question_pattern_id: options.question_pattern_id } : {}),
           ...(options?.question_pattern_version ? { question_pattern_version: options.question_pattern_version } : {}),
           ...(options?.question_pattern_ids ? { question_pattern_ids: options.question_pattern_ids } : {}),
@@ -583,21 +586,32 @@ export function DocumentStatusCard({
     });
   };
 
-  const isWaiting =
-    currentStatus === "uploaded" ||
-    currentStatus === "pending_validation" ||
-    currentStatus === "pending_extraction" ||
-    currentStatus === "pending_chunking" ||
-    currentStatus === "pending_generation";
+  const hasValidExtraction = Boolean(
+    currentStatus === "extracted" ||
+      currentStatus === "generating" ||
+      currentStatus === "pending_generation" ||
+      currentStatus === "review_pending" ||
+      currentStatus === "ready" ||
+      (typeof chunkCount === "number" && chunkCount > 0) ||
+      document.quality_analyzed_at ||
+      contentStatus?.lesson?.generated ||
+      contentStatus?.flashcards?.generated ||
+      contentStatus?.exam?.generated ||
+      contentStatus?.review_summary?.generated,
+  );
   const isExtracting =
     currentStatus === "extracting" ||
     currentStatus === "chunking" ||
     currentStatus === "validating";
-  const isExtracted =
-    currentStatus === "extracted" ||
-    currentStatus === "review_pending" ||
-    currentStatus === "ready";
-  const isFailed = currentStatus === "failed";
+  const isWaiting =
+    !hasValidExtraction &&
+    (currentStatus === "uploaded" ||
+      currentStatus === "pending_validation" ||
+      currentStatus === "pending_extraction" ||
+      currentStatus === "pending_chunking" ||
+      currentStatus === "pending_generation");
+  const isExtracted = hasValidExtraction && !isExtracting;
+  const isFailed = currentStatus === "failed" && !hasValidExtraction;
 
   const resolvedJob =
     (activeJobId
@@ -610,8 +624,7 @@ export function DocumentStatusCard({
               status: contentStatus.latest_job.status,
               type:
                 (contentStatus.latest_job as any).type ??
-                (contentStatus.latest_job as any).types?.[0] ??
-                "all",
+                (contentStatus.latest_job as any).types?.[0],
               types: (contentStatus.latest_job as any).types,
               error_message: contentStatus.latest_job.error_message ?? null,
               progress: (contentStatus.latest_job as any).progress,
@@ -626,8 +639,7 @@ export function DocumentStatusCard({
           status: contentStatus.latest_job.status,
           type:
             (contentStatus.latest_job as any).type ??
-            (contentStatus.latest_job as any).types?.[0] ??
-            "all",
+            (contentStatus.latest_job as any).types?.[0],
           types: (contentStatus.latest_job as any).types,
           error_message: contentStatus.latest_job.error_message ?? null,
           progress: (contentStatus.latest_job as any).progress,
@@ -667,18 +679,11 @@ export function DocumentStatusCard({
 
     // 3. Any type in active job
     if (isGenerating && job) {
-      const jTypes: string[] = (job as any).types || (job.type ? [job.type] : []);
-      if (jTypes.includes("all")) {
-        typesSet.add("lesson");
-        typesSet.add("flashcard");
-        typesSet.add("quiz");
-        typesSet.add("review_summary");
-      } else {
-        jTypes.forEach((t) => {
-          if (t === "lesson" || t === "flashcard" || t === "quiz" || t === "review_summary") {
-            typesSet.add(t as any);
-          }
-        });
+      const normalizedJobTypes = normalizeRequestedContentTypes(
+        (job as any).types ?? job.type,
+      );
+      if (normalizedJobTypes) {
+        normalizedJobTypes.forEach((t) => typesSet.add(t));
       }
     }
 
@@ -823,6 +828,9 @@ export function DocumentStatusCard({
   );
 
   const getStatusLabel = (status: string) => {
+    if (isExtracted) {
+      return "استخراج‌شده و آماده";
+    }
     switch (status) {
       case "uploaded":
       case "pending_validation":

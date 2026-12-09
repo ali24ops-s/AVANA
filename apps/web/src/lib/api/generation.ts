@@ -53,6 +53,10 @@ export type ActiveGenerationItem = {
   lastActivityAt: string | null;
   error: string | null;
   updatedAt: string;
+  latestJobId?: string | null;
+  requestedTypes?: ("lesson" | "flashcard" | "quiz" | "review_summary")[];
+  questionPatternId?: string | null;
+  questionPatternVersion?: number | null;
 };
 
 export type DocumentContentStatus = {

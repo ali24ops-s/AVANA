@@ -92,6 +92,7 @@ export function GenerateContentModal({
   const [selectedReviewSummary, setSelectedReviewSummary] = useState(false);
   const [selectedQuestionPatternId, setSelectedQuestionPatternId] = useState<string>("");
   const [selectedQuestionPatternIds, setSelectedQuestionPatternIds] = useState<string[]>([]);
+  const [incompleteRetryWarning, setIncompleteRetryWarning] = useState(false);
 
   // Sync initial selection when modal opens or contentStatus changes
   useEffect(() => {
@@ -108,11 +109,31 @@ export function GenerateContentModal({
           return false;
         });
 
+      const isIncompleteFailedOrStoppedRetry = Boolean(
+        !contentStatus?.active_job_id &&
+          contentStatus?.latest_job &&
+          (contentStatus.latest_job.status === "failed" ||
+            contentStatus.latest_job.status === "stopped") &&
+          (!contentStatus?.requested_types || contentStatus.requested_types.length === 0),
+      );
+
+      const hasMissingGenerationJob = Boolean(
+        !contentStatus?.active_job_id &&
+          contentStatus?.latest_job === null &&
+          (!contentStatus?.requested_types || contentStatus.requested_types.length === 0),
+      );
+
+      const isRetryProgressFailedOrStopped =
+        contentStatus?.generationProgress?.status === "failed" ||
+        contentStatus?.generationProgress?.status === "stopped" ||
+        contentStatus?.progress?.status === "failed";
+
       if (
         !isPastJobCompleted &&
         contentStatus?.requested_types &&
         contentStatus.requested_types.length > 0
       ) {
+        setIncompleteRetryWarning(false);
         const req = contentStatus.requested_types;
         setSelectedLesson(req.includes("lesson") && !contentStatus.lesson?.generated);
         setSelectedFlashcards(req.includes("flashcard") && !contentStatus.flashcards?.generated);
@@ -120,7 +141,16 @@ export function GenerateContentModal({
         setSelectedReviewSummary(
           req.includes("review_summary") && !contentStatus.review_summary?.generated,
         );
+      } else if (isIncompleteFailedOrStoppedRetry || hasMissingGenerationJob) {
+        setIncompleteRetryWarning(
+          isIncompleteFailedOrStoppedRetry || isRetryProgressFailedOrStopped,
+        );
+        setSelectedLesson(false);
+        setSelectedFlashcards(false);
+        setSelectedExam(false);
+        setSelectedReviewSummary(false);
       } else {
+        setIncompleteRetryWarning(false);
         setSelectedLesson(contentStatus ? !contentStatus.lesson?.generated : true);
         setSelectedFlashcards(contentStatus ? !contentStatus.flashcards?.generated : true);
         setSelectedExam(contentStatus ? !contentStatus.exam?.generated : true);
@@ -523,6 +553,12 @@ export function GenerateContentModal({
             </div>
           ) : (
             <>
+              {incompleteRetryWarning && (
+                <div className="flex items-start gap-2.5 p-3 rounded-xl bg-amber-50 dark:bg-amber-950/30 border border-amber-200 dark:border-amber-800 text-amber-800 dark:text-amber-200 text-xs">
+                  <AlertCircle className="w-4 h-4 shrink-0 mt-0.5 text-amber-600 dark:text-amber-400" />
+                  <span>تنظیمات اولیه تولید قبلی ناقص است. برای جلوگیری از تولید خروجی‌های ناخواسته، هیچ گزینه‌ای به‌صورت پیش‌فرض انتخاب نشد؛ لطفاً خروجی‌های موردنظر خود را انتخاب کنید.</span>
+                </div>
+              )}
               <p className="text-xs text-[var(--color-text-muted)]">
                 مشخص کنید برای این فایل چه نوع محتوایی تولید شود. مواردی که از
                 قبل تولید شده‌اند، غیرفعال هستند:

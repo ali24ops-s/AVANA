@@ -42,6 +42,8 @@ export function GlobalGenerationIndicator({
 
   const [isDetailsOpen, setIsDetailsOpen] = useState(false);
   const [selectedDocId, setSelectedDocId] = useState<string | undefined>(undefined);
+  const [retryError, setRetryError] = useState<string | null>(null);
+  const [needsManualSelection, setNeedsManualSelection] = useState(false);
 
   // If user is not an admin, or no active, stopped, or failed items exist, render nothing
   if (!isAdmin || items.length === 0) return null;
@@ -81,18 +83,67 @@ export function GlobalGenerationIndicator({
   };
 
   const handleRetry = async (documentId: string, courseId?: string | null, itemOrgId?: string) => {
-    const targetOrgId = itemOrgId || organizationId || primaryItem?.organizationId || "";
+    const matchedItem = items.find((item) => item.documentId === documentId) ?? primaryItem;
+    const targetOrgId = itemOrgId || organizationId || matchedItem?.organizationId || "";
+    setRetryError(null);
+    setNeedsManualSelection(false);
+    if (!targetOrgId) {
+      setRetryError("اطلاعات سازمان برای تلاش مجدد ناقص است.");
+      return;
+    }
+
     try {
-      if (courseId && targetOrgId) {
-        await genApi.triggerGeneration(targetOrgId, courseId, documentId, {
-          types: ["lesson", "flashcard", "quiz", "review_summary"],
-        });
-        void queryClient.invalidateQueries({
-          queryKey: ["active-generations"],
-        });
+      let resolvedCourseId = courseId || matchedItem?.courseId || undefined;
+      let resolvedTypes = matchedItem?.requestedTypes;
+      const questionPatternId = matchedItem?.questionPatternId ?? undefined;
+      const questionPatternVersion = matchedItem?.questionPatternVersion ?? undefined;
+
+      if (!resolvedTypes || resolvedTypes.length === 0 || !resolvedCourseId) {
+        const contentStatus = await genApi.getDocumentContentStatus(
+          targetOrgId,
+          documentId,
+          resolvedCourseId,
+        );
+        if (!resolvedCourseId && contentStatus?.course_id) {
+          resolvedCourseId = contentStatus.course_id;
+        }
+        const statusTypes =
+          contentStatus?.requested_types && contentStatus.requested_types.length > 0
+            ? contentStatus.requested_types
+            : (contentStatus?.latest_job as { types?: ("lesson" | "flashcard" | "quiz" | "review_summary")[] } | null | undefined)?.types;
+        if (statusTypes && statusTypes.length > 0) {
+          resolvedTypes = statusTypes;
+        }
       }
-    } catch {
-      // Ignored - error will be tracked via backend state
+
+      if (!resolvedTypes || resolvedTypes.length === 0) {
+        setNeedsManualSelection(true);
+        setRetryError("تنظیمات اولیه تولید برای این فایل یافت نشد. برای جلوگیری از تولید خروجی‌های ناخواسته، لطفاً از صفحه فایل خروجی‌های موردنظر خود را به‌صورت دستی انتخاب کنید.");
+        return;
+      }
+
+      if (!resolvedCourseId) {
+        setNeedsManualSelection(true);
+        setRetryError("دوره آموزشی این فایل مشخص نیست. لطفاً از بخش اسناد دوره، خروجی‌های موردنظر خود را انتخاب کنید.");
+        return;
+      }
+
+      await genApi.triggerGeneration(targetOrgId, resolvedCourseId, documentId, {
+        types: resolvedTypes,
+        ...(questionPatternId ? { question_pattern_id: questionPatternId } : {}),
+        ...(typeof questionPatternVersion === "number"
+          ? { question_pattern_version: questionPatternVersion }
+          : {}),
+      });
+      void queryClient.invalidateQueries({
+        queryKey: ["active-generations"],
+      });
+      void queryClient.invalidateQueries({
+        queryKey: ["document-content-status", targetOrgId, documentId],
+      });
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : "خطا در شروع مجدد تولید محتوا";
+      setRetryError(msg);
     }
   };
 
@@ -221,14 +272,28 @@ export function GlobalGenerationIndicator({
       {/* Details Slide-over / Modal */}
       <GenerationDetailsModal
         isOpen={isDetailsOpen}
-        onClose={() => setIsDetailsOpen(false)}
+        onClose={() => {
+          setIsDetailsOpen(false);
+          setRetryError(null);
+          setNeedsManualSelection(false);
+        }}
         items={items}
         selectedDocumentId={selectedDocId}
-        onSelectDocument={(id) => setSelectedDocId(id)}
+        onSelectDocument={(id) => {
+          setSelectedDocId(id);
+          setRetryError(null);
+          setNeedsManualSelection(false);
+        }}
         onNavigateToReview={handleNavigateToReview}
         onRetry={handleRetry}
         onStop={handleStop}
         onDelete={handleDelete}
+        retryError={retryError}
+        needsManualSelection={needsManualSelection}
+        onClearRetryError={() => {
+          setRetryError(null);
+          setNeedsManualSelection(false);
+        }}
       />
     </>
   );

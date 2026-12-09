@@ -157,6 +157,7 @@ export type CanonicalGenerationStage =
   | "lessons"
   | "flashcards"
   | "mcqs"
+  | "summary"
   | "completed";
 
 export const CANONICAL_STAGE_LABELS_FA: Record<CanonicalGenerationStage, string> = {
@@ -165,6 +166,7 @@ export const CANONICAL_STAGE_LABELS_FA: Record<CanonicalGenerationStage, string>
   lessons: "تولید درس‌ها",
   flashcards: "تولید فلش‌کارت‌ها",
   mcqs: "تولید سوالات",
+  summary: "تولید خلاصه مرور",
   completed: "تکمیل",
 };
 
@@ -216,9 +218,11 @@ export function normalizeGenerationStage(
     case "mcqs":
     case "exam":
     case "exams":
+      return "mcqs";
+
     case "summary":
     case "review_summary":
-      return "mcqs";
+      return "summary";
 
     case "completed":
     case "succeeded":
@@ -1363,6 +1367,9 @@ export function normalizeRequestedContentTypes(
   for (const item of items) {
     if (typeof item === "string") {
       const trimmed = item.trim().toLowerCase();
+      if (trimmed === "all") {
+        return [...canonicalOrder];
+      }
       if (validSet.has(trimmed)) {
         matched.add(trimmed as GeneratedContentType);
       }
@@ -1371,6 +1378,45 @@ export function normalizeRequestedContentTypes(
 
   if (matched.size === 0) return undefined;
   return canonicalOrder.filter((t) => matched.has(t));
+}
+
+export type GenerationPipelineStagePlan = {
+  stages: CanonicalGenerationStage[];
+  requestedTypes: GeneratedContentType[];
+  isConfigurationKnown: boolean;
+};
+
+/**
+ * Builds the canonical user-facing pipeline stages strictly from a job's
+ * requested output types. Shared stages (`queued`, `planning`, `completed`)
+ * appear once; output-specific stages (`lessons`, `flashcards`, `mcqs`, `summary`)
+ * are included only when selected. When `requestedTypes` is missing or invalid,
+ * returns only shared stages with `isConfigurationKnown: false` (never guesses all outputs).
+ */
+export function buildGenerationPipelineStages(
+  requestedTypes?: string | string[] | null,
+): GenerationPipelineStagePlan {
+  const normalized = normalizeRequestedContentTypes(requestedTypes);
+  if (!normalized || normalized.length === 0) {
+    return {
+      stages: ["queued", "planning", "completed"],
+      requestedTypes: [],
+      isConfigurationKnown: false,
+    };
+  }
+
+  const stages: CanonicalGenerationStage[] = ["queued", "planning"];
+  if (normalized.includes("lesson")) stages.push("lessons");
+  if (normalized.includes("flashcard")) stages.push("flashcards");
+  if (normalized.includes("quiz")) stages.push("mcqs");
+  if (normalized.includes("review_summary")) stages.push("summary");
+  stages.push("completed");
+
+  return {
+    stages,
+    requestedTypes: normalized,
+    isConfigurationKnown: true,
+  };
 }
 
 

@@ -181,6 +181,39 @@ export class DocumentProcessingService {
   }
 
   /**
+   * Determine whether a document already has a valid, completed extraction persisted.
+   * Requires persisted chunks AND either a post-extraction lifecycle status or
+   * completed extraction metadata (`pageCount` + `qualityAnalyzedAt`), so partial
+   * or interrupted extractions are never falsely treated as complete.
+   */
+  private hasCompletedExtraction(
+    doc: DocumentRecord,
+    existingChunks: readonly unknown[],
+  ): boolean {
+    if (existingChunks.length === 0) {
+      return false;
+    }
+
+    const isExtractionCompletedStatus =
+      doc.status === "extracted" ||
+      doc.status === "pending_generation" ||
+      doc.status === "generating" ||
+      doc.status === "review_pending" ||
+      doc.status === "ready";
+
+    if (isExtractionCompletedStatus) {
+      return true;
+    }
+
+    const hasCompletedExtractionMetadata =
+      doc.pageCount !== null &&
+      doc.pageCount > 0 &&
+      doc.qualityAnalyzedAt !== null;
+
+    return doc.status === "failed" && hasCompletedExtractionMetadata;
+  }
+
+  /**
    * Enqueue an audio document for asynchronous transcription and chunking.
    *
    * Idempotent and concurrency-safe:
@@ -206,14 +239,17 @@ export class DocumentProcessingService {
       return this.toStatus(doc, existingChunks.length > 0 ? existingChunks.length : null);
     }
 
-    const isExtractionCompletedStatus =
-      doc.status === "extracted" ||
-      doc.status === "pending_generation" ||
-      doc.status === "generating" ||
-      doc.status === "review_pending" ||
-      doc.status === "ready";
-
-    if (!reprocess && existingChunks.length > 0 && isExtractionCompletedStatus) {
+    if (!reprocess && this.hasCompletedExtraction(doc, existingChunks)) {
+      if (doc.status === "failed") {
+        const restored: DocumentRecord = {
+          ...doc,
+          status: "extracted",
+          errorCode: null,
+          updatedAt: new Date().toISOString(),
+        };
+        await this.store.update(restored);
+        return this.toStatus(restored, existingChunks.length);
+      }
       return this.toStatus(doc, existingChunks.length);
     }
 
@@ -287,17 +323,17 @@ export class DocumentProcessingService {
 
     // Idempotency: if document has already been extracted, return current status without re-processing
     const existingChunks = await this.chunkStore.listByDocument(documentId);
-    const isExtractionCompletedStatus =
-      doc.status === "extracted" ||
-      doc.status === "pending_generation" ||
-      doc.status === "generating" ||
-      doc.status === "review_pending" ||
-      doc.status === "ready";
-
-    const isAlreadyExtracted =
-      existingChunks.length > 0 && isExtractionCompletedStatus;
-
-    if (isAlreadyExtracted) {
+    if (this.hasCompletedExtraction(doc, existingChunks)) {
+      if (doc.status === "failed") {
+        const restored: DocumentRecord = {
+          ...doc,
+          status: "extracted",
+          errorCode: null,
+          updatedAt: new Date().toISOString(),
+        };
+        await this.store.update(restored);
+        return this.toStatus(restored, existingChunks.length);
+      }
       return this.toStatus(doc, existingChunks.length);
     }
 
@@ -517,10 +553,16 @@ export class DocumentProcessingService {
   ): Promise<DocumentExtractionStatus> {
     await this.authorize(actor, organizationId, "document:read");
     const doc = await this.requireDocument(organizationId, documentId);
-    const chunkCount =
-      doc.status === "extracted" || doc.status === "failed"
-        ? (await this.chunkStore.listByDocument(documentId)).length
-        : null;
+    const shouldCountChunks =
+      doc.status === "extracted" ||
+      doc.status === "pending_generation" ||
+      doc.status === "generating" ||
+      doc.status === "review_pending" ||
+      doc.status === "ready" ||
+      doc.status === "failed";
+    const chunkCount = shouldCountChunks
+      ? (await this.chunkStore.listByDocument(documentId)).length
+      : null;
     return this.toStatus(doc, chunkCount);
   }
 

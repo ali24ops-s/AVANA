@@ -356,7 +356,7 @@ describe("GenerationService", () => {
       expect(hasTable).toBe(true);
     });
 
-    it("persists status failed and errorCode when generation throws", async () => {
+    it("preserves extracted document status and does not mark document failed when generation throws", async () => {
       const docId = randomUUID() as DocumentId;
       const doc = makeDocument({ id: docId }, organizationId);
       await documentStore.create(doc);
@@ -385,9 +385,9 @@ describe("GenerationService", () => {
       ).rejects.toMatchObject({ code: "rate_limit_exceeded" });
 
       const updatedDoc = await documentStore.findByIdForOrganization(docId, organizationId);
-      expect(updatedDoc!.status).toBe("failed");
-      expect(updatedDoc!.errorCode).toBe("rate_limit_exceeded");
-      expect(updatedDoc!.retryCount).toBe(1);
+      expect(updatedDoc!.status).toBe("extracted");
+      expect(updatedDoc!.errorCode).toBeNull();
+      expect(updatedDoc!.retryCount).toBe(0);
     });
 
     it("regression: Stage 2 isolates session chunks and never sends full document chunks for invalid/empty relevantChunkIds", async () => {

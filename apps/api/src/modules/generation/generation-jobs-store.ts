@@ -15,12 +15,14 @@
  * stores (for production).
  */
 
-import type {
-  CourseId,
-  DocumentId,
-  GenerationJobId,
-  OrganizationId,
-  SourcePackRole,
+import {
+  normalizeRequestedContentTypes,
+  type CourseId,
+  type DocumentId,
+  type GeneratedContentType,
+  type GenerationJobId,
+  type OrganizationId,
+  type SourcePackRole,
 } from "@avana/domain";
 import type { GenerationJobStatus } from "@avana/domain";
 
@@ -152,4 +154,64 @@ export interface GenerationJobStore {
     documentId: DocumentId,
     organizationId: OrganizationId,
   ): Promise<void>;
+}
+
+/**
+ * Select the newest valid generation job for (documentId, organizationId).
+ * When `courseId` is provided, only jobs matching that `courseId` are eligible
+ * (jobs from a previous course are never reused). When `courseId` is absent,
+ * any valid job for the same (documentId, organizationId) may be selected.
+ * When `progressStatus` is `"failed"` or `"stopped"`, a job with
+ * `status = "succeeded"` is never selected as a retry source.
+ */
+export function selectLatestValidGenerationJob(
+  jobs: GenerationJobRecord[],
+  documentId: DocumentId,
+  organizationId: OrganizationId,
+  courseId?: CourseId | null,
+  options?: {
+    progressStatus?: string | null;
+  },
+): { job: GenerationJobRecord; requestedTypes: GeneratedContentType[] } | undefined {
+  const validScopedJobs: Array<{
+    job: GenerationJobRecord;
+    requestedTypes: GeneratedContentType[];
+  }> = [];
+
+  for (const job of jobs) {
+    if (
+      job.deletedAt !== null ||
+      job.documentId !== documentId ||
+      job.organizationId !== organizationId
+    ) {
+      continue;
+    }
+    if (courseId && job.courseId !== courseId) {
+      continue;
+    }
+    const requestedTypes = normalizeRequestedContentTypes(job.type);
+    if (!requestedTypes || requestedTypes.length === 0) {
+      continue;
+    }
+    validScopedJobs.push({ job, requestedTypes });
+  }
+
+  if (validScopedJobs.length === 0) {
+    return undefined;
+  }
+
+  validScopedJobs.sort(
+    (a, b) =>
+      new Date(b.job.createdAt).getTime() - new Date(a.job.createdAt).getTime(),
+  );
+
+  const newest = validScopedJobs[0];
+  const isRetryableProgress =
+    options?.progressStatus === "failed" ||
+    options?.progressStatus === "stopped";
+  if (isRetryableProgress && newest.job.status === "succeeded") {
+    return undefined;
+  }
+
+  return newest;
 }
