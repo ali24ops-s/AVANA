@@ -118,6 +118,7 @@ export class StudioAiService {
         ],
         jsonSchema: { type: "quizzes" },
         temperature: 0.2,
+        useModelMaxOutputTokens: true,
         correlationId,
         organizationId,
         documentId,

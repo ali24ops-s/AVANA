@@ -1,5 +1,6 @@
 import { describe, it, expect, vi, beforeEach } from "vitest";
 import type { Job } from "bullmq";
+import { DomainError } from "@avana/domain";
 import {
   processStudioExamBatchJob,
   type StudioExamProcessorDeps,
@@ -1118,6 +1119,309 @@ describe("Studio Exam Batch Generation Worker & Processing Engine (Phase 2)", ()
       expect(res.scannedCount).toBe(0);
       expect(res.recoveredBatchesCount).toBe(0);
       expect(res.recoveredBatchIds).toHaveLength(0);
+    });
+
+    it("27. passes useModelMaxOutputTokens=true and omits artificial maxTokens cap in Exam Studio batch generation", async () => {
+      const completeSpy = vi.spyOn(mockGateway, "complete");
+
+      const result = await processStudioExamBatchJob(mockJob, {
+        store: mockStore,
+        gateway: mockGateway,
+        logger: () => {},
+      });
+
+      expect(result.status).toBe("succeeded");
+      const batchCalls = completeSpy.mock.calls
+        .map((args) => args[0])
+        .filter((req) => req.stage === "studio_exam_batch");
+      expect(batchCalls).toHaveLength(1);
+      expect(batchCalls[0].maxTokens).toBeUndefined();
+      expect(batchCalls[0].useModelMaxOutputTokens).toBe(true);
+    });
+
+    const makeStudioSlotQuestion = (idx: number) => ({
+      questionIndex: idx,
+      question: `سؤال علمی شماره ${idx} درباره مکانیسم اثر داروهای قلبی و عروقی در بالین چیست؟`,
+      questionType: "multiple_choice",
+      choices: [
+        `مهار مستقیم آنزیم مبدل آنژیوتانسین در بافت ${idx}`,
+        `بلوک انتخابی گیرنده بتا آدرنرژیک در عضله ${idx}`,
+        `افزایش بازجذب لوله‌ای سدیم و آب در کلیه ${idx}`,
+        `تحریک ترشح آلدوسترون از قشر آدرنال ${idx}`,
+      ],
+      correctAnswer: `مهار مستقیم آنزیم مبدل آنژیوتانسین در بافت ${idx}`,
+      explanation: `توضیح کامل علمی برای سؤال شماره ${idx} بر اساس منابع درسی.`,
+      difficulty: "medium",
+    });
+
+    const makeTenSlotDetails = (existingIndices: number[] = []): BatchExecutionDetails => ({
+      ...defaultBatchDetails,
+      batch: {
+        ...defaultBatchDetails.batch,
+        targetCount: 10,
+        generatedCount: existingIndices.length,
+        patternAllocations: Array.from({ length: 10 }, (_, i) => ({
+          questionIndex: i + 1,
+          patternId: "pat-1",
+          patternVersion: 1,
+        })),
+      },
+      existingQuestions: existingIndices.map((idx) => ({
+        id: `q-existing-${idx}`,
+        questionIndex: idx,
+        patternId: "pat-1",
+        patternVersion: 1,
+        question: `سؤال علمی قبلی شماره ${idx} درباره فارماکولوژی بالینی`,
+      })),
+    });
+
+    it("28. splits a 10-question batch on GEMINI_RESPONSE_TRUNCATED into 5+5 sub-chunks, preserves model pinning, avoids duplicates, and completes operation", async () => {
+      const details10 = makeTenSlotDetails([]);
+      mockStore.getBatchExecutionDetails = vi.fn().mockResolvedValue(details10);
+      mockStore.acquireOperationModelSlot = vi.fn().mockResolvedValue({ role: "leader", fencingToken: "lock-1" });
+      mockStore.pinOperationModel = vi.fn().mockResolvedValue("gemini-3.8-flash");
+
+      const persistedSlots = new Set<number>();
+      mockStore.saveBatchQuestionsAndFinalize = vi.fn().mockImplementation(async (params) => {
+        for (const q of params.questions) {
+          persistedSlots.add(q.questionIndex);
+        }
+        return {
+          generatedCount: persistedSlots.size,
+          isCompleted: persistedSlots.size >= 10,
+        };
+      });
+
+      const requestedSlotGroups: number[][] = [];
+      const promptsSeen: string[] = [];
+      const pinnedModelsSeen: Array<string | undefined> = [];
+
+      mockGateway.complete = vi.fn().mockImplementation(async (req: CompletionRequest) => {
+        const userMsg = req.messages?.[1]?.content ?? "";
+        promptsSeen.push(userMsg);
+        pinnedModelsSeen.push(req.model);
+        const indices = Array.from(userMsg.matchAll(/QUESTION SLOT INDEX:\s*(\d+)/g)).map((m) => Number(m[1]));
+        requestedSlotGroups.push(indices);
+
+        if (indices.length === 10) {
+          throw new DomainError("unprocessable", "GEMINI_RESPONSE_TRUNCATED: MAX_TOKENS limit");
+        }
+        return {
+          text: JSON.stringify({ questions: indices.map((idx) => makeStudioSlotQuestion(idx)) }),
+          model: "gemini-3.8-flash",
+          usage: { inputTokens: 100, outputTokens: 500 },
+          finishReason: "STOP",
+        };
+      });
+
+      const result = await processStudioExamBatchJob(mockJob, {
+        store: mockStore,
+        gateway: mockGateway,
+        logger: () => {},
+      });
+
+      expect(result.status).toBe("succeeded");
+      expect(result.isCompleted).toBe(true);
+      expect(result.generatedCount).toBe(10);
+      expect(requestedSlotGroups).toEqual([
+        [1, 2, 3, 4, 5, 6, 7, 8, 9, 10],
+        [1, 2, 3, 4, 5],
+        [6, 7, 8, 9, 10],
+      ]);
+      // Second sub-chunk must use the pinned model from the first successful sub-chunk
+      expect(pinnedModelsSeen[2]).toBe("gemini-3.8-flash");
+      // Second sub-chunk prompt must include stems from first sub-chunk to prevent duplicates
+      expect(promptsSeen[2]).toContain("سؤال علمی شماره 1 درباره مکانیسم اثر داروهای قلبی");
+      expect(mockStore.pinOperationModel).toHaveBeenCalledTimes(1);
+      expect(mockStore.reconcileTaskAndOperation).toHaveBeenCalledTimes(2);
+    });
+
+    it("29. preserves previously saved questions [1, 2] when [3..10] truncates and splits only missing slots", async () => {
+      const detailsPartial = makeTenSlotDetails([1, 2]);
+      mockStore.getBatchExecutionDetails = vi.fn().mockResolvedValue(detailsPartial);
+
+      const persistedSlots = new Set<number>([1, 2]);
+      mockStore.saveBatchQuestionsAndFinalize = vi.fn().mockImplementation(async (params) => {
+        for (const q of params.questions) {
+          persistedSlots.add(q.questionIndex);
+        }
+        return {
+          generatedCount: persistedSlots.size,
+          isCompleted: persistedSlots.size >= 10,
+        };
+      });
+
+      const requestedSlotGroups: number[][] = [];
+      mockGateway.complete = vi.fn().mockImplementation(async (req: CompletionRequest) => {
+        const userMsg = req.messages?.[1]?.content ?? "";
+        const indices = Array.from(userMsg.matchAll(/QUESTION SLOT INDEX:\s*(\d+)/g)).map((m) => Number(m[1]));
+        requestedSlotGroups.push(indices);
+
+        if (indices.length > 4) {
+          throw new DomainError("unprocessable", "GEMINI_RESPONSE_TRUNCATED: MAX_TOKENS limit");
+        }
+        return {
+          text: JSON.stringify({ questions: indices.map((idx) => makeStudioSlotQuestion(idx)) }),
+          model: "gemini-3.8-flash",
+          usage: { inputTokens: 100, outputTokens: 300 },
+          finishReason: "STOP",
+        };
+      });
+
+      const result = await processStudioExamBatchJob(mockJob, {
+        store: mockStore,
+        gateway: mockGateway,
+        logger: () => {},
+      });
+
+      expect(result.status).toBe("succeeded");
+      expect(result.generatedCount).toBe(10);
+      expect(requestedSlotGroups).toEqual([
+        [3, 4, 5, 6, 7, 8, 9, 10],
+        [3, 4, 5, 6],
+        [7, 8, 9, 10],
+      ]);
+      // Slots 1 and 2 were never re-requested
+      for (const grp of requestedSlotGroups) {
+        expect(grp).not.toContain(1);
+        expect(grp).not.toContain(2);
+      }
+    });
+
+    it("30. continues remaining sub-chunks when a single-slot chunk hits GEMINI_RESPONSE_TRUNCATED, then finalizes without useless retry", async () => {
+      const details4 = {
+        ...defaultBatchDetails,
+        batch: {
+          ...defaultBatchDetails.batch,
+          targetCount: 4,
+          patternAllocations: [1, 2, 3, 4].map((i) => ({ questionIndex: i, patternId: "pat-1", patternVersion: 1 })),
+        },
+        existingQuestions: [],
+      };
+      mockStore.getBatchExecutionDetails = vi.fn().mockResolvedValue(details4);
+
+      const persistedSlots = new Set<number>();
+      mockStore.saveBatchQuestionsAndFinalize = vi.fn().mockImplementation(async (params) => {
+        for (const q of params.questions) persistedSlots.add(q.questionIndex);
+        return { generatedCount: persistedSlots.size, isCompleted: persistedSlots.size >= 4 };
+      });
+
+      const requestedSlotGroups: number[][] = [];
+      mockGateway.complete = vi.fn().mockImplementation(async (req: CompletionRequest) => {
+        const userMsg = req.messages?.[1]?.content ?? "";
+        const indices = Array.from(userMsg.matchAll(/QUESTION SLOT INDEX:\s*(\d+)/g)).map((m) => Number(m[1]));
+        requestedSlotGroups.push(indices);
+
+        // Truncate whenever slot 2 is present (even as single slot [2])
+        if (indices.includes(2)) {
+          throw new DomainError("unprocessable", "GEMINI_RESPONSE_TRUNCATED: MAX_TOKENS limit");
+        }
+        return {
+          text: JSON.stringify({ questions: indices.map((idx) => makeStudioSlotQuestion(idx)) }),
+          model: "gemini-3.8-flash",
+          usage: { inputTokens: 100, outputTokens: 200 },
+          finishReason: "STOP",
+        };
+      });
+
+      await expect(
+        processStudioExamBatchJob(mockJob, {
+          store: mockStore,
+          gateway: mockGateway,
+          logger: () => {},
+        }),
+      ).rejects.toThrow(/اسلات\(های\) 2/);
+
+      // Must have continued to process slots 1, 3, 4 despite slot 2 failing!
+      expect(persistedSlots.has(1)).toBe(true);
+      expect(persistedSlots.has(3)).toBe(true);
+      expect(persistedSlots.has(4)).toBe(true);
+      expect(persistedSlots.has(2)).toBe(false);
+      expect(mockStore.handleBatchFinalFailureAndReconcile).toHaveBeenCalledWith(
+        expect.objectContaining({
+          batchId: "batch-1",
+          errorCode: "gemini_response_truncated",
+        }),
+      );
+    });
+
+    it("31. stops cleanly as superseded between sub-chunks if lease/heartbeat aborts mid-flight", async () => {
+      const details10 = makeTenSlotDetails([]);
+      mockStore.getBatchExecutionDetails = vi.fn().mockResolvedValue(details10);
+      mockStore.heartbeatBatch = vi.fn().mockResolvedValue(false);
+
+      mockGateway.complete = vi.fn().mockImplementation(async () => {
+        // Wait long enough for heartbeat (10ms) to fail and abort signal
+        await new Promise((r) => setTimeout(r, 25));
+        throw new DomainError("unprocessable", "GEMINI_RESPONSE_TRUNCATED: MAX_TOKENS limit");
+      });
+
+      const result = await processStudioExamBatchJob(mockJob, {
+        store: mockStore,
+        gateway: mockGateway,
+        heartbeatIntervalMs: 10,
+        logger: () => {},
+      });
+
+      expect(result.status).toBe("superseded");
+      expect(result.reason).toBe("operation_cancelled");
+    });
+
+    it("32. keeps Quality Gate rejected slots from sub-chunk 1 isolated while persisting valid sub-chunk 2 slots for targeted retry", async () => {
+      const details4 = {
+        ...defaultBatchDetails,
+        batch: {
+          ...defaultBatchDetails.batch,
+          targetCount: 4,
+          patternAllocations: [1, 2, 3, 4].map((i) => ({ questionIndex: i, patternId: "pat-1", patternVersion: 1 })),
+        },
+        existingQuestions: [],
+      };
+      mockStore.getBatchExecutionDetails = vi.fn().mockResolvedValue(details4);
+
+      const persistedSlots = new Set<number>();
+      mockStore.saveBatchQuestionsAndFinalize = vi.fn().mockImplementation(async (params) => {
+        for (const q of params.questions) persistedSlots.add(q.questionIndex);
+        return { generatedCount: persistedSlots.size, isCompleted: persistedSlots.size >= 4 };
+      });
+
+      mockGateway.complete = vi.fn().mockImplementation(async (req: CompletionRequest) => {
+        const userMsg = req.messages?.[1]?.content ?? "";
+        const indices = Array.from(userMsg.matchAll(/QUESTION SLOT INDEX:\s*(\d+)/g)).map((m) => Number(m[1]));
+        if (indices.length === 4) {
+          throw new DomainError("unprocessable", "GEMINI_RESPONSE_TRUNCATED: MAX_TOKENS limit");
+        }
+        if (indices.includes(1)) {
+          // Slot 1 valid, slot 2 has forbidden omnibus choice -> rejected by Quality Gate
+          const badQ2 = {
+            ...makeStudioSlotQuestion(2),
+            choices: ["همه موارد", "گزینه دوم انحرافی", "گزینه سوم انحرافی", "گزینه چهارم انحرافی"],
+          };
+          return {
+            text: JSON.stringify({ questions: [makeStudioSlotQuestion(1), badQ2] }),
+            model: "gemini-3.8-flash",
+            usage: { inputTokens: 100, outputTokens: 200 },
+            finishReason: "STOP",
+          };
+        }
+        return {
+          text: JSON.stringify({ questions: indices.map((idx) => makeStudioSlotQuestion(idx)) }),
+          model: "gemini-3.8-flash",
+          usage: { inputTokens: 100, outputTokens: 200 },
+          finishReason: "STOP",
+        };
+      });
+
+      await expect(
+        processStudioExamBatchJob(mockJob, {
+          store: mockStore,
+          gateway: mockGateway,
+          logger: () => {},
+        }),
+      ).rejects.toThrow(/با استاندارد کیفیت مطابقت نداشت/);
+
+      expect(Array.from(persistedSlots).sort()).toEqual([1, 3, 4]);
+      expect(mockStore.releaseLeaseOnTransientError).toHaveBeenCalledTimes(1);
     });
   });
 });

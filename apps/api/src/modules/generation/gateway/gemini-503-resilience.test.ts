@@ -742,5 +742,169 @@ describe("Gemini 503 — Mandatory Architectural Requirements (Tests 11-15)", ()
     // This is the bounded upper limit regardless of BullMQ retry count
     expect(requestCount).toBe(3);
   });
+
+  it("useModelMaxOutputTokens resolves official outputTokenLimit from Gemini models API and caches it", async () => {
+    const capturedGenConfigs: Array<Record<string, unknown>> = [];
+    let metadataGetCount = 0;
+
+    const mockFetch = vi.fn(async (url: unknown, init?: RequestInit) => {
+      const urlStr = String(url);
+      if (init?.method === "GET" && urlStr.includes("/v1beta/models/gemini-3.8-flash")) {
+        metadataGetCount += 1;
+        return new Response(
+          JSON.stringify({ name: "models/gemini-3.8-flash", outputTokenLimit: 65536 }),
+          { status: 200, headers: { "Content-Type": "application/json" } },
+        );
+      }
+
+      const body = JSON.parse(String(init?.body ?? "{}")) as {
+        generationConfig?: Record<string, unknown>;
+      };
+      capturedGenConfigs.push(body.generationConfig ?? {});
+      return new Response(
+        JSON.stringify({
+          candidates: [
+            { content: { parts: [{ text: "{\"questions\":[]}" }], role: "model" }, finishReason: "STOP" },
+          ],
+          usageMetadata: { promptTokenCount: 10, candidatesTokenCount: 5 },
+          modelVersion: "gemini-3.8-flash",
+        }),
+        { status: 200, headers: { "Content-Type": "application/json" } },
+      );
+    });
+
+    const gateway = new GeminiModelGateway({
+      apiKey: FAKE_KEY_1,
+      fetchFn: mockFetch as unknown as typeof fetch,
+    });
+
+    await gateway.complete({
+      ...makeCompletionRequest(),
+      routeKey: "studio_exam",
+      stage: "studio_exam_batch",
+      useModelMaxOutputTokens: true,
+    });
+
+    await gateway.complete({
+      ...makeCompletionRequest(),
+      routeKey: "studio_exam",
+      stage: "studio_exam_batch",
+      useModelMaxOutputTokens: true,
+    });
+
+    expect(metadataGetCount).toBe(1);
+    expect(capturedGenConfigs[0].maxOutputTokens).toBe(65536);
+    expect(capturedGenConfigs[1].maxOutputTokens).toBe(65536);
+  });
+
+  it("useModelMaxOutputTokens omits maxOutputTokens (never guesses 4000/8192) when models API is unavailable", async () => {
+    const capturedGenConfigs: Array<Record<string, unknown>> = [];
+
+    const mockFetch = vi.fn(async (_url: unknown, init?: RequestInit) => {
+      if (init?.method === "GET") {
+        return new Response("Not Found", { status: 404 });
+      }
+      const body = JSON.parse(String(init?.body ?? "{}")) as {
+        generationConfig?: Record<string, unknown>;
+      };
+      capturedGenConfigs.push(body.generationConfig ?? {});
+      return new Response(
+        JSON.stringify({
+          candidates: [
+            { content: { parts: [{ text: "OK" }], role: "model" }, finishReason: "STOP" },
+          ],
+          usageMetadata: { promptTokenCount: 5, candidatesTokenCount: 2 },
+          modelVersion: "gemini-3.8-flash",
+        }),
+        { status: 200, headers: { "Content-Type": "application/json" } },
+      );
+    });
+
+    const gateway = new GeminiModelGateway({
+      apiKey: FAKE_KEY_1,
+      fetchFn: mockFetch as unknown as typeof fetch,
+    });
+
+    await gateway.complete({
+      ...makeCompletionRequest(),
+      routeKey: "studio_exam",
+      stage: "studio_exam_batch",
+      useModelMaxOutputTokens: true,
+    });
+
+    expect("maxOutputTokens" in capturedGenConfigs[0]).toBe(false);
+  });
+
+  it("negative-caches 404 metadata for 5 minutes and 5xx/network errors for 1 minute, then retries after TTL expiry", async () => {
+    vi.useFakeTimers();
+    try {
+      vi.setSystemTime(new Date("2026-12-08T10:00:00.000Z"));
+      let metadataGetCount = 0;
+      let metadataStatus = 404;
+
+      const mockFetch = vi.fn(async (_url: unknown, init?: RequestInit) => {
+        if (init?.method === "GET") {
+          metadataGetCount += 1;
+          if (metadataStatus === 200) {
+            return new Response(
+              JSON.stringify({ name: "models/gemini-3.8-flash", outputTokenLimit: 65536 }),
+              { status: 200, headers: { "Content-Type": "application/json" } },
+            );
+          }
+          return new Response("Error", { status: metadataStatus });
+        }
+        return new Response(
+          JSON.stringify({
+            candidates: [{ content: { parts: [{ text: "OK" }], role: "model" }, finishReason: "STOP" }],
+            usageMetadata: { promptTokenCount: 5, candidatesTokenCount: 2 },
+            modelVersion: "gemini-3.8-flash",
+          }),
+          { status: 200, headers: { "Content-Type": "application/json" } },
+        );
+      });
+
+      const gateway = new GeminiModelGateway({
+        apiKey: FAKE_KEY_1,
+        fetchFn: mockFetch as unknown as typeof fetch,
+      });
+
+      const req = {
+        ...makeCompletionRequest(),
+        routeKey: "studio_exam",
+        stage: "studio_exam_batch",
+        useModelMaxOutputTokens: true,
+      };
+
+      // 1. 404 -> negative cached for 5 minutes
+      await gateway.complete(req);
+      await gateway.complete(req);
+      expect(metadataGetCount).toBe(1);
+
+      // Advance 4m59s -> still negative cached
+      vi.advanceTimersByTime(299_000);
+      await gateway.complete(req);
+      expect(metadataGetCount).toBe(1);
+
+      // Advance past 5m -> retries GET, now 500 -> negative cached for 1 minute
+      metadataStatus = 500;
+      vi.advanceTimersByTime(2_000);
+      await gateway.complete(req);
+      expect(metadataGetCount).toBe(2);
+
+      await gateway.complete(req);
+      expect(metadataGetCount).toBe(2);
+
+      // Advance past 1m -> retries GET, now 200 -> cached for 1 hour
+      metadataStatus = 200;
+      vi.advanceTimersByTime(61_000);
+      await gateway.complete(req);
+      expect(metadataGetCount).toBe(3);
+
+      await gateway.complete(req);
+      expect(metadataGetCount).toBe(3);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
 });
 

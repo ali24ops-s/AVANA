@@ -47,12 +47,22 @@ import {
 
 export const HEARTBEAT_INTERVAL_MS = 20_000; // 20 seconds
 export const LEASE_DURATION_SECONDS = 120; // 2 minutes
+export const MAX_ADAPTIVE_JOB_ELAPSED_MS = 240_000; // 4 minutes per job attempt
+
+export function isGeminiTruncatedError(err: unknown): boolean {
+  return (
+    err instanceof DomainError &&
+    err.code === "unprocessable" &&
+    err.message.includes("GEMINI_RESPONSE_TRUNCATED")
+  );
+}
 
 export interface StudioExamProcessorDeps {
   store: StudioExamStore;
   gateway: ModelGateway;
   heartbeatIntervalMs?: number;
   leaseDurationSeconds?: number;
+  maxAdaptiveJobElapsedMs?: number;
   logger?: (msg: string) => void;
 }
 
@@ -257,20 +267,14 @@ export async function processStudioExamBatchJob(
       });
     }
 
-    // 6. Build prompt
+    // 6. Prepare prompt context & adaptive sub-chunking queue
     const difficulty = (operation.config.difficulty as string) ?? "medium";
     const customInstructions = (operation.config.instructions as string) ?? undefined;
 
     const existingQuestionStems = existingQuestions.map((q) => q.question);
-
-    const userPrompt = buildStudioExamUserPrompt({
-      lessonMarkdown: lessonContent.combinedMarkdown,
-      lessons: lessonContent.lessons,
-      missingSlots: missingSlotInstructions,
-      difficulty,
-      instructions: customInstructions,
-      existingQuestionStems,
-    });
+    const persistedSlotIndices = new Set<number>(existingQuestions.map((q) => q.questionIndex));
+    const maxAdaptiveElapsedMs = deps.maxAdaptiveJobElapsedMs ?? MAX_ADAPTIVE_JOB_ELAPSED_MS;
+    const jobStartedAt = Date.now();
 
     // 7. Start periodic heartbeat during LLM generation
     startHeartbeat();
@@ -317,131 +321,242 @@ export async function processStudioExamBatchJob(
       }
     }
 
-    logger(`Calling Gemini Gateway for ${missingSlotInstructions.length} missing slot(s)...`);
-    let completion: Awaited<ReturnType<typeof deps.gateway.complete>>;
-    try {
-      completion = await deps.gateway.complete({
-        promptVersion: "studio_exam_batch_v2",
-        routeKey: "studio_exam",
-        model: pinnedStudioModel,
-        disableModelFallback: Boolean(pinnedStudioModel),
-        messages: [
-          { role: "system", content: STUDIO_EXAM_SYSTEM_PROMPT },
-          { role: "user", content: userPrompt },
-        ],
-        jsonSchema: { type: "studio_exam_questions" },
-        temperature: 0.2,
-        maxTokens: 4000,
-        correlationId: `studio_batch_${batchId}_${fencingToken}`,
-        jobId: job.id,
-        organizationId: asOrganizationId(operation.organizationId ?? "00000000-0000-0000-0000-000000000000"),
-        documentId: asDocumentId("00000000-0000-0000-0000-000000000000"),
-        stage: "studio_exam_batch",
-        signal: abortController.signal,
-      });
-      if (
-        !abortController.signal.aborted &&
-        !pinnedStudioModel &&
-        completion.model &&
-        typeof deps.store.pinOperationModel === "function"
-      ) {
-        await deps.store.pinOperationModel(
-          operation.id,
-          completion.model,
-          modelLockToken ? { batchId, fencingToken: modelLockToken } : undefined,
+    const pendingChunks: MissingSlotInstruction[][] = [missingSlotInstructions];
+    const unrecoverableTruncatedSlots: number[] = [];
+    const qualityErrors: string[] = [];
+    let latestSaveResult: { generatedCount: number; isCompleted: boolean } = {
+      generatedCount: existingQuestions.length,
+      isCompleted: false,
+    };
+    let savedCountInThisRun = 0;
+    let hitTimeBudget = false;
+    let subChunkAttempt = 0;
+
+    while (pendingChunks.length > 0) {
+      if (abortController.signal.aborted) {
+        const abortReason = abortController.signal.reason;
+        if (abortReason instanceof WorkerStopError || abortReason instanceof FencingTokenStaleError) {
+          throw abortReason;
+        }
+        throw new WorkerStopError(
+          "operation_cancelled",
+          "Processing aborted: Operation was cancelled or token superseded",
         );
       }
-    } catch (gatewayErr) {
-      if (
-        isModelLeader &&
-        modelLockToken &&
-        typeof deps.store.releaseOperationModelLock === "function"
-      ) {
-        await deps.store.releaseOperationModelLock(operation.id, batchId, modelLockToken).catch(() => {});
+
+      if (subChunkAttempt > 0 && Date.now() - jobStartedAt >= maxAdaptiveElapsedMs) {
+        hitTimeBudget = true;
+        logger(
+          `Adaptive sub-chunking reached job time budget (${maxAdaptiveElapsedMs}ms) on batch ${batchId}. Deferring remaining slots cleanly.`,
+        );
+        break;
       }
-      throw gatewayErr;
+
+      const currentChunk = pendingChunks.shift()!;
+      const chunkExpectedIndices = currentChunk.map((s) => s.questionIndex);
+      subChunkAttempt += 1;
+
+      const userPrompt = buildStudioExamUserPrompt({
+        lessonMarkdown: lessonContent.combinedMarkdown,
+        lessons: lessonContent.lessons,
+        missingSlots: currentChunk,
+        difficulty,
+        instructions: customInstructions,
+        existingQuestionStems,
+      });
+
+      logger(
+        `Calling Gemini Gateway for ${currentChunk.length} missing slot(s) [${chunkExpectedIndices.join(", ")}]...`,
+      );
+
+      let completion: Awaited<ReturnType<typeof deps.gateway.complete>>;
+      try {
+        completion = await deps.gateway.complete({
+          promptVersion: "studio_exam_batch_v2",
+          routeKey: "studio_exam",
+          model: pinnedStudioModel,
+          disableModelFallback: Boolean(pinnedStudioModel),
+          messages: [
+            { role: "system", content: STUDIO_EXAM_SYSTEM_PROMPT },
+            { role: "user", content: userPrompt },
+          ],
+          jsonSchema: { type: "studio_exam_questions" },
+          temperature: 0.2,
+          useModelMaxOutputTokens: true,
+          correlationId:
+            subChunkAttempt === 1
+              ? `studio_batch_${batchId}_${fencingToken}`
+              : `studio_batch_${batchId}_${fencingToken}_sub${subChunkAttempt}`,
+          jobId: job.id,
+          organizationId: asOrganizationId(operation.organizationId ?? "00000000-0000-0000-0000-000000000000"),
+          documentId: asDocumentId("00000000-0000-0000-0000-000000000000"),
+          stage: "studio_exam_batch",
+          signal: abortController.signal,
+        });
+
+        if (!abortController.signal.aborted && !pinnedStudioModel && completion.model) {
+          if (typeof deps.store.pinOperationModel === "function") {
+            await deps.store.pinOperationModel(
+              operation.id,
+              completion.model,
+              modelLockToken ? { batchId, fencingToken: modelLockToken } : undefined,
+            );
+          }
+          pinnedStudioModel = completion.model;
+          isModelLeader = false;
+          modelLockToken = undefined;
+        }
+      } catch (gatewayErr) {
+        if (isGeminiTruncatedError(gatewayErr)) {
+          if (currentChunk.length > 1) {
+            const mid = Math.ceil(currentChunk.length / 2);
+            const firstHalf = currentChunk.slice(0, mid);
+            const secondHalf = currentChunk.slice(mid);
+            logger(
+              `Gemini response truncated for ${currentChunk.length} slots [${chunkExpectedIndices.join(", ")}]. Splitting into [${firstHalf.map((s) => s.questionIndex).join(", ")}] and [${secondHalf.map((s) => s.questionIndex).join(", ")}].`,
+            );
+            pendingChunks.unshift(firstHalf, secondHalf);
+            continue;
+          }
+
+          const failedSlot = currentChunk[0].questionIndex;
+          logger(
+            `Single-slot truncation on slot ${failedSlot} in batch ${batchId}. Recording slot failure and continuing remaining sub-chunks.`,
+          );
+          unrecoverableTruncatedSlots.push(failedSlot);
+          continue;
+        }
+
+        if (
+          isModelLeader &&
+          modelLockToken &&
+          typeof deps.store.releaseOperationModelLock === "function"
+        ) {
+          await deps.store.releaseOperationModelLock(operation.id, batchId, modelLockToken).catch(() => {});
+        }
+        throw gatewayErr;
+      }
+
+      if (abortController.signal.aborted) {
+        const abortReason = abortController.signal.reason;
+        if (abortReason instanceof WorkerStopError || abortReason instanceof FencingTokenStaleError) {
+          throw abortReason;
+        }
+        throw new WorkerStopError("operation_cancelled", "Processing aborted: Operation was cancelled or token superseded");
+      }
+
+      // 8. Parse and validate Gemini response using unified quality + deterministic normalization gate
+      const parsed = cleanAndParseJson<{ questions: unknown }>(completion.text, "quiz");
+      const validation = validateStudioExamQuestions({
+        rawQuestions: parsed.questions,
+        expectedSlotIndices: chunkExpectedIndices,
+        targetCount: batch.targetCount,
+        patternMap,
+        defaultDifficulty: difficulty,
+        existingQuestionStems,
+      });
+
+      if (validation.rejectedIndices.length > 0) {
+        logger(
+          `Quality gate dropped ${validation.rejectedIndices.length} invalid question(s) for slots: ${validation.rejectedIndices.join(", ")}`,
+        );
+        qualityErrors.push(...validation.errors);
+      }
+
+      const finalValidQuestions = [...validation.validQuestions];
+      if (finalValidQuestions.length === 0) {
+        logger(
+          `Zero valid questions produced for sub-chunk [${chunkExpectedIndices.join(", ")}] in batch ${batchId}. Errors: ${validation.errors.join("; ")}`,
+        );
+        qualityErrors.push(...validation.errors);
+        continue;
+      }
+
+      // 8c. Atomic option shuffling & batch-level key position balancing before persisting to staging
+      const mcqsToShuffle = finalValidQuestions.filter(
+        (q) => q.questionType === "multiple_choice" && Array.isArray(q.choices) && q.choices.length === 4,
+      );
+      const shuffledMcqs = shuffleAndBalanceStudioQuestions(
+        mcqsToShuffle.map((q) => ({
+          ...q,
+          choices: q.choices as string[],
+          correctAnswer: String(q.correctAnswer),
+        })),
+      );
+      const shuffledByIndex = new Map(shuffledMcqs.map((q) => [q.questionIndex, q]));
+      const persistedQuestions = finalValidQuestions.map((q) => shuffledByIndex.get(q.questionIndex) ?? q);
+
+      // 9. Transactional save with Fencing Token enforcement and row-level lock
+      logger(`Persisting ${persistedQuestions.length} valid question(s) into staging for batch ${batchId}...`);
+      latestSaveResult = await deps.store.saveBatchQuestionsAndFinalize({
+        batchId,
+        fencingToken,
+        questions: persistedQuestions,
+        leaseDurationSeconds: leaseSec,
+      });
+
+      for (const q of persistedQuestions) {
+        persistedSlotIndices.add(q.questionIndex);
+        existingQuestionStems.push(q.question);
+        savedCountInThisRun += 1;
+      }
+
+      // 10. Reconcile Task and Operation state incrementally
+      await deps.store.reconcileTaskAndOperation(task.id, operation.id);
     }
 
     stopHeartbeat();
 
-    if (abortController.signal.aborted) {
-      const abortReason = abortController.signal.reason;
-      if (abortReason instanceof WorkerStopError || abortReason instanceof FencingTokenStaleError) {
-        throw abortReason;
-      }
-      throw new WorkerStopError("operation_cancelled", "Processing aborted: Operation was cancelled or token superseded");
+    if (
+      isModelLeader &&
+      modelLockToken &&
+      typeof deps.store.releaseOperationModelLock === "function"
+    ) {
+      await deps.store.releaseOperationModelLock(operation.id, batchId, modelLockToken).catch(() => {});
     }
 
-    // 8. Parse and validate Gemini response using unified quality + deterministic normalization gate
-    const parsed = cleanAndParseJson<{ questions: unknown }>(completion.text, "quiz");
-    const validation = validateStudioExamQuestions({
-      rawQuestions: parsed.questions,
-      expectedSlotIndices: missingSlotIndices,
-      targetCount: batch.targetCount,
-      patternMap,
-      defaultDifficulty: difficulty,
-      existingQuestionStems,
-    });
+    const allRequiredSlotsCovered = allSlots.every((idx) => persistedSlotIndices.has(idx));
+    const batchFullyCompleted =
+      latestSaveResult.isCompleted && (subChunkAttempt <= 1 || allRequiredSlotsCovered);
 
-    if (validation.rejectedIndices.length > 0) {
-      logger(
-        `Quality gate dropped ${validation.rejectedIndices.length} invalid question(s) for slots: ${validation.rejectedIndices.join(", ")}`,
-      );
+    if (unrecoverableTruncatedSlots.length > 0) {
+      const truncMsg = `تولید سؤالات در اسلات(های) ${unrecoverableTruncatedSlots.join("، ")} حتی پس از تقسیم به زیربچ تک‌سؤالی به سقف خروجی مدل برخورد کرد.`;
+      logger(`Finalizing batch ${batchId} with unrecoverable truncated slot(s): ${unrecoverableTruncatedSlots.join(", ")}`);
+      await deps.store.handleBatchFinalFailureAndReconcile({
+        batchId,
+        fencingToken,
+        errorCode: "gemini_response_truncated",
+        errorMessage: truncMsg,
+        taskId: task.id,
+        operationId: operation.id,
+      });
+      throw new UnrecoverableError(truncMsg);
     }
 
-    const finalValidQuestions = [...validation.validQuestions];
-
-    if (finalValidQuestions.length === 0) {
-      logger(`Zero valid questions produced for batch ${batchId}. Errors: ${validation.errors.join("; ")}`);
-      throw new Error(`تولید سؤالات با شکست مواجه شد: ${validation.errors[0] ?? "خروجی نامعتبر"}`);
-    }
-
-    // 8c. Atomic option shuffling & batch-level key position balancing before persisting to staging
-    const mcqsToShuffle = finalValidQuestions.filter(
-      (q) => q.questionType === "multiple_choice" && Array.isArray(q.choices) && q.choices.length === 4,
-    );
-    const shuffledMcqs = shuffleAndBalanceStudioQuestions(
-      mcqsToShuffle.map((q) => ({
-        ...q,
-        choices: q.choices as string[],
-        correctAnswer: String(q.correctAnswer),
-      })),
-    );
-    const shuffledByIndex = new Map(shuffledMcqs.map((q) => [q.questionIndex, q]));
-    const persistedQuestions = finalValidQuestions.map((q) => shuffledByIndex.get(q.questionIndex) ?? q);
-
-    // 9. Transactional save with Fencing Token enforcement and row-level lock
-    logger(`Persisting ${persistedQuestions.length} valid question(s) into staging for batch ${batchId}...`);
-    const saveResult = await deps.store.saveBatchQuestionsAndFinalize({
-      batchId,
-      fencingToken,
-      questions: persistedQuestions,
-      leaseDurationSeconds: leaseSec,
-    });
-
-    // 10. Reconcile Task and Operation state
-    await deps.store.reconcileTaskAndOperation(task.id, operation.id);
-
-    // 10b. If some slots were rejected by Quality Gate + Critic, do not leave the batch stuck in 'processing':
+    // 10b. If some slots were rejected by Quality Gate or deferred by time budget, do not leave the batch stuck in 'processing':
     // throw a controlled error so BullMQ retries only the remaining empty slots (or finalizes on last attempt).
-    if (!saveResult.isCompleted) {
+    if (!batchFullyCompleted) {
+      if (savedCountInThisRun === 0 && qualityErrors.length > 0 && !hitTimeBudget) {
+        logger(`Zero valid questions produced for batch ${batchId}. Errors: ${qualityErrors.join("; ")}`);
+        throw new Error(`تولید سؤالات با شکست مواجه شد: ${qualityErrors[0] ?? "خروجی نامعتبر"}`);
+      }
       logger(
-        `Batch ${batchId} partially saved (${saveResult.generatedCount}/${batch.targetCount}). Triggering controlled retry for remaining slots.`,
+        `Batch ${batchId} partially saved (${latestSaveResult.generatedCount}/${batch.targetCount}, coveredSlots=${persistedSlotIndices.size}/${allSlots.length}). Triggering controlled retry for remaining slots.`,
       );
       throw new Error(
-        `تولید برخی سؤالات بسته ${batchId} با استاندارد کیفیت مطابقت نداشت (${saveResult.generatedCount}/${batch.targetCount}).`,
+        `تولید برخی سؤالات بسته ${batchId} با استاندارد کیفیت مطابقت نداشت (${latestSaveResult.generatedCount}/${batch.targetCount}).`,
       );
     }
 
     logger(
-      `Batch ${batchId} saved successfully. Total generated count: ${saveResult.generatedCount}/${batch.targetCount} (completed=${saveResult.isCompleted})`,
+      `Batch ${batchId} saved successfully. Total generated count: ${latestSaveResult.generatedCount}/${batch.targetCount} (completed=${batchFullyCompleted})`,
     );
 
     return {
       batchId,
       status: "succeeded",
-      generatedCount: saveResult.generatedCount,
-      isCompleted: saveResult.isCompleted,
+      generatedCount: latestSaveResult.generatedCount,
+      isCompleted: true,
     };
   } catch (err) {
     stopHeartbeat();

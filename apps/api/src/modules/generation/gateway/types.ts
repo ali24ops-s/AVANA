@@ -53,6 +53,8 @@ export type CompletionRequest = {
   messages: CompletionMessage[];
   /** Maximum output tokens (optional). */
   maxTokens?: number;
+  /** When true (and maxTokens is omitted), resolves the selected model's official outputTokenLimit or omits maxOutputTokens. */
+  useModelMaxOutputTokens?: boolean;
   /** Sampling temperature (optional). */
   temperature?: number;
   /** Structured-output contract the response must conform to. */

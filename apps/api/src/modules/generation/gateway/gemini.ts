@@ -665,6 +665,10 @@ export class GeminiModelGateway implements ModelGateway {
   private readonly sleepFn: (ms: number) => Promise<void>;
   private readonly socksProxyUrl?: string;
   private readonly proxyAgent?: SocksProxyAgent;
+  private readonly modelOutputTokenLimitCache = new Map<
+    string,
+    { limit: number | null; expiresAt: number }
+  >();
 
   get model(): string {
     return this.modelName;
@@ -748,6 +752,90 @@ export class GeminiModelGateway implements ModelGateway {
    */
   getKeyPool(): GeminiKeyPool {
     return this.keyPool;
+  }
+
+  /**
+   * Resolve the official outputTokenLimit for a Gemini model via GET /v1beta/models/{model}.
+   * - Success (outputTokenLimit > 0): cached for 1 hour (3_600_000ms).
+   * - 404 or missing/invalid outputTokenLimit: negative-cached for 5 minutes (300_000ms).
+   * - 429, 5xx, timeout, or transient network errors: negative-cached for 1 minute (60_000ms).
+   * - Caller-aborted requests: never cached.
+   * Returns undefined if unavailable (never guesses a fallback cap).
+   */
+  private async resolveModelOutputTokenLimit(
+    modelName: string,
+    apiKey: string,
+    signal?: AbortSignal,
+  ): Promise<number | undefined> {
+    const cached = this.modelOutputTokenLimitCache.get(modelName);
+    if (cached && cached.expiresAt > Date.now()) {
+      return cached.limit ?? undefined;
+    }
+
+    const url = `${GEMINI_API_BASE_URL}/${encodeURIComponent(modelName)}`;
+    const controller = new AbortController();
+    const timeoutId = setTimeout(() => controller.abort(), Math.min(this.timeoutMs, 5000));
+    const abortListener = () => controller.abort(signal?.reason);
+    if (signal) {
+      if (signal.aborted) {
+        clearTimeout(timeoutId);
+        return undefined;
+      }
+      signal.addEventListener("abort", abortListener, { once: true });
+    }
+
+    try {
+      const res = await this.fetchFn(url, {
+        method: "GET",
+        headers: {
+          "x-goog-api-key": apiKey,
+        },
+        signal: controller.signal,
+      });
+      if (!res.ok) {
+        if (!signal?.aborted) {
+          const ttlMs = res.status === 404 ? 300_000 : 60_000;
+          this.modelOutputTokenLimitCache.set(modelName, {
+            limit: null,
+            expiresAt: Date.now() + ttlMs,
+          });
+        }
+        return undefined;
+      }
+      const data = (await res.json()) as { outputTokenLimit?: unknown };
+      if (
+        typeof data?.outputTokenLimit === "number" &&
+        Number.isFinite(data.outputTokenLimit) &&
+        data.outputTokenLimit > 0
+      ) {
+        const limit = Math.floor(data.outputTokenLimit);
+        this.modelOutputTokenLimitCache.set(modelName, {
+          limit,
+          expiresAt: Date.now() + 3_600_000,
+        });
+        return limit;
+      }
+      if (!signal?.aborted) {
+        this.modelOutputTokenLimitCache.set(modelName, {
+          limit: null,
+          expiresAt: Date.now() + 300_000,
+        });
+      }
+      return undefined;
+    } catch {
+      if (!signal?.aborted) {
+        this.modelOutputTokenLimitCache.set(modelName, {
+          limit: null,
+          expiresAt: Date.now() + 60_000,
+        });
+      }
+      return undefined;
+    } finally {
+      clearTimeout(timeoutId);
+      if (signal) {
+        signal.removeEventListener("abort", abortListener);
+      }
+    }
   }
 
   /**
@@ -1259,6 +1347,30 @@ export class GeminiModelGateway implements ModelGateway {
         req.signal.addEventListener("abort", abortListener, { once: true });
       }
 
+      let attemptRequestBody = requestBody;
+      if (req.useModelMaxOutputTokens && !req.maxTokens) {
+        const officialLimit = await this.resolveModelOutputTokenLimit(
+          activeModel,
+          slot.apiKey,
+          attemptController.signal,
+        );
+        const attemptGenConfig: Record<string, unknown> = {
+          ...normalizedGenConfig,
+        };
+        if (officialLimit !== undefined) {
+          attemptGenConfig.maxOutputTokens = officialLimit;
+        } else {
+          delete attemptGenConfig.maxOutputTokens;
+        }
+        attemptRequestBody = {
+          ...requestBody,
+          generationConfig: attemptGenConfig,
+        };
+        process.stdout.write(
+          `[gemini-gateway] model_output_limit_policy: stage=${req.stage ?? "unknown"} model=${activeModel} maxOutputTokens=${attemptGenConfig.maxOutputTokens ?? "omitted(model_default_max)"} correlationId=${req.correlationId}\n`,
+        );
+      }
+
       let response: Response;
       let responseText = "";
       let durationMs = 0;
@@ -1271,7 +1383,7 @@ export class GeminiModelGateway implements ModelGateway {
             "Connection": "close",
             "x-goog-api-key": slot.apiKey,
           },
-          body: JSON.stringify(requestBody),
+          body: JSON.stringify(attemptRequestBody),
           signal: attemptController.signal,
         });
         durationMs = Date.now() - startTime;
