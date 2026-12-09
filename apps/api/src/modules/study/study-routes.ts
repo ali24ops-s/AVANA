@@ -439,25 +439,31 @@ export const studyRoutes: FastifyPluginAsync<StudyRouteOptions> = async (
   // 1. Flashcard Summary Handler
   // -------------------------------------------------------------------------
   const handleGetFlashcardSummary = async (request: unknown) => {
-    const req = request as { params: { organizationId: string }; id: string };
+    const req = request as {
+      params: { organizationId: string };
+      query?: { include_lessons?: string };
+      id: string;
+    };
     const actor = getActor(req);
     const organizationId = await resolveOrganizationId(actor, req.params as { organizationId: string });
+    const includeLessons = req.query?.include_lessons !== "false";
 
     if (
       flashcardStore.getCardCountsByCourseLesson &&
       userFlashcardScheduleStore?.getUserScheduleAggregates
     ) {
-      const [cardCounts, scheduleAggregates, coursesInfo] = await Promise.all([
-        flashcardStore.getCardCountsByCourseLesson(organizationId, systemOrganizationId),
+      const [catalogData, scheduleAggregates] = await Promise.all([
+        service.getFlashcardCatalogData(actor, organizationId, { includeLessons }),
         userFlashcardScheduleStore.getUserScheduleAggregates(actor.userId),
-        courseStore?.listByOrganization(organizationId, actor.userId, systemOrganizationId) || Promise.resolve([]),
       ]);
 
-      const courseModulesList = await Promise.all(
-        coursesInfo.map((c) => moduleStore.listByCourse(c.id as CourseId)),
-      );
-      const allModuleIds = courseModulesList.flat().map((m) => m.id);
-      const allLessons = allModuleIds.length > 0 ? await lessonStore.listByModules(allModuleIds) : [];
+      if (catalogData) {
+        const {
+          cardCounts,
+          courses: coursesInfo,
+          modulesByCourse,
+          lessons: allLessons,
+        } = catalogData;
 
       const scheduleAggMap = new Map<
         string,
@@ -483,10 +489,10 @@ export const studyRoutes: FastifyPluginAsync<StudyRouteOptions> = async (
 
       for (let i = 0; i < coursesInfo.length; i++) {
         const course = coursesInfo[i];
-        const courseModules = courseModulesList[i];
-        const courseLessons = allLessons.filter((l) =>
-          courseModules.some((m) => m.id === l.moduleId),
-        );
+        const courseModules = modulesByCourse.get(course.id) ?? [];
+        const courseLessons = includeLessons
+          ? allLessons.filter((l) => courseModules.some((m) => m.id === l.moduleId))
+          : [];
 
         const lessonToModuleMap = new Map<string, string>();
         const lessonMap = new Map<
@@ -636,6 +642,7 @@ export const studyRoutes: FastifyPluginAsync<StudyRouteOptions> = async (
         total_learning: totalLearning,
         total_cards: totalCards,
       };
+      }
     }
 
     // Fallback path when stores don't implement aggregation
@@ -1423,9 +1430,14 @@ export const studyRoutes: FastifyPluginAsync<StudyRouteOptions> = async (
   // 5b. Exam Configuration & Custom Exam Attempt Handlers
   // -------------------------------------------------------------------------
   const handleGetExamTopics = async (request: unknown) => {
-    const req = request as { params: { organizationId: string }; id: string };
+    const req = request as {
+      params: { organizationId: string };
+      query?: { format?: string };
+      id: string;
+    };
     const actor = getActor(req);
     const organizationId = await resolveOrganizationId(actor, req.params as { organizationId: string });
+    const isCoursesOnly = req.query?.format === "courses";
 
     const summary = await service.getExamTopicSummary(actor, organizationId);
 
@@ -1458,6 +1470,13 @@ export const studyRoutes: FastifyPluginAsync<StudyRouteOptions> = async (
           })),
       })),
     }));
+
+    if (isCoursesOnly) {
+      return {
+        request_id: req.id,
+        courses: courses3Level,
+      };
+    }
 
     return {
       request_id: req.id,

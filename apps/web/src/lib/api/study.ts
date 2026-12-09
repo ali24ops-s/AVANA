@@ -215,9 +215,12 @@ export function createStudyApi(client: ApiClient) {
      */
     getFlashcardSummary(
       organizationId: string,
+      options?: { includeLessons?: boolean },
     ): Promise<FlashcardSummaryResponse> {
+      const query =
+        options?.includeLessons === false ? "?include_lessons=false" : "";
       return client.get<FlashcardSummaryResponse>(
-        `/v1/organizations/${organizationId}/study/flashcard-summary`,
+        `/v1/organizations/${organizationId}/study/flashcard-summary${query}`,
       );
     },
 
@@ -241,7 +244,10 @@ export function createStudyApi(client: ApiClient) {
      * GET /v1/organizations/:organizationId/study/exams/topics
      * Gets available section and chapter tree hierarchy with question counts from DB.
      */
-    getExamTopics(organizationId: string): Promise<{
+    getExamTopics(
+      organizationId: string,
+      options?: { format?: "courses" },
+    ): Promise<{
       request_id: string;
       courses: Array<{
         courseId: string;
@@ -261,7 +267,7 @@ export function createStudyApi(client: ApiClient) {
           hardCount: number;
         }>;
       }>;
-      sections: Array<{
+      sections?: Array<{
         id: string;
         title: string;
         topic: string;
@@ -279,7 +285,7 @@ export function createStudyApi(client: ApiClient) {
           hardCount: number;
         }>;
       }>;
-      topics: Array<{
+      topics?: Array<{
         topic: string;
         titleFa: string;
         totalQuestions: number;
@@ -288,7 +294,8 @@ export function createStudyApi(client: ApiClient) {
         hardCount: number;
       }>;
     }> {
-      return client.get(`/v1/organizations/${organizationId}/study/exams/topics`);
+      const query = options?.format === "courses" ? "?format=courses" : "";
+      return client.get(`/v1/organizations/${organizationId}/study/exams/topics${query}`);
     },
 
     /**

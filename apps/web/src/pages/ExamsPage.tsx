@@ -1,4 +1,4 @@
-import { useState, useEffect } from "react";
+import { useState, useEffect, useMemo } from "react";
 import { AlertCircle, Building2 } from "lucide-react";
 import { useParams, useNavigate } from "react-router-dom";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
@@ -26,20 +26,27 @@ export function ExamsPage() {
     setResultData(null);
   }, [attemptId]);
 
-  const apiClient = createApiClient({ baseUrl: getApiBaseUrl() });
-  const orgApi = createOrganizationApi(apiClient);
-  const studyApi = createStudyApi(apiClient);
+  const { orgApi, studyApi } = useMemo(() => {
+    const apiClient = createApiClient({ baseUrl: getApiBaseUrl() });
+    return {
+      orgApi: createOrganizationApi(apiClient),
+      studyApi: createStudyApi(apiClient),
+    };
+  }, []);
 
-  // Fetch student organizations from API
+  const membershipOrgId = memberships?.[0]?.organization_id;
+
+  // Fetch student organizations from API only if membership org ID is unavailable
   const orgsQuery = useQuery({
     queryKey: ["organizations"],
     queryFn: () => orgApi.listOrganizations(),
+    enabled: !isAuthLoading && !membershipOrgId,
   });
 
-  // Resolve current active organization ID from items or auth memberships
+  // Resolve current active organization ID from auth memberships or fetched items
   const organizationId =
-    (orgsQuery.data?.items?.[0] as OrganizationResource | undefined)?.id ||
-    memberships?.[0]?.organization_id;
+    membershipOrgId ||
+    (orgsQuery.data?.items?.[0] as OrganizationResource | undefined)?.id;
 
   // Fetch attempt details if attemptId is present in URL
   const attemptQuery = useQuery({
@@ -49,7 +56,7 @@ export function ExamsPage() {
     staleTime: 0,
   });
 
-  if (isAuthLoading || orgsQuery.isLoading) {
+  if (isAuthLoading || (!organizationId && orgsQuery.isLoading)) {
     return (
       <div className="w-full py-20 flex items-center justify-center font-sans" dir="rtl">
         <LoadingState message="در حال دریافت اطلاعات کاربر و سازمان..." />

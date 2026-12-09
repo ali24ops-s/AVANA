@@ -35,6 +35,7 @@ import type {
   QuizQuestionStore,
   QuizAttemptStore,
   QuizAttemptSyncMeta,
+  QuizAttemptHistoryRow,
   StudySessionStore,
   FlashcardStudySessionStore,
   DailyStudyPlanStore,
@@ -1383,6 +1384,60 @@ export class DrizzleQuizAttemptStore implements QuizAttemptStore {
       .orderBy(desc(quizAttempts.startedAt));
 
     return rows.map(toQuizAttemptRecord);
+  }
+
+  async listHistoryByUser(
+    userId: UserId,
+    limit: number,
+  ): Promise<QuizAttemptHistoryRow[]> {
+    const safeLimit = Math.max(1, Math.min(100, limit));
+    const rows = await this.db
+      .select({
+        id: quizAttempts.id,
+        quizId: quizAttempts.quizId,
+        topic: quizAttempts.topic,
+        difficulty: quizAttempts.difficulty,
+        score: quizAttempts.score,
+        status: quizAttempts.status,
+        metrics: quizAttempts.metrics,
+        startedAt: quizAttempts.startedAt,
+        completedAt: quizAttempts.completedAt,
+        snapshotLength: sql<number>`case when jsonb_typeof(${quizAttempts.questionSnapshot}) = 'array' then jsonb_array_length(${quizAttempts.questionSnapshot}) else 0 end`,
+        questionIdsLength: sql<number>`case when jsonb_typeof(${quizAttempts.questionIds}) = 'array' then jsonb_array_length(${quizAttempts.questionIds}) else 0 end`,
+        answersCount: sql<number>`case when jsonb_typeof(${quizAttempts.answers}) = 'object' then (select count(*)::int from jsonb_object_keys(${quizAttempts.answers})) else 0 end`,
+      })
+      .from(quizAttempts)
+      .where(
+        and(
+          eq(quizAttempts.userId, userId),
+          sql`coalesce((${quizAttempts.metrics}->>'hiddenFromRecent')::boolean, false) = false`,
+        ),
+      )
+      .orderBy(desc(quizAttempts.startedAt))
+      .limit(safeLimit);
+
+    return rows.map((row) => ({
+      id: row.id as QuizAttemptId,
+      quizId: (row.quizId as QuizId) ?? null,
+      topic: row.topic ?? null,
+      difficulty: row.difficulty ?? null,
+      score: Number(row.score),
+      status: row.status ?? null,
+      metrics: (row.metrics as Record<string, unknown> | null) ?? null,
+      startedAt:
+        row.startedAt instanceof Date
+          ? row.startedAt.toISOString()
+          : String(row.startedAt),
+      completedAt:
+        row.completedAt instanceof Date
+          ? row.completedAt.toISOString()
+          : row.completedAt
+          ? String(row.completedAt)
+          : null,
+      snapshotLength: Number(row.snapshotLength ?? 0),
+      questionIdsLength: Number(row.questionIdsLength ?? 0),
+      answersCount: Number(row.answersCount ?? 0),
+    }));
   }
 
   async countCompletedByUser(userId: UserId): Promise<number> {

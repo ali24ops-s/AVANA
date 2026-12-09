@@ -253,11 +253,32 @@ export class StudyService {
       };
     }
   >();
+  private flashcardCatalogCache = new Map<
+    string,
+    {
+      timestamp: number;
+      data: {
+        cardCounts: Array<{
+          courseId: string;
+          lessonId: string | null;
+          documentId: string | null;
+          totalCards: number;
+        }>;
+        courses: CourseRecord[];
+        modulesByCourse: Map<string, ModuleRecord[]>;
+        lessons: LessonRecord[] | null;
+      };
+    }
+  >();
 
   invalidateTopicSummaryCache(organizationId?: OrganizationId): void {
     if (organizationId) {
       for (const key of this.topicSummaryCache.keys()) {
-        if (key === organizationId || key.startsWith(`${organizationId}:`)) {
+        if (
+          key === organizationId ||
+          key.startsWith(`${organizationId}:`) ||
+          key.endsWith(`:${organizationId}`)
+        ) {
           this.topicSummaryCache.delete(key);
         }
       }
@@ -269,13 +290,134 @@ export class StudyService {
   invalidateFlashcardSummaryCache(organizationId?: OrganizationId): void {
     if (organizationId) {
       for (const key of this.flashcardCourseTotalsCache.keys()) {
-        if (key === organizationId || key.startsWith(`${organizationId}:`)) {
+        if (
+          key === organizationId ||
+          key.startsWith(`${organizationId}:`) ||
+          key.endsWith(`:${organizationId}`)
+        ) {
           this.flashcardCourseTotalsCache.delete(key);
+        }
+      }
+      for (const key of this.flashcardCatalogCache.keys()) {
+        if (
+          key === organizationId ||
+          key.startsWith(`${organizationId}:`) ||
+          key.endsWith(`:${organizationId}`)
+        ) {
+          this.flashcardCatalogCache.delete(key);
         }
       }
     } else {
       this.flashcardCourseTotalsCache.clear();
+      this.flashcardCatalogCache.clear();
     }
+  }
+
+  /**
+   * Returns cached org-level flashcard catalog data (card counts, courses with cards,
+   * modules, and optionally lessons). Never caches user-specific study schedules.
+   */
+  async getFlashcardCatalogData(
+    actor: Actor,
+    organizationId: OrganizationId,
+    options?: { includeLessons?: boolean },
+  ): Promise<{
+    cardCounts: Array<{
+      courseId: string;
+      lessonId: string | null;
+      documentId: string | null;
+      totalCards: number;
+    }>;
+    courses: CourseRecord[];
+    modulesByCourse: Map<string, ModuleRecord[]>;
+    lessons: LessonRecord[];
+  } | null> {
+    if (!this.flashcardStore.getCardCountsByCourseLesson) {
+      return null;
+    }
+
+    const includeLessons = options?.includeLessons !== false;
+    const cacheKey = this.getTopicSummaryCacheKey(organizationId);
+    const cached = this.flashcardCatalogCache.get(cacheKey);
+    const now = Date.now();
+
+    if (cached && now - cached.timestamp < 5 * 60 * 1000) {
+      if (includeLessons && cached.data.lessons === null) {
+        const allModuleIds = Array.from(cached.data.modulesByCourse.values())
+          .flat()
+          .map((m) => m.id);
+        cached.data.lessons =
+          allModuleIds.length > 0 && this.lessonStore
+            ? await this.lessonStore.listByModules(allModuleIds)
+            : [];
+      }
+      return {
+        cardCounts: cached.data.cardCounts,
+        courses: cached.data.courses,
+        modulesByCourse: cached.data.modulesByCourse,
+        lessons: includeLessons ? (cached.data.lessons ?? []) : [],
+      };
+    }
+
+    const [cardCounts, allCourses] = await Promise.all([
+      this.flashcardStore.getCardCountsByCourseLesson(
+        organizationId,
+        this.systemOrganizationId,
+      ),
+      this.courseStore?.listByOrganization(
+        organizationId,
+        actor.userId,
+        this.systemOrganizationId,
+      ) || Promise.resolve([]),
+    ]);
+
+    const courseIdsWithCards = new Set(
+      cardCounts.filter((c) => c.totalCards > 0).map((c) => c.courseId),
+    );
+    const courses = allCourses.filter((c) => courseIdsWithCards.has(c.id));
+
+    const modulesByCourse = new Map<string, ModuleRecord[]>();
+    if (courses.length > 0 && this.moduleStore) {
+      const courseIds = courses.map((c) => c.id as CourseId);
+      const allModules = this.moduleStore.listByCourses
+        ? await this.moduleStore.listByCourses(courseIds)
+        : (
+            await Promise.all(
+              courseIds.map((cId) => this.moduleStore.listByCourse(cId)),
+            )
+          ).flat();
+
+      for (const mod of allModules) {
+        const list = modulesByCourse.get(mod.courseId) ?? [];
+        list.push(mod);
+        modulesByCourse.set(mod.courseId, list);
+      }
+    }
+
+    const allModuleIds = Array.from(modulesByCourse.values())
+      .flat()
+      .map((m) => m.id);
+    const lessons =
+      includeLessons && allModuleIds.length > 0 && this.lessonStore
+        ? await this.lessonStore.listByModules(allModuleIds)
+        : null;
+
+    this.flashcardCatalogCache.set(cacheKey, {
+      timestamp: now,
+      data: {
+        cardCounts,
+        courses,
+        modulesByCourse,
+        lessons,
+      },
+    });
+
+    return {
+      cardCounts,
+      courses,
+      modulesByCourse,
+      lessons: includeLessons ? (lessons ?? []) : [],
+    };
   }
 
   // -------------------------------------------------------------------------
@@ -2271,18 +2413,89 @@ export class StudyService {
       catalogCourses = [];
       legacySections = [];
 
-      for (const c of coursesInfo) {
-        const courseModules = this.moduleStore
-          ? await this.moduleStore.listByCourse(c.id as CourseId)
+      // Skip courses that have 0 questions whenever courseId can be resolved from aggregates/quizzes
+      const courseIdsWithQuestions = new Set<string>();
+      let allAggregatesHaveCourseId = questionAggregates.length > 0;
+      for (const q of questionAggregates) {
+        const resolvedCourseId = q.courseId || quizMap.get(q.quizId)?.courseId;
+        if (resolvedCourseId) {
+          courseIdsWithQuestions.add(resolvedCourseId);
+        } else {
+          allAggregatesHaveCourseId = false;
+        }
+      }
+
+      const activeCourses = allAggregatesHaveCourseId
+        ? coursesInfo.filter((c) => courseIdsWithQuestions.has(c.id))
+        : questionAggregates.length === 0
+        ? []
+        : coursesInfo;
+
+      const activeCourseIds = activeCourses.map((c) => c.id as CourseId);
+
+      // Batch-fetch modules and sub-course groups in parallel across all active courses
+      const [allModules, allGroups] =
+        activeCourseIds.length > 0
+          ? await Promise.all([
+              this.moduleStore
+                ? this.moduleStore.listByCourses
+                  ? this.moduleStore.listByCourses(activeCourseIds)
+                  : (
+                      await Promise.all(
+                        activeCourseIds.map((cId) =>
+                          this.moduleStore.listByCourse(cId),
+                        ),
+                      )
+                    ).flat()
+                : Promise.resolve([]),
+              this.subCourseGroupStore
+                ? this.subCourseGroupStore.listByCourses
+                  ? this.subCourseGroupStore.listByCourses(activeCourseIds)
+                  : (
+                      await Promise.all(
+                        activeCourseIds.map((cId) =>
+                          this.subCourseGroupStore!.listByCourse(cId),
+                        ),
+                      )
+                    ).flat()
+                : Promise.resolve([]),
+            ])
+          : [[], []];
+
+      const modulesByCourse = new Map<string, ModuleRecord[]>();
+      for (const m of allModules) {
+        const list = modulesByCourse.get(m.courseId) ?? [];
+        list.push(m);
+        modulesByCourse.set(m.courseId, list);
+      }
+
+      const groupsByCourse = new Map<string, typeof allGroups>();
+      for (const g of allGroups) {
+        const list = groupsByCourse.get(g.courseId) ?? [];
+        list.push(g);
+        groupsByCourse.set(g.courseId, list);
+      }
+
+      // Batch-fetch all lessons in one query
+      const allModuleIds = allModules.map((m) => m.id);
+      const allLessons =
+        allModuleIds.length > 0 && this.lessonStore
+          ? await this.lessonStore.listByModules(allModuleIds)
           : [];
-        const courseGroups = this.subCourseGroupStore
-          ? await this.subCourseGroupStore.listByCourse(c.id as CourseId)
-          : [];
+      const lessonsByModule = new Map<string, LessonRecord[]>();
+      for (const l of allLessons) {
+        const list = lessonsByModule.get(l.moduleId) ?? [];
+        list.push(l);
+        lessonsByModule.set(l.moduleId, list);
+      }
+
+      for (const c of activeCourses) {
+        const courseModules = modulesByCourse.get(c.id) ?? [];
+        const courseGroups = groupsByCourse.get(c.id) ?? [];
         const orderedCourseModules = orderModulesByCurriculum(courseModules, courseGroups);
-        const moduleIds = orderedCourseModules.map((m) => m.id);
-        const courseLessons = this.lessonStore
-          ? await this.lessonStore.listByModules(moduleIds)
-          : [];
+        const courseLessons = orderedCourseModules.flatMap(
+          (m) => lessonsByModule.get(m.id) ?? [],
+        );
 
         // Map documentId to authoritative Module for this course
         const docToModuleMap = new Map<string, ModuleRecord>();
@@ -4327,26 +4540,50 @@ export class StudyService {
   ): Promise<{ items: ExamHistoryItem[] }> {
     await this.authorizeRead(actor, organizationId);
 
-    const attempts = await this.quizAttemptStore.listByUser(actor.userId);
-    const visibleAttempts = attempts.filter(
-      (a) => (a.metrics as { hiddenFromRecent?: boolean } | null)?.hiddenFromRecent !== true,
-    );
-    const sortedAttempts = visibleAttempts.slice(0, limit);
+    const historyRows = this.quizAttemptStore.listHistoryByUser
+      ? await this.quizAttemptStore.listHistoryByUser(actor.userId, limit)
+      : (await this.quizAttemptStore.listByUser(actor.userId))
+          .filter(
+            (a) =>
+              (a.metrics as { hiddenFromRecent?: boolean } | null)
+                ?.hiddenFromRecent !== true,
+          )
+          .slice(0, limit)
+          .map((a) => ({
+            id: a.id,
+            quizId: a.quizId ?? null,
+            topic: a.topic ?? null,
+            difficulty: a.difficulty ?? null,
+            score: a.score,
+            status: a.status ?? null,
+            metrics: (a.metrics as Record<string, unknown> | null) ?? null,
+            startedAt: a.startedAt,
+            completedAt: a.completedAt ?? null,
+            snapshotLength: Array.isArray(a.questionSnapshot)
+              ? a.questionSnapshot.length
+              : 0,
+            questionIdsLength: Array.isArray(a.questionIds)
+              ? a.questionIds.length
+              : 0,
+            answersCount: Object.keys(
+              (a.answers as Record<string, unknown>) || {},
+            ).length,
+          }));
 
-    const items: ExamHistoryItem[] = sortedAttempts.map((a) => {
-      const metrics = (a.metrics as {
-        correct?: number;
-        incorrect?: number;
-        unanswered?: number;
-        partial?: number;
-        total?: number;
-        isSpecialExam?: boolean;
-      }) || {};
+    const items: ExamHistoryItem[] = historyRows.map((a) => {
+      const metrics =
+        (a.metrics as {
+          correct?: number;
+          incorrect?: number;
+          unanswered?: number;
+          partial?: number;
+          total?: number;
+          isSpecialExam?: boolean;
+        }) || {};
 
-      const snapshotLen = Array.isArray(a.questionSnapshot) ? a.questionSnapshot.length : 0;
-      const idsLen = Array.isArray(a.questionIds) ? a.questionIds.length : 0;
-      const answersKeys = Object.keys((a.answers as Record<string, unknown>) || {});
-      const totalQuestions = metrics.total ?? (snapshotLen || idsLen || answersKeys.length || 0);
+      const totalQuestions =
+        metrics.total ??
+        (a.snapshotLength || a.questionIdsLength || a.answersCount || 0);
 
       const isCompleted = a.status === "completed" || a.completedAt != null;
 

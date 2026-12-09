@@ -16,7 +16,7 @@ import {
   TaxonomySelector,
   type TaxonomyCourse,
 } from "../study/TaxonomySelector.js";
-import { Button, Badge, Alert, LoadingState } from "../ui/index.js";
+import { Button, Badge, Alert } from "../ui/index.js";
 import { toPersianDigits } from "@avana/domain";
 
 export interface ExamConfigViewProps {
@@ -71,22 +71,19 @@ export function ExamConfigView({
 }: ExamConfigViewProps) {
   const navigate = useNavigate();
   const queryClient = useQueryClient();
-  const apiClient = createApiClient({ baseUrl: getApiBaseUrl() });
-  const studyApi = createStudyApi(apiClient);
-  const commerceApi = useMemo(() => createCommerceApi(apiClient), [apiClient]);
-  const walletApi = useMemo(() => createWalletApi(apiClient), [apiClient]);
-
-  // Fetch user's wallet balance
-  const walletQuery = useQuery({
-    queryKey: ["wallet-balance"],
-    queryFn: () => walletApi.getMyWallet(),
-    staleTime: 15_000,
-  });
+  const { studyApi, commerceApi, walletApi } = useMemo(() => {
+    const apiClient = createApiClient({ baseUrl: getApiBaseUrl() });
+    return {
+      studyApi: createStudyApi(apiClient),
+      commerceApi: createCommerceApi(apiClient),
+      walletApi: createWalletApi(apiClient),
+    };
+  }, []);
 
   // Fetch real hierarchical topics and question counts from DB
   const topicsQuery = useQuery({
     queryKey: ["exam-topics", organizationId],
-    queryFn: () => studyApi.getExamTopics(organizationId),
+    queryFn: () => studyApi.getExamTopics(organizationId, { format: "courses" }),
   });
 
   // Fetch recent exam attempts history
@@ -263,6 +260,14 @@ export function ExamConfigView({
       ? selectedCoursesList.every((c) => c.hasAccess === true)
       : true;
 
+  // Fetch user's wallet balance only when an inaccessible course is selected
+  const walletQuery = useQuery({
+    queryKey: ["wallet-balance"],
+    queryFn: () => walletApi.getMyWallet(),
+    staleTime: 15_000,
+    enabled: !hasAccess,
+  });
+
   // Selected module IDs array belonging to the active course for special exam purchase
   const activeCourseModuleIdsArray = useMemo(() => {
     if (!activeCourse) return [];
@@ -431,8 +436,22 @@ export function ExamConfigView({
 
       <div className="space-y-8">
         {topicsQuery.isLoading ? (
-          <section className="bg-[var(--color-surface)] rounded-2xl p-6 md:p-8 border border-[var(--color-border)] shadow-xs">
-            <LoadingState message="در حال بارگذاری بخش‌ها و تعداد سوالات دیتابیس..." />
+          <section
+            data-testid="exam-topics-skeleton"
+            className="bg-[var(--color-surface)] rounded-2xl p-6 md:p-8 border border-[var(--color-border)] shadow-xs space-y-4 animate-pulse"
+          >
+            <div className="h-6 w-44 rounded-[6px] bg-[var(--color-border)]" />
+            <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+              <div className="space-y-3">
+                {[1, 2, 3].map((item) => (
+                  <div
+                    key={item}
+                    className="h-14 rounded-xl bg-[var(--color-background)] border border-[var(--color-border)]"
+                  />
+                ))}
+              </div>
+              <div className="h-48 rounded-xl bg-[var(--color-background)] border border-[var(--color-border)]" />
+            </div>
           </section>
         ) : (
           <>
@@ -813,7 +832,26 @@ export function ExamConfigView({
           )}
         </div>
 
-        {(!historyQuery.data?.items || historyQuery.data.items.length === 0) ? (
+        {historyQuery.isLoading && !historyQuery.data ? (
+          <div
+            data-testid="exam-history-skeleton"
+            className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4 animate-pulse"
+          >
+            {[1, 2, 3].map((item) => (
+              <div
+                key={item}
+                className="bg-[var(--color-surface)] border border-[var(--color-border)] rounded-xl p-5 space-y-4"
+              >
+                <div className="flex items-center justify-between">
+                  <div className="h-5 w-20 rounded-[6px] bg-[var(--color-border)]" />
+                  <div className="h-4 w-24 rounded-[6px] bg-[var(--color-border)]" />
+                </div>
+                <div className="h-4 w-3/4 rounded-[6px] bg-[var(--color-border)]" />
+                <div className="h-8 w-full rounded-[8px] bg-[var(--color-background)] border border-[var(--color-border)]" />
+              </div>
+            ))}
+          </div>
+        ) : (!historyQuery.data?.items || historyQuery.data.items.length === 0) ? (
           <div className="text-center py-12 border border-dashed border-[var(--color-border)] rounded-xl bg-[var(--color-background)]">
             <HelpCircle className="w-10 h-10 text-[var(--color-text-muted)] mx-auto mb-2" />
             <p className="text-[var(--color-text)] text-sm font-semibold">هنوز آزمونی ثبت نکرده‌اید.</p>

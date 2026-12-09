@@ -140,6 +140,9 @@ export interface SubCourseGroupStore {
   /** List all active (non-deleted) groups for a course, ordered by sort_order. */
   listByCourse(courseId: CourseId): Promise<SubCourseGroupRecord[]>;
 
+  /** Batch-list all active (non-deleted) groups for multiple courses, ordered by sort_order. */
+  listByCourses?(courseIds: CourseId[]): Promise<SubCourseGroupRecord[]>;
+
   /** Find a group by ID. */
   findById(id: SubCourseGroupId): Promise<SubCourseGroupRecord | undefined>;
 
@@ -159,6 +162,9 @@ export interface SubCourseGroupStore {
 export interface ModuleStore {
   /** List all active (non-deleted) modules for a course, ordered by sort_order. */
   listByCourse(courseId: CourseId): Promise<ModuleRecord[]>;
+
+  /** Batch-list all active (non-deleted) modules for multiple courses, ordered by sort_order. */
+  listByCourses?(courseIds: CourseId[]): Promise<ModuleRecord[]>;
 
   /** Find an active module by document ID. Optionally filter by courseId. */
   findByDocument(documentId: DocumentId, courseId?: CourseId): Promise<ModuleRecord | undefined>;

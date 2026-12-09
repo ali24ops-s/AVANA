@@ -348,6 +348,21 @@ export interface QuizAttemptSyncMeta {
   questionIds: string[] | null;
 }
 
+export interface QuizAttemptHistoryRow {
+  id: QuizAttemptId;
+  quizId: QuizId | null;
+  topic: string | null;
+  difficulty: string | null;
+  score: number;
+  status: string | null;
+  metrics: Record<string, unknown> | null;
+  startedAt: string;
+  completedAt: string | null;
+  snapshotLength: number;
+  questionIdsLength: number;
+  answersCount: number;
+}
+
 export interface QuizAttemptStore {
   findById(id: QuizAttemptId): Promise<QuizAttemptRecord | undefined>;
   /**
@@ -360,6 +375,15 @@ export interface QuizAttemptStore {
   ): Promise<QuizAttemptSyncMeta | undefined>;
   listByUserAndQuiz(userId: UserId, quizId: QuizId): Promise<QuizAttemptRecord[]>;
   listByUser(userId: UserId): Promise<QuizAttemptRecord[]>;
+  /**
+   * Lightweight projection for exam history listing.
+   * Excludes heavy JSONB payloads (questionSnapshot, questionIds, answers) and
+   * filters hiddenFromRecent + applies LIMIT directly in SQL.
+   */
+  listHistoryByUser?(
+    userId: UserId,
+    limit: number,
+  ): Promise<QuizAttemptHistoryRow[]>;
   /** Count total completed/submitted attempts for a user across all exams/quizzes. */
   countCompletedByUser(userId: UserId): Promise<number>;
   /**

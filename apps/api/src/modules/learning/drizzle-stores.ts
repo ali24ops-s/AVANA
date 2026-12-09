@@ -244,6 +244,20 @@ export class DrizzleModuleStore implements ModuleStore {
     return rows.map(toModuleRecord);
   }
 
+  async listByCourses(courseIds: CourseId[]): Promise<ModuleRecord[]> {
+    const validIds = courseIds.filter((id) => Boolean(id) && isUUID(id));
+    if (validIds.length === 0) {
+      return [];
+    }
+    const rows = await this.db
+      .select()
+      .from(modules)
+      .where(and(inArray(modules.courseId, validIds), isNull(modules.deletedAt)))
+      .orderBy(modules.sortOrder);
+
+    return rows.map(toModuleRecord);
+  }
+
   async findByDocument(documentId: DocumentId, courseId?: CourseId): Promise<ModuleRecord | undefined> {
     const conditions = [eq(modules.documentId, documentId), isNull(modules.deletedAt)];
     if (courseId) {
@@ -385,6 +399,20 @@ export class DrizzleSubCourseGroupStore implements SubCourseGroupStore {
       .select()
       .from(subCourseGroups)
       .where(and(eq(subCourseGroups.courseId, courseId), isNull(subCourseGroups.deletedAt)))
+      .orderBy(subCourseGroups.sortOrder);
+
+    return rows.map(toSubCourseGroupRecord);
+  }
+
+  async listByCourses(courseIds: CourseId[]): Promise<SubCourseGroupRecord[]> {
+    const validIds = courseIds.filter((id) => Boolean(id) && isUUID(id));
+    if (validIds.length === 0) {
+      return [];
+    }
+    const rows = await this.db
+      .select()
+      .from(subCourseGroups)
+      .where(and(inArray(subCourseGroups.courseId, validIds), isNull(subCourseGroups.deletedAt)))
       .orderBy(subCourseGroups.sortOrder);
 
     return rows.map(toSubCourseGroupRecord);

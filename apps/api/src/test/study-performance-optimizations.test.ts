@@ -1181,4 +1181,349 @@ describe("Study Performance & Optimization Audit Test Suite", () => {
 
     await app.close();
   });
+
+  // ---------------------------------------------------------------------------
+  // 18. Flashcard catalog cache, user isolation, zero-card skip, and include_lessons=false
+  // ---------------------------------------------------------------------------
+  it("Scenario 18: Caches flashcard catalog data, skips empty courses/lessons when include_lessons=false, and isolates user schedules", async () => {
+    const emptyCourseId = randomUUID() as CourseId;
+    await courseStore.create({
+      course: {
+        id: emptyCourseId,
+        organizationId,
+        name: "دوره بدون فلش‌کارت",
+        slug: `empty-course-${emptyCourseId}`,
+        academicYear: "1403",
+        grade: "12",
+        field: "تجربی",
+        icon: "book",
+        color: "#008080",
+        description: null,
+        status: "published",
+        isOfficial: true,
+        createdAt: new Date().toISOString(),
+        updatedAt: new Date().toISOString(),
+        deletedAt: null,
+      },
+    });
+
+    const cardId = randomUUID() as FlashcardId;
+    await flashcardStore.create({
+      id: cardId,
+      organizationId,
+      courseId,
+      question: "سوال تستی کش",
+      answer: "پاسخ تستی کش",
+      explanation: null,
+      cardType: "concept",
+      difficulty: "easy",
+      dueAt: new Date().toISOString(),
+      intervalDays: 0,
+      easeFactor: 2.5,
+      createdAt: new Date().toISOString(),
+      updatedAt: new Date().toISOString(),
+      generatedContentId: null,
+      deletedAt: null,
+    });
+
+    service.invalidateFlashcardSummaryCache(organizationId);
+
+    const cardCountsSpy = vi.spyOn(flashcardStore, "getCardCountsByCourseLesson");
+    const listModulesSpy = vi.spyOn(moduleStore, "listByCourse");
+    const listLessonsSpy = vi.spyOn(lessonStore, "listByModules");
+
+    // 1. First call with includeLessons=false
+    const res1 = await service.getFlashcardCatalogData(student, organizationId, {
+      includeLessons: false,
+    });
+    expect(res1).not.toBeNull();
+    expect(res1!.courses.some((c) => c.id === courseId)).toBe(true);
+    expect(res1!.courses.some((c) => c.id === emptyCourseId)).toBe(false);
+    expect(res1!.lessons).toEqual([]);
+    expect(cardCountsSpy).toHaveBeenCalledTimes(1);
+    expect(listModulesSpy).toHaveBeenCalledWith(courseId);
+    expect(listModulesSpy).not.toHaveBeenCalledWith(emptyCourseId);
+    expect(listLessonsSpy).not.toHaveBeenCalled();
+
+    // 2. Second call (cache hit) does NOT re-query card counts or modules
+    const res2 = await service.getFlashcardCatalogData(student, organizationId, {
+      includeLessons: false,
+    });
+    expect(res2).not.toBeNull();
+    expect(cardCountsSpy).toHaveBeenCalledTimes(1);
+    expect(listModulesSpy).toHaveBeenCalledTimes(1);
+
+    // 3. Invalidate cache and verify fresh query runs
+    service.invalidateFlashcardSummaryCache(organizationId);
+    await service.getFlashcardCatalogData(student, organizationId, {
+      includeLessons: false,
+    });
+    expect(cardCountsSpy).toHaveBeenCalledTimes(2);
+
+    // 4. Verify user schedule isolation across two different users on the same org
+    const student2: Actor = {
+      userId: randomUUID() as UserId,
+      role: "student",
+      globalRole: null,
+    };
+    await userFlashcardScheduleStore.upsertSchedule({
+      userId: student.userId,
+      flashcardId: cardId,
+      dueAt: new Date(Date.now() - 3600_000).toISOString(),
+      intervalDays: 1,
+      easeFactor: 2.5,
+      reviewCount: 2,
+      lastReviewedAt: new Date().toISOString(),
+    });
+
+    const summary1 = await service.getFlashcardSummary(student, organizationId);
+    const summary2 = await service.getFlashcardSummary(student2, organizationId);
+    expect(summary1.courseMap.get(courseId)?.due ?? 0).toBeGreaterThanOrEqual(1);
+    expect(summary2.courseMap.get(courseId)?.due ?? 0).toBe(0);
+  });
+
+  // ---------------------------------------------------------------------------
+  // 19. Exam history lightweight projection, hiddenFromRecent, limit & user isolation
+  // ---------------------------------------------------------------------------
+  it("Scenario 19: listExamHistory uses lightweight listHistoryByUser when available, preserves counts/order, filters hiddenFromRecent, and isolates users", async () => {
+    const user2 = {
+      userId: randomUUID() as UserId,
+      role: "student" as const,
+      globalRole: null,
+    };
+
+    // Create 15 attempts for student (3 hidden, 12 visible: mix of completed & in_progress)
+    for (let i = 0; i < 15; i++) {
+      const isHidden = i < 3;
+      const isCompleted = i % 2 === 0;
+      const startedAt = new Date(Date.now() - i * 60_000).toISOString();
+      await quizAttemptStore.create({
+        id: randomUUID() as QuizAttemptId,
+        quizId: null,
+        userId: student.userId,
+        score: isCompleted ? 80 : 0,
+        answers: { q1: "A", q2: "B" },
+        questionIds: ["q1", "q2", "q3", "q4"] as unknown as QuizQuestionId[],
+        questionSnapshot: [
+          { id: "q1", question: "Heavy Q1" },
+          { id: "q2", question: "Heavy Q2" },
+          { id: "q3", question: "Heavy Q3" },
+          { id: "q4", question: "Heavy Q4" },
+        ] as unknown as QuizAttemptRecord["questionSnapshot"],
+        metrics: {
+          hiddenFromRecent: isHidden,
+          total: 4,
+          correct: isCompleted ? 3 : 0,
+          incorrect: isCompleted ? 1 : 0,
+        },
+        topic: `آزمون شماره ${i}`,
+        difficulty: "medium",
+        status: isCompleted ? "completed" : "in_progress",
+        startedAt,
+        completedAt: isCompleted ? startedAt : null,
+      });
+    }
+
+    // Create 1 attempt for user2
+    await quizAttemptStore.create({
+      id: randomUUID() as QuizAttemptId,
+      quizId: null,
+      userId: user2.userId,
+      score: 100,
+      answers: {},
+      questionIds: ["q1"] as unknown as QuizQuestionId[],
+      metrics: { total: 1, correct: 1, incorrect: 0 },
+      topic: "آزمون کاربر دوم",
+      difficulty: "easy",
+      status: "completed",
+      startedAt: new Date().toISOString(),
+      completedAt: new Date().toISOString(),
+    });
+
+    // Attach lightweight listHistoryByUser mock to verify it is preferred over listByUser
+    const listByUserSpy = vi.spyOn(quizAttemptStore, "listByUser");
+    (quizAttemptStore as QuizAttemptStore).listHistoryByUser = vi.fn(
+      async (uid: UserId, lim: number) => {
+        const all = await quizAttemptStore.listByUser(uid);
+        return all
+          .filter(
+            (a) =>
+              (a.metrics as { hiddenFromRecent?: boolean } | null)
+                ?.hiddenFromRecent !== true,
+          )
+          .slice(0, lim)
+          .map((a) => ({
+            id: a.id,
+            quizId: a.quizId ?? null,
+            topic: a.topic ?? null,
+            difficulty: a.difficulty ?? null,
+            score: a.score,
+            status: a.status ?? null,
+            metrics: (a.metrics as Record<string, unknown> | null) ?? null,
+            startedAt: a.startedAt,
+            completedAt: a.completedAt ?? null,
+            snapshotLength: Array.isArray(a.questionSnapshot)
+              ? a.questionSnapshot.length
+              : 0,
+            questionIdsLength: Array.isArray(a.questionIds)
+              ? a.questionIds.length
+              : 0,
+            answersCount: Object.keys(
+              (a.answers as Record<string, unknown>) || {},
+            ).length,
+          }));
+      },
+    );
+
+    listByUserSpy.mockClear();
+    const res = await service.listExamHistory(student, organizationId, 10);
+    expect(quizAttemptStore.listHistoryByUser).toHaveBeenCalledWith(
+      student.userId,
+      10,
+    );
+    expect(res.items).toHaveLength(10);
+    // First visible item is i=3 (since i=0,1,2 were hidden)
+    expect(res.items[0].topic).toBe("آزمون شماره 3");
+    expect(res.items[0].totalQuestions).toBe(4);
+    expect(res.items.some((it) => it.topic === "آزمون کاربر دوم")).toBe(false);
+
+    // User2 sees only their own attempt
+    const resUser2 = await service.listExamHistory(user2, organizationId, 10);
+    expect(resUser2.items).toHaveLength(1);
+    expect(resUser2.items[0].topic).toBe("آزمون کاربر دوم");
+  });
+
+  // ---------------------------------------------------------------------------
+  // 20. getExamTopicSummary skips empty courses, invalidates system org, and supports format=courses
+  // ---------------------------------------------------------------------------
+  it("Scenario 20: getExamTopicSummary skips courses with 0 questions, invalidates systemOrganizationId dependents, and supports format=courses", async () => {
+    const sysOrgId = randomUUID() as OrganizationId;
+    const personalOrgId = randomUUID() as OrganizationId;
+    const emptyCourseId = randomUUID() as CourseId;
+    const activeCourseId = randomUUID() as CourseId;
+
+    await courseStore.create({
+      course: {
+        id: emptyCourseId,
+        organizationId: sysOrgId,
+        name: "دوره خالی از سؤال",
+        slug: `empty-exam-course-${emptyCourseId}`,
+        academicYear: "1403",
+        grade: "12",
+        field: "تجربی",
+        icon: "book",
+        color: "#008080",
+        description: null,
+        status: "published",
+        isOfficial: true,
+        createdAt: new Date().toISOString(),
+        updatedAt: new Date().toISOString(),
+        deletedAt: null,
+      },
+    });
+    await courseStore.create({
+      course: {
+        id: activeCourseId,
+        organizationId: sysOrgId,
+        name: "دوره دارای سؤال",
+        slug: `active-exam-course-${activeCourseId}`,
+        academicYear: "1403",
+        grade: "12",
+        field: "تجربی",
+        icon: "book",
+        color: "#008080",
+        description: null,
+        status: "published",
+        isOfficial: true,
+        createdAt: new Date().toISOString(),
+        updatedAt: new Date().toISOString(),
+        deletedAt: null,
+      },
+    });
+
+    const modId = randomUUID() as ModuleId;
+    await moduleStore.create({
+      id: modId,
+      courseId: activeCourseId,
+      title: "فصل اول",
+      sortOrder: 1,
+      createdAt: new Date(),
+      updatedAt: new Date(),
+      deletedAt: null,
+    });
+    const lesId = randomUUID() as LessonId;
+    await lessonStore.create({
+      id: lesId,
+      moduleId: modId,
+      title: "درس اول",
+      sortOrder: 1,
+      createdAt: new Date(),
+      updatedAt: new Date(),
+      deletedAt: null,
+    });
+    const qzId = randomUUID() as QuizId;
+    await quizStore.create({
+      id: qzId,
+      organizationId: sysOrgId,
+      courseId: activeCourseId,
+      title: "آزمون فصل اول",
+      status: "published",
+      topic: "فصل اول",
+      difficulty: "medium",
+      createdAt: new Date().toISOString(),
+      updatedAt: new Date().toISOString(),
+      deletedAt: null,
+    });
+    quizQuestionStore.insert({
+      id: randomUUID() as QuizQuestionId,
+      quizId: qzId,
+      lessonId: lesId,
+      generatedContentId: null,
+      question: "سؤال تستی",
+      topic: "فصل اول",
+      difficulty: "medium",
+      questionType: "multiple_choice",
+      choices: ["الف", "ب"],
+      correctAnswer: "الف",
+      explanation: null,
+      sortOrder: 1,
+      createdAt: new Date().toISOString(),
+      updatedAt: new Date().toISOString(),
+    });
+
+    const sysService = new StudyService(
+      flashcardStore,
+      flashcardReviewStore,
+      quizStore,
+      quizQuestionStore,
+      quizAttemptStore,
+      moduleStore,
+      lessonStore,
+      progressStore,
+      new RoleBasedPolicy(),
+      auditService,
+      undefined,
+      userFlashcardScheduleStore,
+      courseStore,
+      sysOrgId,
+    );
+
+    const listModulesSpy = vi.spyOn(moduleStore, "listByCourse");
+    const first = await sysService.getExamTopicSummary(student, personalOrgId);
+    expect(first.courses.some((c) => c.courseId === activeCourseId)).toBe(true);
+    expect(first.courses.some((c) => c.courseId === emptyCourseId)).toBe(false);
+    // Empty course must be skipped without calling moduleStore.listByCourse
+    expect(listModulesSpy).toHaveBeenCalledWith(activeCourseId);
+    expect(listModulesSpy).not.toHaveBeenCalledWith(emptyCourseId);
+
+    // Cache hit does not re-query moduleStore
+    listModulesSpy.mockClear();
+    await sysService.getExamTopicSummary(student, personalOrgId);
+    expect(listModulesSpy).not.toHaveBeenCalled();
+
+    // Invalidating sysOrgId must invalidate personalOrgId's cached summary
+    sysService.invalidateTopicSummaryCache(sysOrgId);
+    await sysService.getExamTopicSummary(student, personalOrgId);
+    expect(listModulesSpy).toHaveBeenCalledWith(activeCourseId);
+  });
 });

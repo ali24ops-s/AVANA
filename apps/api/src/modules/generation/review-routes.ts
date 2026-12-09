@@ -342,6 +342,7 @@ export const reviewRoutes: FastifyPluginAsync<ReviewRouteOptions> = async (
         typeof opts.studyService === "function" ? opts.studyService() : opts.studyService;
       if (resolvedStudyService) {
         resolvedStudyService.invalidateTopicSummaryCache(organizationId);
+        resolvedStudyService.invalidateFlashcardSummaryCache(organizationId);
       }
 
       return { request_id: request.id, ...result };
@@ -376,6 +377,7 @@ export const reviewRoutes: FastifyPluginAsync<ReviewRouteOptions> = async (
         typeof opts.studyService === "function" ? opts.studyService() : opts.studyService;
       if (resolvedStudyService) {
         resolvedStudyService.invalidateTopicSummaryCache(organizationId);
+        resolvedStudyService.invalidateFlashcardSummaryCache(organizationId);
       }
 
       return { request_id: request.id, ...result };
@@ -410,6 +412,7 @@ export const reviewRoutes: FastifyPluginAsync<ReviewRouteOptions> = async (
         typeof opts.studyService === "function" ? opts.studyService() : opts.studyService;
       if (resolvedStudyService) {
         resolvedStudyService.invalidateTopicSummaryCache(organizationId);
+        resolvedStudyService.invalidateFlashcardSummaryCache(organizationId);
       }
 
       return { request_id: request.id, ...result };
@@ -447,6 +450,7 @@ export const reviewRoutes: FastifyPluginAsync<ReviewRouteOptions> = async (
         typeof opts.studyService === "function" ? opts.studyService() : opts.studyService;
       if (resolvedStudyService) {
         resolvedStudyService.invalidateTopicSummaryCache(organizationId);
+        resolvedStudyService.invalidateFlashcardSummaryCache(organizationId);
       }
 
       return { request_id: request.id, ...result };
@@ -481,6 +485,7 @@ export const reviewRoutes: FastifyPluginAsync<ReviewRouteOptions> = async (
         typeof opts.studyService === "function" ? opts.studyService() : opts.studyService;
       if (resolvedStudyService) {
         resolvedStudyService.invalidateTopicSummaryCache(organizationId);
+        resolvedStudyService.invalidateFlashcardSummaryCache(organizationId);
       }
 
       return { request_id: request.id, ...result };

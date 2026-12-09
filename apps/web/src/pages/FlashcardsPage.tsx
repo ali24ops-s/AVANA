@@ -12,11 +12,10 @@ import {
   Sliders,
   BookOpen,
 } from "lucide-react";
-import { Card, Button, LoadingState, Badge } from "@avana/ui";
+import { Card, Button, Badge } from "@avana/ui";
 import { createApiClient, getApiBaseUrl } from "../lib/api/client.js";
 import { createStudyApi } from "../lib/api/study.js";
 import { createOrganizationApi } from "../lib/api/organizations.js";
-import { createDocumentsApi } from "../lib/api/documents.js";
 import { useAuth } from "../providers/AuthProvider.js";
 import { TaxonomySelector } from "../components/study/TaxonomySelector.js";
 import { UnfinishedSessionsList } from "../components/flashcards/UnfinishedSessionsList.js";
@@ -71,20 +70,25 @@ type RawFlashcardCourse = {
 
 export function FlashcardsPage() {
   const { memberships, isLoading: isAuthLoading } = useAuth();
-  const apiClient = createApiClient({ baseUrl: getApiBaseUrl() });
-  const orgApi = createOrganizationApi(apiClient);
-  const studyApi = createStudyApi(apiClient);
-  const docApi = createDocumentsApi(apiClient);
+  const { orgApi, studyApi } = useMemo(() => {
+    const apiClient = createApiClient({ baseUrl: getApiBaseUrl() });
+    return {
+      orgApi: createOrganizationApi(apiClient),
+      studyApi: createStudyApi(apiClient),
+    };
+  }, []);
   const navigate = useNavigate();
   const queryClient = useQueryClient();
+
+  const membershipOrgId = memberships?.[0]?.organization_id;
 
   const orgQuery = useQuery({
     queryKey: ["organizations"],
     queryFn: () => orgApi.listOrganizations(),
+    enabled: !isAuthLoading && !membershipOrgId,
   });
 
-  const organizationId =
-    orgQuery.data?.items?.[0]?.id || memberships?.[0]?.organization_id;
+  const organizationId = membershipOrgId || orgQuery.data?.items?.[0]?.id;
 
   // Study Mode State: "daily" (مطالعه روزانه SRS) | "exam" (شب امتحان / فشرده)
   const [selectedGoal, setSelectedGoal] = useState<"daily" | "exam">("daily");
@@ -125,25 +129,21 @@ export function FlashcardsPage() {
 
   const summaryQuery = useQuery({
     queryKey: ["flashcard-summary", organizationId],
-    queryFn: () => studyApi.getFlashcardSummary(organizationId!),
-    enabled: !!organizationId,
-  });
-
-  const docsQuery = useQuery({
-    queryKey: ["documents", organizationId],
-    queryFn: () => docApi.listDocuments(organizationId!),
+    queryFn: () =>
+      studyApi.getFlashcardSummary(organizationId!, { includeLessons: false }),
     enabled: !!organizationId,
   });
 
   const summary = summaryQuery.data;
 
-  const isLoading =
-    isAuthLoading || orgQuery.isLoading || (!!organizationId && summaryQuery.isLoading);
-  const isError = summaryQuery.isError;
+  const isResolvingOrg = isAuthLoading || (!organizationId && orgQuery.isLoading);
+  const isSummaryLoading = isResolvingOrg || (!!organizationId && summaryQuery.isLoading);
+  const isError = summaryQuery.isError || (!organizationId && orgQuery.isError);
   const refetch = () => {
-    void orgQuery.refetch();
+    if (!membershipOrgId) {
+      void orgQuery.refetch();
+    }
     void summaryQuery.refetch();
-    void docsQuery.refetch();
   };
 
   const handleTaxonomyChange = (selection: {
@@ -433,15 +433,7 @@ export function FlashcardsPage() {
     startNormalReview();
   };
 
-  if (isLoading) {
-    return (
-      <div className="flex items-center justify-center py-32 min-h-screen">
-        <LoadingState message="در حال بارگذاری خلاصه فلش‌کارت‌ها..." />
-      </div>
-    );
-  }
-
-  if (!organizationId) {
+  if (!isResolvingOrg && !organizationId && !isError) {
     return (
       <Card variant="solid" className="flex flex-col items-center justify-center py-16 text-center bg-[var(--color-surface)] rounded-[16px] border border-[var(--color-border)] p-8 max-w-xl mx-auto my-12 dir-rtl font-sans shadow-[var(--shadow-card)]">
         <FolderOpen className="w-12 h-12 text-[var(--color-warning)] mb-4" />
@@ -464,7 +456,7 @@ export function FlashcardsPage() {
     );
   }
 
-  if (isError || !summary) {
+  if (!isSummaryLoading && (isError || !summary)) {
     const errorObj = summaryQuery.error || orgQuery.error;
     const isNetwork =
       errorObj instanceof ApiError
@@ -473,7 +465,7 @@ export function FlashcardsPage() {
 
     const isNotFound =
       (errorObj instanceof ApiError && errorObj.statusCode === 404) ||
-      (!isLoading && !isError && !summary);
+      (!isSummaryLoading && !isError && !summary);
 
     return (
       <div className="flex items-center justify-center min-h-[60vh] p-4 dir-rtl font-sans">
@@ -552,6 +544,37 @@ export function FlashcardsPage() {
           </div>
         </header>
 
+        {/* Top Section: Goal & Study Mode */}
+        {isSummaryLoading ? (
+          <div data-testid="flashcards-summary-skeleton" className="space-y-4 animate-pulse">
+            <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
+              <div className="h-32 rounded-[16px] bg-[var(--color-surface)] border border-[var(--color-border)] md:col-span-2" />
+              <div className="grid grid-cols-2 gap-3 md:col-span-1">
+                <div className="h-32 rounded-[16px] bg-[var(--color-surface)] border border-[var(--color-border)]" />
+                <div className="h-32 rounded-[16px] bg-[var(--color-surface)] border border-[var(--color-border)]" />
+              </div>
+            </div>
+            <section className="bg-[var(--color-surface)] rounded-2xl p-6 md:p-8 border border-[var(--color-border)] shadow-xs space-y-4">
+              <div className="h-6 w-48 rounded-[6px] bg-[var(--color-border)]" />
+              <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                <div className="h-44 rounded-xl bg-[var(--color-background)] border border-[var(--color-border)]" />
+                <div className="h-44 rounded-xl bg-[var(--color-background)] border border-[var(--color-border)]" />
+              </div>
+            </section>
+            <section className="bg-[var(--color-surface)] rounded-2xl p-6 md:p-8 border border-[var(--color-border)] shadow-xs space-y-4">
+              <div className="grid grid-cols-2 md:grid-cols-4 gap-3">
+                {[1, 2, 3, 4].map((item) => (
+                  <div
+                    key={item}
+                    className="h-20 rounded-[14px] bg-[var(--color-background)] border border-[var(--color-border)]"
+                  />
+                ))}
+              </div>
+              <div className="h-20 sm:h-24 w-full rounded-[16px] bg-[var(--color-border)]" />
+            </section>
+          </div>
+        ) : (
+          <>
         {/* Top Section: Goal & Study Mode */}
         <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
           {/* Tile 1: Goal */}
@@ -888,13 +911,15 @@ export function FlashcardsPage() {
             </div>
           </button>
         </section>
+          </>
+        )}
 
         {/* Separator Divider */}
         <div className="w-full border-t border-[var(--color-border)] my-2" />
 
         {/* Unfinished Study Sessions List (Resume Previous Sessions) */}
         <UnfinishedSessionsList
-          organizationId={organizationId}
+          organizationId={organizationId ?? ""}
           onSelectSession={(sessionId) =>
             navigate(`/flashcards/review?sessionId=${sessionId}`)
           }
