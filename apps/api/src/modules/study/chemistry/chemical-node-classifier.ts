@@ -547,6 +547,7 @@ ${JSON.stringify(candidateList, null, 2)}`;
 
       const response = await this.gateway.complete({
         promptVersion: "chem-classifier-v1",
+        routeKey: "chemical_classifier",
         correlationId: context?.correlationId || randomUUID(),
         organizationId: (context?.organizationId || randomUUID()) as any,
         documentId: (context?.documentId || randomUUID()) as any,

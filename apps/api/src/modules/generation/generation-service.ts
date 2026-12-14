@@ -84,6 +84,7 @@ import {
   calculateEstimatedGenerationCost,
   type CostEstimateResult,
   calculateReferenceBasedUserPrice,
+  AUDIO_GENERATION_PRICE_MULTIPLIER,
   type ReferenceBasedUserPriceResult,
   type ReferencePricingBaseline,
   type ModelPricingConfig,
@@ -103,6 +104,7 @@ import {
   cleanEducationalTitle,
   resolveCanonicalContentTitle,
 } from "@avana/domain";
+import { isAudioMimeType } from "../documents/extraction/audio-extractor.js";
 import {
   CONTENT_PLANNING_SYSTEM_PROMPT,
   buildContentPlanningUserPrompt,
@@ -1351,6 +1353,8 @@ export class GenerationService {
       return;
     }
     const pinKey = this.buildStageModelPinKey(stage, jobId);
+    const trimmedModel = model.trim();
+    const now = new Date().toISOString();
     if (typeof this.chunkRecordStore.findByDocumentAndKey === "function") {
       const existing = await this.chunkRecordStore.findByDocumentAndKey(
         documentId,
@@ -1358,11 +1362,34 @@ export class GenerationService {
         organizationId,
       );
       const existingPayload = existing?.payload as { model?: unknown } | null | undefined;
-      if (typeof existingPayload?.model === "string" && existingPayload.model.trim().length > 0) {
+      if (
+        typeof existingPayload?.model === "string" &&
+        existingPayload.model.trim() === trimmedModel
+      ) {
+        return;
+      }
+      if (existing) {
+        await this.chunkRecordStore.upsert({
+          ...existing,
+          payload: {
+            ...(typeof existing.payload === "object" && existing.payload !== null
+              ? existing.payload
+              : {}),
+            model: trimmedModel,
+            ...(typeof existingPayload?.model === "string" &&
+            existingPayload.model.trim().length > 0
+              ? { previousModel: existingPayload.model.trim() }
+              : {}),
+            ...(jobId ? { jobId } : {}),
+            pinnedAt: now,
+          },
+          attempts: (existing.attempts ?? 0) + 1,
+          updatedAt: now,
+          completedAt: now,
+        });
         return;
       }
     }
-    const now = new Date().toISOString();
     await this.chunkRecordStore.upsert({
       id: randomUUID(),
       organizationId,
@@ -1373,7 +1400,7 @@ export class GenerationService {
       chunkKey: pinKey,
       status: "completed",
       payload: {
-        model: model.trim(),
+        model: trimmedModel,
         ...(jobId ? { jobId } : {}),
         pinnedAt: now,
       },
@@ -1604,7 +1631,7 @@ export class GenerationService {
                 promptVersion,
                 routeKey: "generation.lesson",
                 model: pinnedStageModel,
-                disableModelFallback: Boolean(pinnedStageModel),
+                disableModelFallback: false,
                 messages: [
                   {
                     role: "system",
@@ -1618,7 +1645,7 @@ export class GenerationService {
                 documentId,
                 stage: "lesson",
               });
-              if (!pinnedStageModel && completion.model) {
+              if (completion.model && completion.model !== pinnedStageModel) {
                 pinnedStageModel = completion.model;
                 await this.persistPinnedStageModel(
                   documentId,
@@ -1993,7 +2020,7 @@ export class GenerationService {
               promptVersion,
               routeKey: "generation.lesson",
               model: pinnedStageModel,
-              disableModelFallback: Boolean(pinnedStageModel),
+              disableModelFallback: false,
               messages: [
                 {
                   role: "system",
@@ -2007,7 +2034,7 @@ export class GenerationService {
               documentId,
               stage: "lesson",
             });
-            if (!pinnedStageModel && completion.model) {
+            if (completion.model && completion.model !== pinnedStageModel) {
               pinnedStageModel = completion.model;
               await this.persistPinnedStageModel(
                 documentId,
@@ -2444,7 +2471,7 @@ export class GenerationService {
                 promptVersion,
                 routeKey: "generation.flashcard",
                 model: pinnedStageModel,
-                disableModelFallback: Boolean(pinnedStageModel),
+                disableModelFallback: false,
                 messages: [
                   {
                     role: "system",
@@ -2458,7 +2485,7 @@ export class GenerationService {
                 documentId,
                 stage: "flashcard",
               });
-              if (!pinnedStageModel && completion.model) {
+              if (completion.model && completion.model !== pinnedStageModel) {
                 pinnedStageModel = completion.model;
                 await this.persistPinnedStageModel(
                   documentId,
@@ -2875,7 +2902,7 @@ export class GenerationService {
               promptVersion,
               routeKey: "generation.flashcard",
               model: pinnedStageModel,
-              disableModelFallback: Boolean(pinnedStageModel),
+              disableModelFallback: false,
               messages: [
                 {
                   role: "system",
@@ -2889,7 +2916,7 @@ export class GenerationService {
               documentId,
               stage: "flashcard",
             });
-            if (!pinnedStageModel && completion.model) {
+            if (completion.model && completion.model !== pinnedStageModel) {
               pinnedStageModel = completion.model;
               await this.persistPinnedStageModel(
                 documentId,
@@ -3345,7 +3372,7 @@ export class GenerationService {
                 promptVersion,
                 routeKey: quizRouteKey,
                 model: pinnedStageModel,
-                disableModelFallback: Boolean(pinnedStageModel),
+                disableModelFallback: false,
                 messages: [
                   {
                     role: "system",
@@ -3359,7 +3386,7 @@ export class GenerationService {
                 documentId,
                 stage: "quiz",
               });
-              if (!pinnedStageModel && completion.model) {
+              if (completion.model && completion.model !== pinnedStageModel) {
                 pinnedStageModel = completion.model;
                 await this.persistPinnedStageModel(
                   documentId,
@@ -3905,7 +3932,7 @@ export class GenerationService {
               promptVersion,
               routeKey: quizRouteKey,
               model: pinnedStageModel,
-              disableModelFallback: Boolean(pinnedStageModel),
+              disableModelFallback: false,
               messages: [
                 {
                   role: "system",
@@ -3919,7 +3946,7 @@ export class GenerationService {
               documentId,
               stage: "quiz",
             });
-            if (!pinnedStageModel && completion.model) {
+            if (completion.model && completion.model !== pinnedStageModel) {
               pinnedStageModel = completion.model;
               await this.persistPinnedStageModel(
                 documentId,
@@ -4675,11 +4702,15 @@ export class GenerationService {
       }
     }
 
-    // 1. User Selling Price (Calibrated on Katzung Chapter 40 Reference File)
+    // 1. User Selling Price (Calibrated on Katzung Chapter 40 Reference File; 2.5x for audio files)
+    const priceMultiplier = isAudioMimeType(doc.mimeType)
+      ? AUDIO_GENERATION_PRICE_MULTIPLIER
+      : 1;
     const userPrice = calculateReferenceBasedUserPrice({
       targetUsableTokens: totalTokens,
       types: enabled,
       baseline: baselineOverride,
+      priceMultiplier,
     });
 
     // 2. AI Infrastructure Cost Estimate (DeepSeek Flash V4 token rate)
@@ -4724,6 +4755,7 @@ export class GenerationService {
     await this.authorize(actor, organizationId, "content:generate");
 
     let totalTokens = 0;
+    let audioTokens = 0;
     let totalCharacters = 0;
     let totalChunksCount = 0;
     let combinedPageCount = 0;
@@ -4738,8 +4770,12 @@ export class GenerationService {
           `سند "${doc.originalName}" فاقد محتوای متنی استخراج‌شده است.`,
         );
       }
+      const docTokens = chunks.reduce((acc, c) => acc + (c.tokenEstimate || 0), 0);
       totalChunksCount += chunks.length;
-      totalTokens += chunks.reduce((acc, c) => acc + (c.tokenEstimate || 0), 0);
+      totalTokens += docTokens;
+      if (isAudioMimeType(doc.mimeType)) {
+        audioTokens += docTokens;
+      }
       totalCharacters += chunks.reduce((acc, c) => acc + c.content.length, 0);
     }
 
@@ -4767,10 +4803,16 @@ export class GenerationService {
       }
     }
 
+    const priceMultiplier =
+      audioTokens > 0 && totalTokens > 0
+        ? 1 + (AUDIO_GENERATION_PRICE_MULTIPLIER - 1) * (audioTokens / totalTokens)
+        : 1;
+
     const userPrice = calculateReferenceBasedUserPrice({
       targetUsableTokens: totalTokens,
       types: enabled,
       baseline: baselineOverride,
+      priceMultiplier,
     });
 
     const aiCostEstimate = calculateEstimatedGenerationCost({

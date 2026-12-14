@@ -11,6 +11,7 @@
 import { DomainError } from "@avana/domain";
 import { MockModelGateway } from "./mock.js";
 import { GeminiModelGateway, DEFAULT_GEMINI_MODEL } from "./gemini.js";
+import { SUPPORTED_GEMINI_MODELS } from "./model-routing.js";
 import {
   CloudflareModelGateway,
   DEFAULT_CLOUDFLARE_AI_MODEL,
@@ -296,13 +297,16 @@ export function createModelGateway(
           process.env.GEMINI_MODEL ||
           DEFAULT_GEMINI_MODEL;
 
-        if (rawModel && rawModel !== DEFAULT_GEMINI_MODEL) {
+        if (
+          rawModel &&
+          !(SUPPORTED_GEMINI_MODELS as readonly string[]).includes(rawModel.trim())
+        ) {
           throw new DomainError(
             "bad_request",
-            `Invalid Gemini model: "${rawModel}". Only "${DEFAULT_GEMINI_MODEL}" is supported for Gemini in AVANA.`,
+            `Invalid Gemini model: "${rawModel}". Supported Gemini models in AVANA: ${SUPPORTED_GEMINI_MODELS.join(", ")}.`,
           );
         }
-        const resolvedModel = DEFAULT_GEMINI_MODEL;
+        const resolvedModel = rawModel ? rawModel.trim() : DEFAULT_GEMINI_MODEL;
 
         const resolvedProxyUrl =
           geminiSocksProxyUrlOption || process.env.GEMINI_SOCKS_PROXY_URL;

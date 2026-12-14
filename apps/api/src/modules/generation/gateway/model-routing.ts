@@ -33,6 +33,11 @@ export type GeminiRouteKey =
   | "presentation"
   | "studio_exam"
   | "assistant"
+  | "audio_transcription"
+  | "mind_map"
+  | "personal_summary"
+  | "chemical_classifier"
+  | "payment_extraction"
   | "default";
 
 export interface GeminiModelRoute {
@@ -43,11 +48,15 @@ export interface GeminiModelRoute {
 export const GEMINI_MODEL_ROUTING_TABLE: Record<GeminiRouteKey, GeminiModelRoute> = {
   "generation.lesson": {
     primaryModel: GEMINI_MODEL_HYDROGEN_4,
-    fallbackModels: [GEMINI_MODEL_FLASH_LITE_3_5],
+    fallbackModels: [GEMINI_MODEL_FLASH_3_8, GEMINI_MODEL_FLASH_LITE_3_5],
   },
   presentation: {
     primaryModel: GEMINI_MODEL_HYDROGEN_4,
-    fallbackModels: [GEMINI_MODEL_FLASH_LITE_3_5],
+    fallbackModels: [GEMINI_MODEL_FLASH_3_8, GEMINI_MODEL_FLASH_LITE_3_5],
+  },
+  audio_transcription: {
+    primaryModel: GEMINI_MODEL_HYDROGEN_4,
+    fallbackModels: [GEMINI_MODEL_FLASH_3_8, GEMINI_MODEL_FLASH_LITE_3_5],
   },
   "generation.flashcard": {
     primaryModel: GEMINI_MODEL_FLASH_3_8,
@@ -77,6 +86,22 @@ export const GEMINI_MODEL_ROUTING_TABLE: Record<GeminiRouteKey, GeminiModelRoute
     primaryModel: GEMINI_MODEL_FLASH_LITE_3_5,
     fallbackModels: [],
   },
+  mind_map: {
+    primaryModel: GEMINI_MODEL_FLASH_LITE_3_5,
+    fallbackModels: [],
+  },
+  personal_summary: {
+    primaryModel: GEMINI_MODEL_FLASH_LITE_3_5,
+    fallbackModels: [],
+  },
+  chemical_classifier: {
+    primaryModel: GEMINI_MODEL_FLASH_LITE_3_5,
+    fallbackModels: [],
+  },
+  payment_extraction: {
+    primaryModel: GEMINI_MODEL_FLASH_LITE_3_5,
+    fallbackModels: [],
+  },
   default: {
     primaryModel: GEMINI_MODEL_FLASH_LITE_3_5,
     fallbackModels: [],
@@ -94,15 +119,6 @@ export function resolveGeminiModelRoute(
     disableFallback?: boolean;
   },
 ): { primaryModel: string; fallbackModels: string[] } {
-  if (options?.overrideModel && options.overrideModel.trim().length > 0) {
-    return {
-      primaryModel: options.overrideModel.trim(),
-      fallbackModels: options.disableFallback
-        ? []
-        : [...(options.overrideFallbackModels ?? [])],
-    };
-  }
-
   const normalized = (routeKeyOrStage ?? "default").trim();
   let route: GeminiModelRoute | undefined =
     GEMINI_MODEL_ROUTING_TABLE[normalized as GeminiRouteKey];
@@ -121,7 +137,33 @@ export function resolveGeminiModelRoute(
       route = GEMINI_MODEL_ROUTING_TABLE.studio_exam;
     else if (normalized === "presentation" || normalized.startsWith("presentation"))
       route = GEMINI_MODEL_ROUTING_TABLE.presentation;
+    else if (normalized === "audio_transcription" || normalized === "audio")
+      route = GEMINI_MODEL_ROUTING_TABLE.audio_transcription;
     else route = GEMINI_MODEL_ROUTING_TABLE.default;
+  }
+
+  if (options?.overrideModel && options.overrideModel.trim().length > 0) {
+    const primaryModel = options.overrideModel.trim();
+    if (options.disableFallback) {
+      return { primaryModel, fallbackModels: [] };
+    }
+    if (options.overrideFallbackModels !== undefined) {
+      return {
+        primaryModel,
+        fallbackModels: [...options.overrideFallbackModels],
+      };
+    }
+    // Derive remaining fallback models from the resolved route in priority order
+    const fullChain: string[] = [route.primaryModel, ...route.fallbackModels];
+    const idx = fullChain.indexOf(primaryModel);
+    const derivedFallbacks =
+      idx >= 0
+        ? fullChain.slice(idx + 1)
+        : fullChain.filter((m) => m !== primaryModel);
+    return {
+      primaryModel,
+      fallbackModels: derivedFallbacks,
+    };
   }
 
   return {

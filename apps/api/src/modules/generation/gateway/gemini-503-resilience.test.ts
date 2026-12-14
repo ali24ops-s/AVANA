@@ -534,9 +534,11 @@ describe("Gemini 503 & Error Handling Verification Suite", () => {
     expect(persistedJob?.errorMessage).toContain("HTTP 503");
     expect(persistedJob?.attempts).toBe(1);
 
+    // Document extraction lifecycle is independent of generation_jobs:
+    // already-extracted documents preserve "extracted" status on generation failure.
     const persistedDoc = await docStore.findByIdForOrganization(docId, orgId);
-    expect(persistedDoc?.status).toBe("failed");
-    expect(persistedDoc?.errorCode).toBe("service_unavailable");
+    expect(persistedDoc?.status).toBe("extracted");
+    expect(persistedDoc?.errorCode).toBeNull();
   });
 });
 

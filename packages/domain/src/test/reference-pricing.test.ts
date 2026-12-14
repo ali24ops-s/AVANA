@@ -5,6 +5,7 @@ import {
   REFERENCE_DOCUMENT_ID,
   REFERENCE_DOCUMENT_METRICS,
   DEFAULT_REFERENCE_PRICING,
+  AUDIO_GENERATION_PRICE_MULTIPLIER,
 } from "../reference-pricing.js";
 import {
   calculateEstimatedGenerationCost,
@@ -274,6 +275,27 @@ describe("Reference-Based User Selling Pricing Engine", () => {
       expect(res.stagePrices.quiz?.roundedPriceToman).toBe(9_000);
       expect(res.stagePrices.review_summary?.roundedPriceToman).toBe(4_000);
       expect(res.totalPriceToman).toBe(40_000);
+    });
+  });
+
+  describe("9. Audio Input File Multiplier (2.5x)", () => {
+    it("Applies 2.5x multiplier accurately (10,000 Toman normal -> 25,000 Toman audio)", () => {
+      const normal = calculateReferenceBasedUserPrice({
+        targetUsableTokens: 35_572,
+        types: ["lesson"],
+        baseline: { lessonBaselinePriceToman: 10_000 },
+      });
+      const audio = calculateReferenceBasedUserPrice({
+        targetUsableTokens: 35_572,
+        types: ["lesson"],
+        baseline: { lessonBaselinePriceToman: 10_000 },
+        priceMultiplier: AUDIO_GENERATION_PRICE_MULTIPLIER,
+      });
+
+      expect(normal.priceMultiplier).toBe(1);
+      expect(normal.totalPriceToman).toBe(10_000);
+      expect(audio.priceMultiplier).toBe(2.5);
+      expect(audio.totalPriceToman).toBe(25_000);
     });
   });
 });

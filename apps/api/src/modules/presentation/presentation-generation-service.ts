@@ -428,7 +428,7 @@ export class PresentationGenerationService {
         promptVersion: promptData.promptVersion,
         routeKey: "presentation",
         model: pinnedSlideModel,
-        disableModelFallback: Boolean(pinnedSlideModel),
+        disableModelFallback: false,
         messages: [
           { role: "system", content: promptData.systemPrompt },
           { role: "user", content: promptData.userPrompt },
@@ -458,17 +458,6 @@ export class PresentationGenerationService {
       throw new DomainError(
         "service_unavailable",
         `Presentation Assistant generation aborted: unexpected model "${actualModel}" returned by AI Gateway.`,
-      );
-    }
-
-    if (
-      this.deps.gateway.provider !== "mock" &&
-      pinnedSlideModel &&
-      actualModel !== pinnedSlideModel
-    ) {
-      throw new DomainError(
-        "service_unavailable",
-        `Presentation Assistant generation aborted: pinned model "${pinnedSlideModel}" was silently replaced with "${actualModel}".`,
       );
     }
 
@@ -585,7 +574,7 @@ export class PresentationGenerationService {
           promptVersion: repairPromptData.promptVersion,
           routeKey: "presentation",
           model: actualModel,
-          disableModelFallback: true,
+          disableModelFallback: false,
           messages: [
             { role: "system", content: repairPromptData.systemPrompt },
             { role: "user", content: repairPromptData.userPrompt },
@@ -759,7 +748,7 @@ export class PresentationGenerationService {
         promptVersion: repairPromptData.promptVersion,
         routeKey: "presentation",
         model: actualModel,
-        disableModelFallback: true,
+        disableModelFallback: false,
         messages: [
           { role: "system", content: repairPromptData.systemPrompt },
           { role: "user", content: repairPromptData.userPrompt },

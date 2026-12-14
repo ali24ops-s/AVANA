@@ -1956,6 +1956,7 @@ ${JSON.stringify(candidateSummaries, null, 2)}
     try {
       const response = await this.gateway.complete({
         promptVersion: "2.0-progressive",
+        routeKey: "mind_map",
         correlationId: `${correlationId}_stage2`,
         documentId: (documentId ?? moduleId) as DocumentId,
         organizationId,
@@ -2116,6 +2117,7 @@ ${JSON.stringify(candidateNodesSummary, null, 2)}`;
 
       const response = await this.gateway.complete({
         promptVersion: "2.0-deep",
+        routeKey: "mind_map",
         correlationId: correlationId || randomUUID(),
         organizationId: organizationId as OrganizationId,
         documentId: (documentId ?? randomUUID()) as DocumentId,
@@ -2226,6 +2228,7 @@ ${sourceText.slice(0, 12_000)}`;
     try {
       const response = await this.gateway.complete({
         promptVersion: "2.0-skeleton-repair",
+        routeKey: "mind_map",
         correlationId: `${correlationId}_skeleton_repair`,
         documentId: (documentId ?? correlationId) as DocumentId,
         organizationId,
@@ -2373,6 +2376,7 @@ ${JSON.stringify(batch.nodes, null, 2)}
       try {
         const response = await this.gateway.complete({
           promptVersion: isRetry ? "2.0-hydration-retry" : "2.0-hydration",
+          routeKey: "mind_map",
           correlationId: `${correlationId}_hydrate_${isRetry ? "retry_" : ""}${batch.batchIndex}`,
           documentId: (documentId ?? correlationId) as DocumentId,
           organizationId,
@@ -2515,6 +2519,7 @@ ${JSON.stringify(compactSummary, null, 2)}`;
     try {
       const response = await this.gateway.complete({
         promptVersion: "2.0-coverage",
+        routeKey: "mind_map",
         correlationId: `${correlationId}_coverage`,
         documentId: (documentId ?? correlationId) as DocumentId,
         organizationId,
@@ -2570,6 +2575,7 @@ ${JSON.stringify(compactSummary, null, 2)}`;
             );
             const regroundResp = await this.gateway.complete({
               promptVersion: "2.0-hydration-reground",
+              routeKey: "mind_map",
               correlationId: `${correlationId}_reground`,
               documentId: (documentId ?? correlationId) as DocumentId,
               organizationId,
@@ -3005,6 +3011,7 @@ ${source.sourceText}
       const geminiStartTime = Date.now();
       const response = await this.gateway.complete({
         promptVersion: "2.0-deep",
+        routeKey: "mind_map",
         correlationId: cid,
         documentId: (documentId ?? recordId) as DocumentId,
         organizationId,
@@ -3642,6 +3649,7 @@ ${source.sourceText.slice(0, 15000)}
       const produceExpansion = async () => {
         const response = await this.gateway.complete({
           promptVersion: "2.0-specialized",
+          routeKey: "mind_map",
           correlationId: `expand_${nodeId}_${Date.now()}`,
           documentId: (documentId ?? latest.id) as DocumentId,
           organizationId,

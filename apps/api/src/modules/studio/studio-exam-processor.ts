@@ -375,7 +375,7 @@ export async function processStudioExamBatchJob(
           promptVersion: "studio_exam_batch_v2",
           routeKey: "studio_exam",
           model: pinnedStudioModel,
-          disableModelFallback: Boolean(pinnedStudioModel),
+          disableModelFallback: false,
           messages: [
             { role: "system", content: STUDIO_EXAM_SYSTEM_PROMPT },
             { role: "user", content: userPrompt },

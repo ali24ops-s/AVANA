@@ -555,6 +555,7 @@ export class PersonalSummaryService {
 
       const response = await this.gateway.complete({
         promptVersion: PERSONAL_SUMMARY_PROMPT_VERSION,
+        routeKey: "personal_summary",
         correlationId: recordId,
         documentId,
         organizationId,

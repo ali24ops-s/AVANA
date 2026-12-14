@@ -88,6 +88,8 @@ export const DEFAULT_CONTENT_GENERATION_PRICING_CONFIG: ContentGenerationPricing
   summaryFixedPriceToman: DEFAULT_REFERENCE_PRICING.summaryFixedPriceToman,
 };
 
+export const AUDIO_GENERATION_PRICE_MULTIPLIER = 2.5;
+
 export interface CalculateUserPriceInput {
   /** Usable extracted token count of target document (sum of chunk token_estimates). */
   targetUsableTokens: number;
@@ -95,6 +97,8 @@ export interface CalculateUserPriceInput {
   types: GeneratedContentType[];
   /** Optional custom baseline configuration override. */
   baseline?: Partial<ReferencePricingBaseline>;
+  /** Optional price multiplier (e.g. 2.5 for audio input files). Defaults to 1. */
+  priceMultiplier?: number;
 }
 
 export interface StagePriceDetails {
@@ -108,6 +112,7 @@ export interface ReferenceBasedUserPriceResult {
   targetUsableTokens: number;
   referenceUsableTokens: number;
   volumeRatio: number;
+  priceMultiplier: number;
   totalPriceToman: number;
   formattedTotalPrice: string;
   currency: "toman";
@@ -145,14 +150,20 @@ export function calculateReferenceBasedUserPrice(
     baseline.referenceUsableTokens > 0
       ? targetTokens / baseline.referenceUsableTokens
       : 0;
+  const priceMultiplier =
+    typeof input.priceMultiplier === "number" &&
+    Number.isFinite(input.priceMultiplier) &&
+    input.priceMultiplier > 0
+      ? input.priceMultiplier
+      : 1;
 
   const typesToPrice = new Set(input.types);
   const stagePrices: ReferenceBasedUserPriceResult["stagePrices"] = {};
   let totalRoundedToman = 0;
 
-  // 1. Lesson Stage (15,000 * volume_ratio)
+  // 1. Lesson Stage (15,000 * volume_ratio * multiplier)
   if (typesToPrice.has("lesson")) {
-    const raw = baseline.lessonBaselinePriceToman * volumeRatio;
+    const raw = baseline.lessonBaselinePriceToman * volumeRatio * priceMultiplier;
     const rounded = roundToNearest100Toman(raw);
     stagePrices.lesson = {
       stage: "lesson",
@@ -163,9 +174,9 @@ export function calculateReferenceBasedUserPrice(
     totalRoundedToman += rounded;
   }
 
-  // 2. Flashcard Stage (7,000 * volume_ratio)
+  // 2. Flashcard Stage (7,000 * volume_ratio * multiplier)
   if (typesToPrice.has("flashcard")) {
-    const raw = baseline.flashcardBaselinePriceToman * volumeRatio;
+    const raw = baseline.flashcardBaselinePriceToman * volumeRatio * priceMultiplier;
     const rounded = roundToNearest100Toman(raw);
     stagePrices.flashcard = {
       stage: "flashcard",
@@ -176,9 +187,9 @@ export function calculateReferenceBasedUserPrice(
     totalRoundedToman += rounded;
   }
 
-  // 3. Exam / Quiz Stage (9,000 * volume_ratio)
+  // 3. Exam / Quiz Stage (9,000 * volume_ratio * multiplier)
   if (typesToPrice.has("quiz")) {
-    const raw = baseline.examBaselinePriceToman * volumeRatio;
+    const raw = baseline.examBaselinePriceToman * volumeRatio * priceMultiplier;
     const rounded = roundToNearest100Toman(raw);
     stagePrices.quiz = {
       stage: "quiz",
@@ -189,10 +200,10 @@ export function calculateReferenceBasedUserPrice(
     totalRoundedToman += rounded;
   }
 
-  // 4. Review Summary (Flat 4,000 Toman across all documents)
+  // 4. Review Summary (Flat 4,000 Toman * multiplier)
   if (typesToPrice.has("review_summary")) {
-    const raw = baseline.summaryFixedPriceToman;
-    const rounded = baseline.summaryFixedPriceToman;
+    const raw = baseline.summaryFixedPriceToman * priceMultiplier;
+    const rounded = roundToNearest100Toman(raw);
     stagePrices.review_summary = {
       stage: "review_summary",
       rawPriceToman: raw,
@@ -210,6 +221,7 @@ export function calculateReferenceBasedUserPrice(
     targetUsableTokens: targetTokens,
     referenceUsableTokens: baseline.referenceUsableTokens,
     volumeRatio,
+    priceMultiplier,
     totalPriceToman: totalRoundedToman,
     formattedTotalPrice,
     currency: "toman",

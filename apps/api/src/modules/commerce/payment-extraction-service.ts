@@ -238,6 +238,7 @@ ${sanitizePaymentText(rawText)}
 
     const response = await this.modelGateway.complete({
       promptVersion: "payment_extraction_v1",
+      routeKey: "payment_extraction",
       messages: [
         {
           role: "system",

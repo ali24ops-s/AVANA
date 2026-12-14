@@ -56,6 +56,10 @@ export interface AudioTranscriptionRequest {
   correlationId: string;
   organizationId: CompletionRequest["organizationId"];
   documentId: CompletionRequest["documentId"];
+  routeKey?: string;
+  model?: string;
+  fallbackModels?: string[];
+  disableModelFallback?: boolean;
   signal?: AbortSignal;
   timeoutMs?: number;
 }
@@ -973,6 +977,8 @@ export class GeminiModelGateway implements ModelGateway {
         (lower.includes("not found") ||
           lower.includes("not supported") ||
           lower.includes("not enabled") ||
+          lower.includes("not available") ||
+          lower.includes("unavailable") ||
           lower.includes("does not have access"))
       ) {
         return {
@@ -1064,6 +1070,21 @@ export class GeminiModelGateway implements ModelGateway {
       );
     }
     if (httpErr.status === 403) {
+      if (
+        lower.includes("model") &&
+        (lower.includes("not found") ||
+          lower.includes("not supported") ||
+          lower.includes("not enabled") ||
+          lower.includes("not available") ||
+          lower.includes("unavailable") ||
+          lower.includes("does not have access"))
+      ) {
+        throw new DomainError(
+          "service_unavailable",
+          `Gemini model unavailable (HTTP 403): ${errorDetails}`,
+          { provider: "gemini", httpStatus: 403, reason: "model_unavailable" },
+        );
+      }
       const isQuota =
         lower.includes("generaterequestsperday") ||
         lower.includes("quota") ||
@@ -1327,6 +1348,9 @@ export class GeminiModelGateway implements ModelGateway {
               break;
             }
             if (lastError) {
+              if (lastError instanceof GeminiHttpError) {
+                this.throwClassifiedError(lastError);
+              }
               throw lastError;
             }
           }
@@ -1814,7 +1838,11 @@ export class GeminiModelGateway implements ModelGateway {
 
     if (state && state !== "ACTIVE") {
       await this.deleteGeminiFile(apiKey, fileName);
-      throw new Error(`Gemini uploaded audio file state is ${state}`);
+      throw new DomainError(
+        "unprocessable",
+        `Gemini uploaded audio file processing failed (state: ${state})`,
+        { provider: "gemini", reason: "audio_file_failed", fileState: state },
+      );
     }
 
     return { name: fileName, uri: fileUri };
@@ -1836,7 +1864,7 @@ export class GeminiModelGateway implements ModelGateway {
 
   /**
    * Transcribe an audio file using Gemini Files API + generateContent,
-   * reusing KeyPool rotation, RateLimiter, Retry, and Usage tracking.
+   * reusing central model routing, KeyPool rotation, RateLimiter, Retry, and Usage tracking.
    */
   async transcribeAudio(req: AudioTranscriptionRequest): Promise<CompletionResult> {
     if (req.signal?.aborted) {
@@ -1859,8 +1887,20 @@ export class GeminiModelGateway implements ModelGateway {
 
     const estimatedTokens = Math.ceil(req.prompt.length / 3.5) + (req.maxTokens ?? 4096);
     const timeoutMs = req.timeoutMs ?? Math.max(this.timeoutMs, DEFAULT_AUDIO_TIMEOUT_MS);
-    const url = `${GEMINI_API_BASE_URL}/${encodeURIComponent(this.modelName)}:generateContent`;
-    const maxTotalAttempts = 3;
+
+    const routeKey = req.routeKey ?? "audio_transcription";
+    const route = resolveGeminiModelRoute(routeKey, {
+      overrideModel: req.model,
+      overrideFallbackModels: req.fallbackModels,
+      disableFallback: req.disableModelFallback,
+    });
+    const candidateModels = Array.from(
+      new Set([route.primaryModel, ...route.fallbackModels]),
+    );
+
+    const maxTransientRetriesPerModel = 2;
+    const maxProjectSwitchesPerModel = Math.max(3, this.keyPool.getAllKeys().length + 1);
+    const maxTotalAttempts = maxTransientRetriesPerModel + maxProjectSwitchesPerModel + 1;
     let lastError: Error | null = null;
 
     const syntheticReq: CompletionRequest = {
@@ -1870,143 +1910,300 @@ export class GeminiModelGateway implements ModelGateway {
       organizationId: req.organizationId,
       documentId: req.documentId,
       stage: "audio_transcription",
+      routeKey,
     };
 
-    for (let attempt = 0; attempt < maxTotalAttempts; attempt++) {
-      let slot: GeminiKeySlot;
-      let reservationId: string | undefined;
-      try {
-        const acquired = await this.keyPool.acquireKeySlotAsync({
-          model: this.modelName,
-          isInteractive: false,
-          estimatedTokens,
-          correlationId: req.correlationId,
-        });
-        slot = acquired.slot;
-        reservationId = acquired.reservationId;
-      } catch (poolErr) {
-        if (lastError && poolErr instanceof DomainError && poolErr.code === "rate_limit_exceeded") {
-          throw lastError;
+    for (let modelIdx = 0; modelIdx < candidateModels.length; modelIdx++) {
+      const activeModel = candidateModels[modelIdx];
+      const hasNextModel = modelIdx < candidateModels.length - 1;
+      const normalizedGenConfig = normalizeGeminiGenerationConfig(
+        activeModel,
+        generationConfig,
+      );
+      const url = `${GEMINI_API_BASE_URL}/${encodeURIComponent(activeModel)}:generateContent`;
+      let shouldTryNextModel = false;
+      let transientRetriesUsed = 0;
+      let projectSwitchesUsed = 0;
+
+      for (let attempt = 0; attempt < maxTotalAttempts; attempt++) {
+        let slot: GeminiKeySlot;
+        let reservationId: string | undefined;
+        try {
+          const acquired = await this.keyPool.acquireKeySlotAsync({
+            model: activeModel,
+            isInteractive: false,
+            estimatedTokens,
+            correlationId: req.correlationId,
+          });
+          slot = acquired.slot;
+          reservationId = acquired.reservationId;
+        } catch (poolErr) {
+          if (poolErr instanceof DomainError && poolErr.code === "rate_limit_exceeded") {
+            const detailReason =
+              typeof poolErr.details === "object" && poolErr.details !== null
+                ? (poolErr.details as { reason?: string }).reason
+                : undefined;
+            if (
+              hasNextModel &&
+              (detailReason === "rpd_exceeded" || detailReason === "model_unavailable")
+            ) {
+              lastError = poolErr;
+              shouldTryNextModel = true;
+              break;
+            }
+            if (lastError) {
+              if (lastError instanceof GeminiHttpError) {
+                this.throwClassifiedError(lastError);
+              }
+              throw lastError;
+            }
+          }
+          throw poolErr;
         }
-        throw poolErr;
-      }
 
-      const startTime = Date.now();
-      const attemptController = new AbortController();
-      const attemptTimer = setTimeout(() => attemptController.abort(), timeoutMs);
-      const abortListener = () => attemptController.abort(req.signal?.reason);
-      if (req.signal) {
-        req.signal.addEventListener("abort", abortListener, { once: true });
-      }
+        const startTime = Date.now();
+        const attemptController = new AbortController();
+        const attemptTimer = setTimeout(() => attemptController.abort(), timeoutMs);
+        const abortListener = () => attemptController.abort(req.signal?.reason);
+        if (req.signal) {
+          req.signal.addEventListener("abort", abortListener, { once: true });
+        }
 
-      let uploadedFileName: string | undefined;
-      try {
-        const uploaded = await this.uploadAudioFile(
-          slot.apiKey,
-          req.audioData,
-          req.mimeType,
-          attemptController.signal,
-        );
-        uploadedFileName = uploaded.name;
+        let uploadedFileName: string | undefined;
+        let reservationHandled = false;
+        try {
+          const uploaded = await this.uploadAudioFile(
+            slot.apiKey,
+            req.audioData,
+            req.mimeType,
+            attemptController.signal,
+          );
+          uploadedFileName = uploaded.name;
 
-        const requestBody = {
-          contents: [
-            {
-              role: "user",
-              parts: [
-                { fileData: { mimeType: req.mimeType, fileUri: uploaded.uri } },
-                { text: req.prompt },
-              ],
+          const requestBody = {
+            contents: [
+              {
+                role: "user",
+                parts: [
+                  { fileData: { mimeType: req.mimeType, fileUri: uploaded.uri } },
+                  { text: req.prompt },
+                ],
+              },
+            ],
+            generationConfig: normalizedGenConfig,
+          };
+
+          const response = await this.fetchFn(url, {
+            method: "POST",
+            headers: {
+              "x-goog-api-key": slot.apiKey,
+              "Content-Type": "application/json",
             },
-          ],
-          generationConfig,
-        };
-
-        const response = await this.fetchFn(url, {
-          method: "POST",
-          headers: {
-            "x-goog-api-key": slot.apiKey,
-            "Content-Type": "application/json",
-          },
-          body: JSON.stringify(requestBody),
-          signal: attemptController.signal,
-        });
-        const responseText = await response.text();
-        const durationMs = Date.now() - startTime;
-
-        if (response.status >= 200 && response.status < 300) {
-          const parsed = this.parseResponse(responseText, syntheticReq);
-          const actualTokens = (parsed.usage?.inputTokens ?? 0) + (parsed.usage?.outputTokens ?? 0);
-          await this.keyPool.reportSuccessAsync(slot.id, {
-            reservationId,
-            actualTokens: actualTokens > 0 ? actualTokens : undefined,
+            body: JSON.stringify(requestBody),
+            signal: attemptController.signal,
           });
-          this.logRequestEvent({
-            event: "success",
-            slotId: slot.id,
-            attempt: attempt + 1,
-            maxAttempts: maxTotalAttempts,
-            status: response.status,
-            durationMs,
-            decision: "Audio transcription completed successfully",
-            req: syntheticReq,
-          });
-          return parsed;
-        }
+          const responseText = await response.text();
+          const durationMs = Date.now() - startTime;
 
-        const httpErr = new GeminiHttpError(response.status, response.statusText, responseText);
-        lastError = httpErr;
-        const classification = this.classifyError(httpErr);
-        if (classification.reason) {
-          await this.keyPool.reportFailureAsync(slot.id, classification.reason, undefined, {
-            reservationId,
-          });
-        } else {
-          await this.keyPool.releaseReservationAsync(slot.id, reservationId);
-        }
+          if (response.status >= 200 && response.status < 300) {
+            let parsed: CompletionResult;
+            try {
+              parsed = this.parseResponse(responseText, syntheticReq, activeModel);
+            } catch (parseErr) {
+              if (reservationId) {
+                await this.keyPool.releaseReservationAsync(slot.id, reservationId);
+                reservationHandled = true;
+              }
+              throw parseErr;
+            }
 
-        const isRetryable =
-          classification.reason === "server_error" ||
-          classification.reason === "rate_limited" ||
-          classification.reason === "quota_exhausted";
-        if (isRetryable && attempt < maxTotalAttempts - 1) {
-          const backoffMs = 1_000 * Math.pow(2, attempt);
-          await this.sleepFn(backoffMs);
-          continue;
-        }
-        throw httpErr;
-      } catch (err: unknown) {
-        if (err instanceof GeminiHttpError) {
-          throw err;
-        }
-        const isAbort = err instanceof Error && err.name === "AbortError";
-        const isTimeout = isAbort && !req.signal?.aborted;
-        const wrapped = isTimeout
-          ? new Error(`Gemini audio request timed out after ${timeoutMs}ms`)
-          : err instanceof Error
-            ? err
-            : new Error(String(err));
-        lastError = wrapped;
+            const actualTokens =
+              (parsed.usage?.inputTokens ?? 0) + (parsed.usage?.outputTokens ?? 0);
+            await this.keyPool.reportSuccessAsync(slot.id, {
+              reservationId,
+              actualTokens: actualTokens > 0 ? actualTokens : undefined,
+              model: activeModel,
+            });
+            reservationHandled = true;
+            this.logRequestEvent({
+              event: "success",
+              slotId: slot.id,
+              model: activeModel,
+              attempt: attempt + 1,
+              maxAttempts: maxTotalAttempts,
+              status: response.status,
+              durationMs,
+              decision: "Audio transcription completed successfully",
+              req: syntheticReq,
+            });
+            return parsed;
+          }
 
-        if (isTimeout) {
-          await this.keyPool.reportFailureAsync(slot.id, "server_error", undefined, { reservationId });
-          if (attempt < maxTotalAttempts - 1) {
-            await this.sleepFn(1_000 * Math.pow(2, attempt));
+          throw new GeminiHttpError(response.status, response.statusText, responseText);
+        } catch (err: unknown) {
+          const durationMs = Date.now() - startTime;
+
+          if (err instanceof GeminiHttpError) {
+            lastError = err;
+            const classification = this.classifyError(err);
+
+            if (classification.reason === "server_error") {
+              await this.keyPool.reportFailureAsync(slot.id, "server_error", undefined, {
+                reservationId,
+                model: activeModel,
+              });
+              reservationHandled = true;
+
+              if (transientRetriesUsed < maxTransientRetriesPerModel) {
+                const delayMs = this.calculateBackoffMs(transientRetriesUsed);
+                transientRetriesUsed += 1;
+                this.logRequestEvent({
+                  event: "retry",
+                  slotId: slot.id,
+                  model: activeModel,
+                  attempt: attempt + 1,
+                  maxAttempts: maxTotalAttempts,
+                  status: err.status,
+                  geminiCode: err.geminiCode,
+                  geminiStatus: err.geminiStatus,
+                  geminiMessage: err.geminiMessage || err.statusText,
+                  durationMs,
+                  delayMs,
+                  decision: `Transient audio server error. Retrying in ${(delayMs / 1000).toFixed(1)}s`,
+                  req: syntheticReq,
+                });
+                await this.sleepFn(delayMs);
+                continue;
+              }
+
+              this.throwClassifiedError(err);
+            }
+
+            if (classification.type === "switch" && classification.reason) {
+              await this.keyPool.reportFailureAsync(
+                slot.id,
+                classification.reason,
+                classification.cooldownMs,
+                { reservationId, model: activeModel },
+              );
+              reservationHandled = true;
+
+              this.logRequestEvent({
+                event: "failover",
+                slotId: slot.id,
+                model: activeModel,
+                attempt: attempt + 1,
+                maxAttempts: maxTotalAttempts,
+                status: err.status,
+                geminiCode: err.geminiCode,
+                geminiStatus: err.geminiStatus,
+                geminiMessage: err.geminiMessage || err.statusText,
+                durationMs,
+                decision: `Audio failover: slot marked ${classification.reason} for model ${activeModel}. Switching to next project/key`,
+                req: syntheticReq,
+              });
+
+              const hasOtherHealthyProjects =
+                await this.keyPool.hasOtherHealthyProjectsForModelAsync(slot.id, activeModel);
+              if (hasOtherHealthyProjects && projectSwitchesUsed < maxProjectSwitchesPerModel) {
+                projectSwitchesUsed += 1;
+                continue;
+              }
+
+              if (
+                hasNextModel &&
+                (classification.reason === "quota_exhausted" ||
+                  classification.reason === "model_unavailable")
+              ) {
+                shouldTryNextModel = true;
+                break;
+              }
+
+              this.throwClassifiedError(err);
+            }
+
+            // Non-retryable HTTP error (e.g. 400 Bad Request, 403 Permission)
+            if (!reservationHandled && reservationId) {
+              await this.keyPool.releaseReservationAsync(slot.id, reservationId);
+              reservationHandled = true;
+            }
+            this.logRequestEvent({
+              event: "error",
+              slotId: slot.id,
+              model: activeModel,
+              attempt: attempt + 1,
+              maxAttempts: maxTotalAttempts,
+              status: err.status,
+              geminiCode: err.geminiCode,
+              geminiStatus: err.geminiStatus,
+              geminiMessage: err.geminiMessage || err.statusText,
+              durationMs,
+              decision: "Non-retryable audio request/client error. Rethrowing immediately",
+              req: syntheticReq,
+            });
+            this.throwClassifiedError(err);
+          }
+
+          if (!reservationHandled && reservationId) {
+            await this.keyPool.releaseReservationAsync(slot.id, reservationId);
+            reservationHandled = true;
+          }
+
+          if (err instanceof DomainError) {
+            throw err;
+          }
+
+          const isUserAbort = Boolean(req.signal?.aborted);
+          const isAbort = err instanceof Error && err.name === "AbortError";
+          const isTimeout = isAbort && !isUserAbort;
+
+          if (isUserAbort) {
+            const reason = req.signal?.reason;
+            if (reason instanceof Error) throw reason;
+            const abortErr = new Error(
+              typeof reason === "string" ? reason : "Gemini audio request was aborted",
+            );
+            abortErr.name = "AbortError";
+            throw abortErr;
+          }
+
+          const wrapped = isTimeout
+            ? new Error(`Gemini audio request timed out after ${timeoutMs}ms`)
+            : err instanceof Error
+              ? err
+              : new Error(String(err));
+          lastError = wrapped;
+
+          if (transientRetriesUsed < maxTransientRetriesPerModel) {
+            const delayMs = this.calculateBackoffMs(transientRetriesUsed);
+            transientRetriesUsed += 1;
+            await this.sleepFn(delayMs);
             continue;
           }
-        } else {
-          await this.keyPool.releaseReservationAsync(slot.id, reservationId);
-        }
-        throw wrapped;
-      } finally {
-        clearTimeout(attemptTimer);
-        if (req.signal) {
-          req.signal.removeEventListener("abort", abortListener);
-        }
-        if (uploadedFileName) {
-          await this.deleteGeminiFile(slot.apiKey, uploadedFileName);
+
+          throw wrapped;
+        } finally {
+          clearTimeout(attemptTimer);
+          if (req.signal) {
+            req.signal.removeEventListener("abort", abortListener);
+          }
+          if (uploadedFileName) {
+            await this.deleteGeminiFile(slot.apiKey, uploadedFileName);
+          }
         }
       }
+
+      if (!shouldTryNextModel) {
+        break;
+      }
+    }
+
+    if (lastError instanceof GeminiHttpError) {
+      this.throwClassifiedError(lastError);
+    }
+
+    if (lastError instanceof DomainError) {
+      throw lastError;
     }
 
     throw lastError ?? new Error("Gemini audio transcription failed");
