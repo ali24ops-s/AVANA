@@ -477,6 +477,23 @@ export class LearningService {
       ? await this.subCourseGroupStore.listByCourse(courseId)
       : [];
 
+    const precomputedAccessContext =
+      !isCourseWideGranted &&
+      this.entitlementService &&
+      accessSnapshot &&
+      activeLessons.length > 0 &&
+      typeof this.entitlementService.prepareCourseLessonAccessContext === "function"
+        ? await this.entitlementService.prepareCourseLessonAccessContext({
+            courseId,
+            modules: orderedModules,
+            lessons: activeLessons,
+            snapshot: accessSnapshot,
+            coursePublication: publishedPub ?? latestPub ?? null,
+            moduleId: options?.moduleId,
+            previewSessionId: options?.previewSessionId,
+          })
+        : undefined;
+
     const moduleResources = await Promise.all(
       orderedModules.map(async (mod) => {
         const moduleLessons = lessonsByModuleId.get(mod.id) ?? [];
@@ -507,6 +524,7 @@ export class LearningService {
                   previewSessionId: options?.previewSessionId,
                 },
                 accessSnapshot,
+                precomputedAccessContext,
               );
 
               if (!lessonAccess.granted) {

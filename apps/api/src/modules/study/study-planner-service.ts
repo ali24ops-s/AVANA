@@ -65,7 +65,11 @@ import type {
   LessonRecord,
 } from "../learning/learning-store.js";
 import type { CourseStore } from "../courses/course-store.js";
-import type { EntitlementService } from "../commerce/entitlement-service.js";
+import type {
+  EntitlementService,
+  PrecomputedCourseLessonAccessContext,
+  UserAccessSnapshot,
+} from "../commerce/entitlement-service.js";
 
 export interface StudyPlannerServiceDeps {
   dailyPlanStore: DailyStudyPlanStore;
@@ -1487,6 +1491,18 @@ export class StudyPlannerService {
     // -----------------------------------------------------------------------
     // B. Course-Specific Adaptive Learning Stages
     // -----------------------------------------------------------------------
+    let accessSnapshotPromise: Promise<UserAccessSnapshot | undefined> | undefined;
+    const getAccessSnapshot = (): Promise<UserAccessSnapshot | undefined> => {
+      if (!accessSnapshotPromise) {
+        const svc = this.deps.entitlementService;
+        accessSnapshotPromise =
+          svc && typeof svc.createAccessSnapshot === "function"
+            ? svc.createAccessSnapshot(actor)
+            : Promise.resolve(undefined);
+      }
+      return accessSnapshotPromise;
+    };
+
     for (const course of activeCourses) {
       const courseId = course.id;
       const examInfo = upcomingExamsMap.get(courseId);
@@ -1912,17 +1928,48 @@ export class StudyPlannerService {
         (l) => !completedLessonIds.has(l.id),
       );
 
-      // Entitlement helper
+      // Entitlement helper (reuses request-level snapshot and course-level precomputed context)
+      let courseAccessContextPromise:
+        | Promise<PrecomputedCourseLessonAccessContext | undefined>
+        | undefined;
+      const getCourseAccessContext = (
+        snapshot: UserAccessSnapshot | undefined,
+      ): Promise<PrecomputedCourseLessonAccessContext | undefined> => {
+        if (!courseAccessContextPromise) {
+          const svc = this.deps.entitlementService;
+          courseAccessContextPromise =
+            svc &&
+            snapshot &&
+            publishedLessons.length > 0 &&
+            typeof svc.prepareCourseLessonAccessContext === "function"
+              ? svc.prepareCourseLessonAccessContext({
+                  courseId,
+                  modules,
+                  lessons: publishedLessons,
+                  snapshot,
+                })
+              : Promise.resolve(undefined);
+        }
+        return courseAccessContextPromise;
+      };
+
       const checkLessonEntitled = async (
         lesson: LessonRecord,
       ): Promise<boolean> => {
         if (!this.deps.entitlementService) return true;
-        const access = await this.deps.entitlementService.checkAccess(actor, {
-          userId: actor.userId,
-          resourceType: "lesson",
-          resourceId: lesson.id,
-          courseId,
-        });
+        const snapshot = await getAccessSnapshot();
+        const precomputed = await getCourseAccessContext(snapshot);
+        const access = await this.deps.entitlementService.checkAccess(
+          actor,
+          {
+            userId: actor.userId,
+            resourceType: "lesson",
+            resourceId: lesson.id,
+            courseId,
+          },
+          snapshot,
+          precomputed,
+        );
         return access.granted;
       };
 

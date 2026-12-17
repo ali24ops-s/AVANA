@@ -52,16 +52,25 @@ export class PreviewResolver {
    */
   async resolveCoursePreviewLesson(
     courseId: string,
-    options?: { activeProducts?: import("@avana/domain").ProductRecord[] },
+    options?: {
+      activeProducts?: import("@avana/domain").ProductRecord[];
+      activeModules?: ModuleRecord[];
+      activeLessons?: LessonRecord[];
+    },
   ): Promise<LessonRecord | undefined> {
-    if (!this.deps.moduleStore || !this.deps.lessonStore) return undefined;
+    if (!options?.activeModules && !this.deps.moduleStore) return undefined;
+    if (!options?.activeLessons && !this.deps.lessonStore) return undefined;
 
-    const modules = await this.deps.moduleStore.listByCourse(courseId as CourseId);
+    const modules =
+      options?.activeModules ??
+      (await this.deps.moduleStore!.listByCourse(courseId as CourseId));
     const activeModules = modules
       .filter((m) => m.deletedAt === null)
       .sort((a, b) => a.sortOrder - b.sortOrder);
     const moduleIds = activeModules.map((m) => m.id);
-    const lessons = await this.deps.lessonStore.listByModules(moduleIds);
+    const lessons =
+      options?.activeLessons ??
+      (await this.deps.lessonStore!.listByModules(moduleIds));
     const activeLessons = lessons.filter(
       (l) =>
         l.deletedAt === null &&
@@ -145,11 +154,17 @@ export class PreviewResolver {
    */
   async resolvePreviewLesson(
     moduleId: string,
-    options?: { previewSessionId?: string; activeProducts?: import("@avana/domain").ProductRecord[] },
+    options?: {
+      previewSessionId?: string;
+      activeProducts?: import("@avana/domain").ProductRecord[];
+      activeLessons?: LessonRecord[];
+    },
   ): Promise<LessonRecord | undefined> {
-    if (!this.deps.lessonStore) return undefined;
+    if (!options?.activeLessons && !this.deps.lessonStore) return undefined;
 
-    const allLessons = await this.deps.lessonStore.listByModule(moduleId as ModuleId);
+    const allLessons =
+      options?.activeLessons ??
+      (await this.deps.lessonStore!.listByModule(moduleId as ModuleId));
     const activePublished = allLessons.filter(
       (l) => l.deletedAt === null && (!l.publicationStatus || l.publicationStatus === "published"),
     );

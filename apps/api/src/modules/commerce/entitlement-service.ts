@@ -11,25 +11,28 @@
  * 7. Structured Paywall decisions with available purchase options (Subscription, Course, Content)
  */
 
-import {
-  type Actor,
-  type CheckAccessInput,
-  type ContentPackId,
-  type CourseId,
-  type ModuleId,
-  type OrganizationId,
-  type ProductRecord,
-  type ResourceAccessResult,
-  type UserId,
-  type UserSubscriptionRecord,
-  type UserEntitlementRecord,
-  asCourseId,
-  asContentPackId,
+import type {
+  Actor,
+  CheckAccessInput,
+  ContentPackId,
+  ContentPackRecord,
+  CourseId,
+  CoursePublicationRecord,
+  ModuleId,
+  OrganizationId,
+  ProductRecord,
+  ResourceAccessResult,
+  UserId,
+  UserSubscriptionRecord,
+  UserEntitlementRecord,
 } from "@avana/domain";
+import { asCourseId, asContentPackId } from "@avana/domain";
 import type { CommerceStore } from "./commerce-store.js";
 import type { CourseStore, CoursePublicationStore } from "../courses/course-store.js";
 import type {
+  LessonRecord,
   LessonStore,
+  ModuleRecord,
   ModuleStore,
   DocumentStore,
 } from "../learning/learning-store.js";
@@ -37,6 +40,17 @@ import type { FlashcardStore, QuizStore } from "../study/study-store.js";
 import type { ContentPackStore } from "../library/library-store.js";
 import type { OrganizationStore } from "../organizations/organization-store.js";
 import { PreviewResolver } from "./preview-resolver.js";
+
+export interface PrecomputedCourseLessonAccessContext {
+  courseId: CourseId;
+  lessonById: Map<string, LessonRecord>;
+  moduleById: Map<string, ModuleRecord>;
+  contentPackIdByModuleId: Map<string, ContentPackId>;
+  contentPackById: Map<string, ContentPackRecord>;
+  coursePublication?: CoursePublicationRecord | null;
+  coursePreviewLessonId?: string | null;
+  modulePreviewLessonId?: string | null;
+}
 
 export interface UserAccessSnapshot {
   actor: Actor | null;
@@ -166,6 +180,125 @@ export class EntitlementService {
   }
 
   /**
+   * Precomputes course-level metadata (modules, lessons, content packs, publication,
+   * and designated preview lesson) once per course read so per-lesson access checks
+   * avoid redundant N+1 database queries.
+   */
+  public async prepareCourseLessonAccessContext(params: {
+    courseId: CourseId;
+    modules: ModuleRecord[];
+    lessons: LessonRecord[];
+    snapshot: UserAccessSnapshot;
+    coursePublication?: CoursePublicationRecord | null;
+    moduleId?: string;
+    previewSessionId?: string;
+  }): Promise<PrecomputedCourseLessonAccessContext> {
+    const lessonById = new Map<string, LessonRecord>();
+    for (const lesson of params.lessons) {
+      lessonById.set(lesson.id, lesson);
+    }
+
+    const moduleById = new Map<string, ModuleRecord>();
+    for (const mod of params.modules) {
+      moduleById.set(mod.id, mod);
+    }
+
+    const contentPackIdByModuleId = new Map<string, ContentPackId>();
+    const contentPackById = new Map<string, ContentPackRecord>();
+    if (this.deps.contentPackStore) {
+      const uniqueDocIds = Array.from(
+        new Set(
+          params.modules
+            .map((m) => m.documentId)
+            .filter((id): id is NonNullable<typeof id> => Boolean(id)),
+        ),
+      );
+      if (uniqueDocIds.length > 0) {
+        const packByDocId = new Map<string, ContentPackRecord | null>();
+        const batchSize = 4;
+        for (let i = 0; i < uniqueDocIds.length; i += batchSize) {
+          const batch = uniqueDocIds.slice(i, i + batchSize);
+          await Promise.all(
+            batch.map(async (docId) => {
+              const activePack =
+                await this.deps.contentPackStore!.findActiveByDocument(docId);
+              packByDocId.set(docId, activePack ?? null);
+            }),
+          );
+        }
+        for (const mod of params.modules) {
+          if (mod.documentId) {
+            const pack = packByDocId.get(mod.documentId);
+            if (pack) {
+              contentPackIdByModuleId.set(mod.id, pack.id);
+              contentPackById.set(pack.id, pack);
+            }
+          }
+        }
+      }
+    }
+
+    let coursePublication = params.coursePublication;
+    if (
+      coursePublication === undefined &&
+      this.deps.coursePublicationStore &&
+      !params.snapshot.productsByTarget.get(`course:${params.courseId}`)?.active
+    ) {
+      const pub =
+        (await this.deps.coursePublicationStore.findPublishedByCourse(
+          params.courseId,
+        )) ??
+        (await this.deps.coursePublicationStore.findLatestByCourse(
+          params.courseId,
+        ));
+      coursePublication = pub ?? null;
+    }
+
+    let modulePreviewLessonId: string | null | undefined;
+    let coursePreviewLessonId: string | null | undefined;
+
+    if (this.previewResolver) {
+      if (params.moduleId) {
+        const modPreview = await this.previewResolver.resolvePreviewLesson(
+          params.moduleId,
+          {
+            previewSessionId: params.previewSessionId,
+            activeProducts: params.snapshot.activeProducts,
+            activeLessons: params.lessons.filter(
+              (l) => l.moduleId === params.moduleId,
+            ),
+          },
+        );
+        modulePreviewLessonId = modPreview?.id ?? null;
+      }
+
+      if (!modulePreviewLessonId) {
+        const coursePreview =
+          await this.previewResolver.resolveCoursePreviewLesson(
+            params.courseId,
+            {
+              activeProducts: params.snapshot.activeProducts,
+              activeModules: params.modules,
+              activeLessons: params.lessons,
+            },
+          );
+        coursePreviewLessonId = coursePreview?.id ?? null;
+      }
+    }
+
+    return {
+      courseId: params.courseId,
+      lessonById,
+      moduleById,
+      contentPackIdByModuleId,
+      contentPackById,
+      ...(coursePublication !== undefined ? { coursePublication } : {}),
+      ...(coursePreviewLessonId !== undefined ? { coursePreviewLessonId } : {}),
+      ...(modulePreviewLessonId !== undefined ? { modulePreviewLessonId } : {}),
+    };
+  }
+
+  /**
    * Evaluates resource access for a user and returns a structured decision.
    * Can receive an optional pre-computed UserAccessSnapshot to avoid redundant DB queries.
    */
@@ -173,21 +306,53 @@ export class EntitlementService {
     actor: Actor,
     input: CheckAccessInput,
     snapshot?: UserAccessSnapshot,
+    precomputed?: PrecomputedCourseLessonAccessContext,
   ): Promise<ResourceAccessResult> {
     const activeSnapshot =
       snapshot ?? (await this.createAccessSnapshot(actor));
-    return this.evaluateAccessWithSnapshot(actor, input, activeSnapshot);
+    return this.evaluateAccessWithSnapshot(
+      actor,
+      input,
+      activeSnapshot,
+      precomputed,
+    );
   }
 
   private async evaluateAccessWithSnapshot(
     actor: Actor,
     input: CheckAccessInput,
     snapshot: UserAccessSnapshot,
+    precomputed?: PrecomputedCourseLessonAccessContext,
   ): Promise<ResourceAccessResult> {
     // -----------------------------------------------------------------------
     // 1. Resolve Hierarchy (Parent Course, Content Pack, Content ID, Creator)
     // -----------------------------------------------------------------------
-    const hierarchy = await this.resolveHierarchy(input);
+    let hierarchy: {
+      courseId?: CourseId;
+      contentPackId?: ContentPackId;
+      creatorUserId?: UserId;
+    };
+    if (
+      precomputed &&
+      (input.resourceType === "lesson" || input.resourceType === "content") &&
+      input.resourceId
+    ) {
+      const preLesson = precomputed.lessonById.get(input.resourceId);
+      if (preLesson) {
+        const preMod = precomputed.moduleById.get(preLesson.moduleId);
+        hierarchy = {
+          courseId: input.courseId ?? preMod?.courseId ?? precomputed.courseId,
+          contentPackId:
+            input.contentPackId ??
+            precomputed.contentPackIdByModuleId.get(preLesson.moduleId),
+          creatorUserId: undefined,
+        };
+      } else {
+        hierarchy = await this.resolveHierarchy(input);
+      }
+    } else {
+      hierarchy = await this.resolveHierarchy(input);
+    }
     const effectiveCourseId = input.courseId ?? hierarchy.courseId;
     const effectiveContentPackId =
       input.contentPackId ?? hierarchy.contentPackId;
@@ -295,7 +460,9 @@ export class EntitlementService {
 
         // Secondary fallback for in-memory / soft-deleted prior lessons in the same sort slot
         if (!contentEntitlement && this.deps.lessonStore) {
-          const lesson = await this.deps.lessonStore.findById(effectiveLessonId as any);
+          const lesson =
+            precomputed?.lessonById.get(effectiveLessonId) ??
+            (await this.deps.lessonStore.findById(effectiveLessonId as any));
           if (lesson?.moduleId && this.deps.moduleStore) {
             const allModuleLessons = typeof (this.deps.lessonStore as any).getAll === "function"
               ? (this.deps.lessonStore as any).getAll().filter((l: any) => l.moduleId === lesson.moduleId)
@@ -525,6 +692,16 @@ export class EntitlementService {
           } else if (courseProduct.price > 0) {
             isExplicitlyPaid = true;
           }
+        } else if (precomputed?.coursePublication !== undefined) {
+          const pub = precomputed.coursePublication;
+          if (pub && pub.deletedAt === null && (pub.status === "published" || pub.status === "unpublished")) {
+            const accessType = pub.metadata?.accessType ?? "free";
+            if (accessType === "free") {
+              isExplicitlyFree = true;
+            } else if (accessType === "paid") {
+              isExplicitlyPaid = true;
+            }
+          }
         } else if (this.deps.coursePublicationStore) {
           const pub =
             (await this.deps.coursePublicationStore.findPublishedByCourse(effectiveCourseId as any)) ??
@@ -542,7 +719,9 @@ export class EntitlementService {
 
       // Check 3: Parent Content Pack (if associated with a content pack)
       if (!isExplicitlyFree && !isExplicitlyPaid && effectiveContentPackId && this.deps.contentPackStore) {
-        const pack = await this.deps.contentPackStore.findById(effectiveContentPackId);
+        const pack =
+          precomputed?.contentPackById.get(effectiveContentPackId) ??
+          (await this.deps.contentPackStore.findById(effectiveContentPackId));
         if (pack) {
           if (pack.metadata?.accessType === "free") {
             isExplicitlyFree = true;
@@ -572,13 +751,26 @@ export class EntitlementService {
         (input.resourceType === "lesson" || input.resourceType === "content") &&
         effectiveLessonId
       ) {
-        const isPreview = await this.previewResolver.isLessonPreview(
-          effectiveLessonId,
-          input.moduleId,
-          effectiveCourseId,
-          input.previewSessionId,
-          snapshot?.activeProducts,
-        );
+        let isPreview: boolean;
+        if (input.moduleId && precomputed?.modulePreviewLessonId !== undefined) {
+          if (precomputed.modulePreviewLessonId !== null) {
+            isPreview = precomputed.modulePreviewLessonId === effectiveLessonId;
+          } else if (precomputed.coursePreviewLessonId !== undefined) {
+            isPreview = precomputed.coursePreviewLessonId === effectiveLessonId;
+          } else {
+            isPreview = false;
+          }
+        } else if (precomputed?.coursePreviewLessonId !== undefined) {
+          isPreview = precomputed.coursePreviewLessonId === effectiveLessonId;
+        } else {
+          isPreview = await this.previewResolver.isLessonPreview(
+            effectiveLessonId,
+            input.moduleId,
+            effectiveCourseId,
+            input.previewSessionId,
+            snapshot?.activeProducts,
+          );
+        }
         if (isPreview) {
           return {
             granted: true,
