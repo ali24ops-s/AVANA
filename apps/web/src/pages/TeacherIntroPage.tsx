@@ -114,7 +114,7 @@ export function TeacherIntroPage() {
               <div className="flex flex-col sm:flex-row items-center justify-center gap-3">
                 <Link
                   to="/sign-up?redirect=/teacher&role=teacher"
-                  className="w-full sm:w-auto flex-1 h-11 px-6 rounded-xl font-bold text-sm flex items-center justify-center gap-2 bg-[#008080] hover:bg-[#007575] active:bg-[#006060] text-white shadow-sm transition-all"
+                  className="w-full sm:w-auto sm:flex-1 min-h-[44px] h-11 px-6 rounded-xl font-bold text-sm flex items-center justify-center gap-2 bg-[#008080] hover:bg-[#007575] active:bg-[#006060] text-white shadow-sm transition-all"
                 >
                   <span>ثبت‌نام استاد</span>
                   <ArrowLeft className="w-4 h-4" />
@@ -122,7 +122,7 @@ export function TeacherIntroPage() {
 
                 <Link
                   to="/sign-in?redirect=/teacher"
-                  className="w-full sm:w-auto flex-1 h-11 px-5 rounded-xl font-semibold text-sm flex items-center justify-center gap-2 bg-white hover:bg-[#F7F9FA] text-[#1a2226] border border-[#E2E7EA] transition-all"
+                  className="w-full sm:w-auto sm:flex-1 min-h-[44px] h-11 px-5 rounded-xl font-semibold text-sm flex items-center justify-center gap-2 bg-white hover:bg-[#F7F9FA] text-[#1a2226] border border-[#E2E7EA] transition-all"
                 >
                   <span>ورود به پنل استاد</span>
                 </Link>
@@ -154,14 +154,14 @@ export function TeacherIntroPage() {
                   <button
                     type="button"
                     onClick={() => void handleSwitchAccount()}
-                    className="flex-1 h-10 rounded-xl font-bold text-xs flex items-center justify-center gap-1.5 bg-[#008080] hover:bg-[#007575] text-white transition-all cursor-pointer"
+                    className="w-full sm:flex-1 min-h-[44px] h-11 sm:h-10 rounded-xl font-bold text-xs flex items-center justify-center gap-1.5 bg-[#008080] hover:bg-[#007575] text-white transition-all cursor-pointer"
                   >
                     <LogOut className="w-3.5 h-3.5" />
                     <span>ورود با حساب استاد</span>
                   </button>
                   <Link
                     to="/home"
-                    className="flex-1 h-10 rounded-xl font-semibold text-xs flex items-center justify-center gap-1.5 bg-[#F7F9FA] hover:bg-[#E2E7EA] text-[#1a2226] border border-[#E2E7EA] transition-all"
+                    className="w-full sm:flex-1 min-h-[44px] h-11 sm:h-10 rounded-xl font-semibold text-xs flex items-center justify-center gap-1.5 bg-[#F7F9FA] hover:bg-[#E2E7EA] text-[#1a2226] border border-[#E2E7EA] transition-all"
                   >
                     <span>بازگشت به پیشخوان دانشجو</span>
                   </Link>

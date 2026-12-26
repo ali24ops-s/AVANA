@@ -204,6 +204,13 @@ export class StudyAssistantService {
             err.details,
           );
         }
+        if (err.code === "AI_SERVICE_TEMPORARILY_UNAVAILABLE") {
+          throw new DomainError(
+            "AI_SERVICE_TEMPORARILY_UNAVAILABLE",
+            "در حال حاضر سرویس هوش مصنوعی با حجم بالایی از درخواست‌ها مواجه است. لطفاً چند دقیقه دیگر دوباره تلاش کنید.",
+            err.details,
+          );
+        }
         if (err.code === "service_unavailable") {
           throw new DomainError(
             "service_unavailable",

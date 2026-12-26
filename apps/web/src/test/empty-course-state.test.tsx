@@ -39,7 +39,7 @@ describe("Course Empty State vs Error State (LearningPage)", () => {
           json: () =>
             Promise.resolve({
               user: { id: "user-1", email: "test@example.com", name: "Test User" },
-              memberships: [{ organization_id: orgId, role: "owner" }],
+              memberships: [{ organization_id: orgId, role: "organization_admin" }],
             }),
         } as Response);
       }
@@ -67,6 +67,7 @@ describe("Course Empty State vs Error State (LearningPage)", () => {
                 title: "دوره جامع هوش مصنوعی",
                 subject: "کامپیوتر",
                 exam_at: null,
+                can_edit: true,
               },
               modules: [],
               progress: {
@@ -146,7 +147,7 @@ describe("Course Empty State vs Error State (LearningPage)", () => {
           json: () =>
             Promise.resolve({
               user: { id: "user-1", email: "test@example.com", name: "Test User" },
-              memberships: [{ organization_id: orgId, role: "owner" }],
+              memberships: [{ organization_id: orgId, role: "organization_admin" }],
             }),
         } as Response);
       }
@@ -164,7 +165,7 @@ describe("Course Empty State vs Error State (LearningPage)", () => {
           json: () =>
             Promise.resolve({
               request_id: "req-1",
-              course: { id: courseId, title: "دوره تست", subject: null, exam_at: null },
+              course: { id: courseId, organization_id: orgId, title: "دوره تست", subject: null, exam_at: null, can_edit: true },
               modules: [],
               progress: { total_lessons: 0, completed_lessons: 0, progress_percent: 0 },
             }),
@@ -217,7 +218,7 @@ describe("Course Empty State vs Error State (LearningPage)", () => {
           json: () =>
             Promise.resolve({
               user: { id: "user-1", email: "test@example.com", name: "Test User" },
-              memberships: [{ organization_id: orgId, role: "owner" }],
+              memberships: [{ organization_id: orgId, role: "organization_admin" }],
             }),
         } as Response);
       }
@@ -255,5 +256,85 @@ describe("Course Empty State vs Error State (LearningPage)", () => {
       expect(screen.getByText("خطا در بارگذاری محتوای دوره")).toBeDefined();
     });
     expect(screen.getAllByRole("button", { name: /تلاش مجدد/i }).length).toBeGreaterThan(0);
+  });
+
+  it("8 & 9: Displays accurate 404 and 403 error views using ApiError.code and status", async () => {
+    const mockLearnError = (status: number, code: string, message: string) => {
+      vi.spyOn(globalThis, "fetch").mockImplementation((url) => {
+        const urlStr = url.toString();
+        if (urlStr.includes("/v1/me")) {
+          return Promise.resolve({
+            ok: true,
+            status: 200,
+            json: () =>
+              Promise.resolve({
+                user: { id: "user-1", email: "student@avana.test", name: "Student" },
+                memberships: [{ organization_id: orgId, role: "student" }],
+              }),
+          } as Response);
+        }
+        if (
+          urlStr.includes("/v1/organizations") &&
+          !urlStr.includes("/courses") &&
+          !urlStr.includes("/documents") &&
+          !urlStr.includes("/reviews")
+        ) {
+          return Promise.resolve({
+            ok: true,
+            status: 200,
+            json: () => Promise.resolve({ items: [{ id: orgId, name: "سازمان تست" }] }),
+          } as Response);
+        }
+        if (urlStr.includes(`/v1/courses/${courseId}/learn`)) {
+          return Promise.resolve({
+            ok: false,
+            status,
+            json: () =>
+              Promise.resolve({
+                request_id: "req-test-err",
+                error: { code, message },
+              }),
+          } as Response);
+        }
+        return Promise.resolve({ ok: true, status: 200, json: () => Promise.resolve({}) } as Response);
+      });
+    };
+
+    // 404 with English backend message "Course not found"
+    mockLearnError(404, "not_found", "Course not found");
+    const { unmount } = render(
+      <QueryClientProvider client={createTestQueryClient()}>
+        <MemoryRouter initialEntries={[`/courses/${courseId}`]}>
+          <AuthProvider>
+            <Routes>
+              <Route path="/courses/:courseId" element={<LearningPage />} />
+            </Routes>
+          </AuthProvider>
+        </MemoryRouter>
+      </QueryClientProvider>,
+    );
+    await waitFor(() => {
+      expect(screen.getByText("دوره مورد نظر پیدا نشد")).toBeDefined();
+    });
+    expect(screen.queryByText("خطا در بارگذاری محتوای دوره")).toBeNull();
+    unmount();
+
+    // 403 with English backend message "Access denied"
+    mockLearnError(403, "forbidden", "Access denied");
+    render(
+      <QueryClientProvider client={createTestQueryClient()}>
+        <MemoryRouter initialEntries={[`/courses/${courseId}`]}>
+          <AuthProvider>
+            <Routes>
+              <Route path="/courses/:courseId" element={<LearningPage />} />
+            </Routes>
+          </AuthProvider>
+        </MemoryRouter>
+      </QueryClientProvider>,
+    );
+    await waitFor(() => {
+      expect(screen.getByText("دسترسی به این دوره محدود است")).toBeDefined();
+    });
+    expect(screen.queryByText("خطا در بارگذاری محتوای دوره")).toBeNull();
   });
 });

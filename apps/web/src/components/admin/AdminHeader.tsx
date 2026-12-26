@@ -27,7 +27,7 @@ export function AdminHeader({ onOpenMobileMenu }: AdminHeaderProps) {
       dir="rtl"
     >
       {/* Right Side (RTL): Mobile Hamburger & Breadcrumb / Title */}
-      <div className="flex items-center gap-3 min-w-0">
+      <div className="flex items-center gap-2 sm:gap-3 min-w-0 flex-1 overflow-hidden">
         {onOpenMobileMenu && (
           <Button
             size="sm"
@@ -43,26 +43,31 @@ export function AdminHeader({ onOpenMobileMenu }: AdminHeaderProps) {
         {/* Breadcrumb Navigation */}
         <nav
           aria-label="مسیر راهنما"
-          className="flex items-center gap-1.5 text-xs text-[var(--color-text-muted)] overflow-x-auto no-scrollbar py-1"
+          className="flex items-center gap-1.5 text-xs text-[var(--color-text-muted)] min-w-0 overflow-hidden py-1"
         >
           {breadcrumbs.map((crumb, idx) => {
             const isLast = idx === breadcrumbs.length - 1;
 
             return (
-              <div key={idx} className="flex items-center gap-1.5 shrink-0">
+              <div
+                key={idx}
+                className={`items-center gap-1.5 ${
+                  isLast ? "flex min-w-0" : "hidden sm:flex shrink-0"
+                }`}
+              >
                 {idx > 0 && (
-                  <ChevronLeft className="w-3.5 h-3.5 text-[var(--color-text-muted)] shrink-0" />
+                  <ChevronLeft className="hidden sm:block w-3.5 h-3.5 text-[var(--color-text-muted)] shrink-0" />
                 )}
                 {crumb.href && !isLast ? (
                   <Link
                     to={crumb.href}
-                    className="hover:text-[var(--color-text)] transition-colors"
+                    className="hover:text-[var(--color-text)] transition-colors whitespace-nowrap"
                   >
                     {crumb.label}
                   </Link>
                 ) : (
                   <span
-                    className={`font-semibold ${
+                    className={`font-semibold truncate ${
                       isLast ? "text-[var(--color-text)]" : "text-[var(--color-text-muted)]"
                     }`}
                   >

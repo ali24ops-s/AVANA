@@ -25,6 +25,7 @@ import { SlideNavigator } from "../../components/presentation/SlideNavigator.js"
 import { SlideCanvas } from "../../components/presentation/SlideCanvas.js";
 import { SlideInspector } from "../../components/presentation/SlideInspector.js";
 import { PresentationReferencesDrawer } from "../../components/presentation/PresentationReferencesDrawer.js";
+import { getUserFriendlyErrorMessage } from "../../lib/api/error-mapper.js";
 import { PresentationPreviewModal } from "../../components/presentation/PresentationPreviewModal.js";
 import { PresentationPdfExportModal } from "../../components/presentation/PresentationPdfExportModal.js";
 import { BatchGenerationConfirmationModal } from "../../components/presentation/BatchGenerationConfirmationModal.js";
@@ -210,8 +211,11 @@ export function PresentationWorkspacePage() {
             پروژه ارائه یافت نشد یا دسترسی غیرمجاز است
           </h3>
           <p className="text-xs text-slate-500 leading-relaxed">
-            {error instanceof Error
-              ? error.message
+            {error
+              ? getUserFriendlyErrorMessage(error, {
+                  scope: "generation",
+                  fallbackMessage: "ممکن است این پروژه حذف شده باشد یا حساب کاربری شما اجازه دسترسی به آن را نداشته باشد.",
+                })
               : "ممکن است این پروژه حذف شده باشد یا حساب کاربری شما اجازه دسترسی به آن را نداشته باشد."}
           </p>
           <div className="flex justify-center gap-2 pt-2">
@@ -493,8 +497,11 @@ export function PresentationWorkspacePage() {
               (isGeneratingAll && genStatus?.current_slide_index === activeSlide?.slide_index)
             }
               generateError={
-                generateMutation.error instanceof Error
-                  ? generateMutation.error.message
+                generateMutation.error
+                  ? getUserFriendlyErrorMessage(generateMutation.error, {
+                      scope: "generation",
+                      hasVerifiedSavedContent: true,
+                    })
                   : null
               }
             />

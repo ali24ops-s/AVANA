@@ -266,7 +266,7 @@ export function RegisterPage() {
                       onChange={(e) => setFirstName(e.target.value)}
                       required
                       disabled={isSubmitting}
-                      className="w-full ps-10 pe-4 py-2 rounded-input border border-[var(--color-border)] bg-[var(--color-surface)] text-[var(--color-text)] placeholder:text-[var(--color-text-muted)] focus:outline-none focus:ring-2 focus:ring-primary focus:border-primary text-start text-xs sm:text-sm disabled:opacity-50 transition-all"
+                      className="w-full ps-10 pe-4 min-h-[46px] sm:min-h-0 py-2 rounded-input border border-[var(--color-border)] bg-[var(--color-surface)] text-[var(--color-text)] placeholder:text-[var(--color-text-muted)] focus:outline-none focus:ring-2 focus:ring-primary focus:border-primary text-start text-base sm:text-sm disabled:opacity-50 transition-all"
                     />
                   </div>
                 </div>
@@ -287,7 +287,7 @@ export function RegisterPage() {
                       onChange={(e) => setLastName(e.target.value)}
                       required
                       disabled={isSubmitting}
-                      className="w-full ps-10 pe-4 py-2 rounded-input border border-[var(--color-border)] bg-[var(--color-surface)] text-[var(--color-text)] placeholder:text-[var(--color-text-muted)] focus:outline-none focus:ring-primary focus:border-primary text-start text-xs sm:text-sm disabled:opacity-50 transition-all"
+                      className="w-full ps-10 pe-4 min-h-[46px] sm:min-h-0 py-2 rounded-input border border-[var(--color-border)] bg-[var(--color-surface)] text-[var(--color-text)] placeholder:text-[var(--color-text-muted)] focus:outline-none focus:ring-2 focus:ring-primary focus:border-primary text-start text-base sm:text-sm disabled:opacity-50 transition-all"
                     />
                   </div>
                 </div>
@@ -313,7 +313,7 @@ export function RegisterPage() {
                       autoComplete="email"
                       disabled={isSubmitting}
                       dir="ltr"
-                      className="w-full ps-10 pe-4 py-2 rounded-input border border-[var(--color-border)] bg-[var(--color-surface)] text-[var(--color-text)] placeholder:text-[var(--color-text-muted)] focus:outline-none focus:ring-2 focus:ring-primary focus:border-primary text-start font-mono text-xs sm:text-sm disabled:opacity-50 transition-all"
+                      className="w-full ps-10 pe-4 min-h-[46px] sm:min-h-0 py-2 rounded-input border border-[var(--color-border)] bg-[var(--color-surface)] text-[var(--color-text)] placeholder:text-[var(--color-text-muted)] focus:outline-none focus:ring-2 focus:ring-primary focus:border-primary text-start font-mono text-base sm:text-sm disabled:opacity-50 transition-all"
                     />
                   </div>
                 </div>
@@ -342,7 +342,7 @@ export function RegisterPage() {
                       autoComplete="tel"
                       disabled={isSubmitting}
                       dir="ltr"
-                      className="w-full ps-10 pe-4 py-2 rounded-input border border-[var(--color-border)] bg-[var(--color-surface)] text-[var(--color-text)] placeholder:text-[var(--color-text-muted)] focus:outline-none focus:ring-2 focus:ring-primary focus:border-primary text-start font-mono text-xs sm:text-sm disabled:opacity-50 transition-all"
+                      className="w-full ps-10 pe-4 min-h-[46px] sm:min-h-0 py-2 rounded-input border border-[var(--color-border)] bg-[var(--color-surface)] text-[var(--color-text)] placeholder:text-[var(--color-text-muted)] focus:outline-none focus:ring-2 focus:ring-primary focus:border-primary text-start font-mono text-base sm:text-sm disabled:opacity-50 transition-all"
                     />
                   </div>
                 </div>
@@ -398,7 +398,7 @@ export function RegisterPage() {
                           onChange={(e) => setFaculty(e.target.value)}
                           placeholder="نام دانشکده (در صورت وجود)..."
                           disabled={isSubmitting}
-                          className="w-full ps-10 pe-4 py-2 rounded-input border border-[var(--color-border)] bg-[var(--color-surface)] text-[var(--color-text)] placeholder:text-[var(--color-text-muted)] focus:outline-none focus:ring-2 focus:ring-primary focus:border-primary text-start text-xs sm:text-sm disabled:opacity-50 transition-all"
+                          className="w-full ps-10 pe-4 min-h-[46px] sm:min-h-0 py-2 rounded-input border border-[var(--color-border)] bg-[var(--color-surface)] text-[var(--color-text)] placeholder:text-[var(--color-text-muted)] focus:outline-none focus:ring-2 focus:ring-primary focus:border-primary text-start text-base sm:text-sm disabled:opacity-50 transition-all"
                         />
                       </div>
                     </div>
@@ -481,12 +481,13 @@ export function RegisterPage() {
                       autoComplete="new-password"
                       disabled={isSubmitting}
                       dir="ltr"
-                      className="w-full ps-10 pe-10 py-2 rounded-input border border-[var(--color-border)] bg-[var(--color-surface)] text-[var(--color-text)] placeholder:text-[var(--color-text-muted)] focus:outline-none focus:ring-2 focus:ring-primary focus:border-primary text-start font-mono text-xs sm:text-sm disabled:opacity-50 transition-all"
+                      className="w-full ps-10 pe-12 sm:pe-10 min-h-[46px] sm:min-h-0 py-2 rounded-input border border-[var(--color-border)] bg-[var(--color-surface)] text-[var(--color-text)] placeholder:text-[var(--color-text-muted)] focus:outline-none focus:ring-2 focus:ring-primary focus:border-primary text-start font-mono text-base sm:text-sm disabled:opacity-50 transition-all"
                     />
                     <button
                       type="button"
                       onClick={() => setShowPassword(!showPassword)}
-                      className="absolute end-3.5 top-1/2 -translate-y-1/2 text-[var(--color-text-muted)] hover:text-[var(--color-text)] transition-colors cursor-pointer"
+                      className="absolute end-1 sm:end-3.5 top-1/2 -translate-y-1/2 w-10 h-10 sm:w-auto sm:h-auto flex items-center justify-center text-[var(--color-text-muted)] hover:text-[var(--color-text)] transition-colors cursor-pointer"
+                      aria-label={showPassword ? "مخفی کردن رمز عبور" : "نمایش رمز عبور"}
                       title={showPassword ? "مخفی کردن رمز عبور" : "نمایش رمز عبور"}
                     >
                       {showPassword ? (
@@ -517,7 +518,7 @@ export function RegisterPage() {
                       autoComplete="new-password"
                       disabled={isSubmitting}
                       dir="ltr"
-                      className="w-full ps-10 pe-10 py-2 rounded-input border border-[var(--color-border)] bg-[var(--color-surface)] text-[var(--color-text)] placeholder:text-[var(--color-text-muted)] focus:outline-none focus:ring-2 focus:ring-primary focus:border-primary text-start font-mono text-xs sm:text-sm disabled:opacity-50 transition-all"
+                      className="w-full ps-10 pe-12 sm:pe-10 min-h-[46px] sm:min-h-0 py-2 rounded-input border border-[var(--color-border)] bg-[var(--color-surface)] text-[var(--color-text)] placeholder:text-[var(--color-text-muted)] focus:outline-none focus:ring-2 focus:ring-primary focus:border-primary text-start font-mono text-base sm:text-sm disabled:opacity-50 transition-all"
                     />
                   </div>
                 </div>
@@ -544,10 +545,10 @@ export function RegisterPage() {
                     type="text"
                     value={referralCode}
                     onChange={(e) => setReferralCode(e.target.value.toUpperCase())}
-                    placeholder="مثال: AVN7K4P2"
+                    placeholder="AVN7K4P2"
                     disabled={isSubmitting}
                     dir="ltr"
-                    className="w-full ps-10 pe-4 py-2 rounded-input border border-[var(--color-border)] bg-[var(--color-surface)] text-[var(--color-text)] placeholder:text-[var(--color-text-muted)] focus:outline-none focus:ring-2 focus:ring-primary focus:border-primary text-start font-mono text-xs sm:text-sm disabled:opacity-50 transition-all uppercase"
+                    className="w-full ps-10 pe-4 min-h-[46px] sm:min-h-0 py-2 rounded-input border border-[var(--color-border)] bg-[var(--color-surface)] text-[var(--color-text)] placeholder:text-[var(--color-text-muted)] focus:outline-none focus:ring-2 focus:ring-primary focus:border-primary text-start font-mono text-base sm:text-sm disabled:opacity-50 transition-all uppercase"
                   />
                 </div>
               </div>

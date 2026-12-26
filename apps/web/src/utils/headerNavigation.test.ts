@@ -206,7 +206,6 @@ describe("headerNavigation - getHeaderNavItems", () => {
       "کتابخانه",
       "آزمون‌ها",
       "فلش‌کارت‌ها",
-      "دستیار ارائه",
     ]);
 
     expect(items.map((i) => i.to)).toEqual([
@@ -215,7 +214,6 @@ describe("headerNavigation - getHeaderNavItems", () => {
       "/library",
       "/exams",
       "/flashcards",
-      "/presentations",
     ]);
 
     expect(items.map((i) => i.id)).toEqual([
@@ -224,15 +222,14 @@ describe("headerNavigation - getHeaderNavItems", () => {
       "library",
       "exams",
       "flashcards",
-      "presentations",
     ]);
   });
 
   it("appends files navigation item when filesEnabled is true", () => {
     const items = getHeaderNavItems(true);
 
-    expect(items).toHaveLength(7);
-    expect(items[6]).toMatchObject({
+    expect(items).toHaveLength(6);
+    expect(items[5]).toMatchObject({
       id: "files",
       to: "/files",
       label: "فایل‌ها",

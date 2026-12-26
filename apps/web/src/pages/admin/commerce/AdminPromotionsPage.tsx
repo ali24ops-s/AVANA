@@ -291,24 +291,24 @@ export function AdminPromotionsPage() {
 
       {/* Action & Filter Toolbar */}
       <div className="p-4 rounded-2xl bg-[var(--color-surface)] border border-[var(--color-border)] shadow-sm space-y-4">
-        <div className="flex flex-col sm:flex-row items-stretch sm:items-center justify-between gap-4">
-          <div className="flex flex-1 items-center gap-3">
-            <div className="relative flex-1 max-w-md">
+        <div className="flex flex-col lg:flex-row items-stretch lg:items-center justify-between gap-3">
+          <div className="flex flex-col sm:flex-row sm:flex-1 sm:flex-wrap items-stretch sm:items-center gap-3 min-w-0">
+            <div className="relative w-full sm:flex-1 sm:min-w-[200px] sm:max-w-md min-w-0">
               <Search className="w-4 h-4 absolute start-3 top-1/2 -translate-y-1/2 text-[var(--color-text-muted)] pointer-events-none" />
               <input
                 type="text"
                 value={search}
                 onChange={(e) => setSearch(e.target.value)}
                 placeholder="جستجو در نام پروموشن، توضیحات یا کد..."
-                className="w-full ps-9 pe-3 py-2 bg-[var(--color-surface-warm)] border border-[var(--color-border)] rounded-xl text-xs font-medium text-[var(--color-text)] focus:outline-none focus:border-[var(--color-primary-default)]"
+                className="w-full min-w-0 ps-9 pe-3 py-2 bg-[var(--color-surface-warm)] border border-[var(--color-border)] rounded-xl text-base md:text-xs font-medium text-[var(--color-text)] focus:outline-none focus:border-[var(--color-primary-default)]"
               />
             </div>
 
-            <div className="flex items-center gap-2">
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 w-full sm:w-auto min-w-0">
               <select
                 value={typeFilter}
                 onChange={(e) => setTypeFilter(e.target.value)}
-                className="ps-3 pe-8 py-2 bg-[var(--color-surface-warm)] border border-[var(--color-border)] rounded-xl text-xs font-medium text-[var(--color-text)] focus:outline-none focus:border-[var(--color-primary-default)] cursor-pointer"
+                className="w-full min-w-0 max-w-full ps-3 pe-8 py-2 bg-[var(--color-surface-warm)] border border-[var(--color-border)] rounded-xl text-base md:text-xs font-medium text-[var(--color-text)] focus:outline-none focus:border-[var(--color-primary-default)] cursor-pointer"
               >
                 <option value="all">همه انواع مزیت</option>
                 <option value="percentage_discount">تخفیف درصدی</option>
@@ -320,7 +320,7 @@ export function AdminPromotionsPage() {
               <select
                 value={statusFilter}
                 onChange={(e) => setStatusFilter(e.target.value)}
-                className="ps-3 pe-8 py-2 bg-[var(--color-surface-warm)] border border-[var(--color-border)] rounded-xl text-xs font-medium text-[var(--color-text)] focus:outline-none focus:border-[var(--color-primary-default)] cursor-pointer"
+                className="w-full min-w-0 max-w-full ps-3 pe-8 py-2 bg-[var(--color-surface-warm)] border border-[var(--color-border)] rounded-xl text-base md:text-xs font-medium text-[var(--color-text)] focus:outline-none focus:border-[var(--color-primary-default)] cursor-pointer"
               >
                 <option value="all">همه وضعیت‌ها</option>
                 <option value="active">فقط فعال‌ها</option>
@@ -375,7 +375,14 @@ export function AdminPromotionsPage() {
                         {p.name}
                       </div>
                       <div className="flex items-center gap-2">
-                        {p.primaryCode ? (
+                        {p.isWalletTopupCashback ? (
+                          <span className="inline-flex items-center gap-1 text-[11px] font-bold px-2 py-0.5 rounded-md bg-amber-500/15 text-amber-700 dark:text-amber-300 border border-amber-500/30 whitespace-nowrap shrink-0">
+                            <Coins className="w-3 h-3 shrink-0" />
+                            <span className="sm:hidden">کش‌بک کیف پول</span>
+                            <span className="hidden sm:inline">کش‌بک شارژ کیف پول</span>
+                            {p.triggerType === "auto" ? <span className="shrink-0">(خودکار)</span> : null}
+                          </span>
+                        ) : p.primaryCode ? (
                           <span
                             className="font-mono text-xs px-2 py-0.5 rounded bg-[var(--color-surface-warm)] border border-[var(--color-border)] font-bold text-[var(--color-text)] select-all"
                             dir="ltr"

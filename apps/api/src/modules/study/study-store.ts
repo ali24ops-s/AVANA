@@ -5,6 +5,7 @@
  * Follows the existing store pattern.
  */
 
+import type { DbClient } from "@avana/database/client";
 import type {
   CourseId,
   DocumentId,
@@ -391,7 +392,7 @@ export interface QuizAttemptStore {
    * Used for analytics aggregation.
    */
   listByUserAndCourse(userId: UserId, courseId: CourseId): Promise<QuizAttemptRecord[]>;
-  create(record: QuizAttemptRecord): Promise<QuizAttemptRecord>;
+  create(record: QuizAttemptRecord, tx?: DbClient): Promise<QuizAttemptRecord>;
   update(record: QuizAttemptRecord): Promise<QuizAttemptRecord>;
   /**
    * Lightweight update that persists only answers and metrics,

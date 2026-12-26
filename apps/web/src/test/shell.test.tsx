@@ -125,12 +125,13 @@ describe("AuthenticatedShell", () => {
     );
 
     await waitFor(() => {
-      expect(screen.getByText("دوره‌ها")).toBeInTheDocument();
-      expect(screen.getByText("خانه")).toBeInTheDocument();
-      expect(screen.getByText("فلش‌کارت‌ها")).toBeInTheDocument();
-      expect(screen.getByText("آزمون‌ها")).toBeInTheDocument();
-      expect(screen.getByText("کتابخانه")).toBeInTheDocument();
-      expect(screen.getByText("دستیار ارائه")).toBeInTheDocument();
+      const mainNav = screen.getByRole("navigation", { name: "منوی اصلی" });
+      expect(within(mainNav).getByText("دوره‌ها")).toBeInTheDocument();
+      expect(within(mainNav).getByText("خانه")).toBeInTheDocument();
+      expect(within(mainNav).getByText("فلش‌کارت‌ها")).toBeInTheDocument();
+      expect(within(mainNav).getByText("آزمون‌ها")).toBeInTheDocument();
+      expect(within(mainNav).getByText("کتابخانه")).toBeInTheDocument();
+      expect(screen.queryByText("دستیار ارائه")).not.toBeInTheDocument();
     });
 
     // Verify desktop header navigation links appear in exact expected order (RTL: right to left)
@@ -142,7 +143,6 @@ describe("AuthenticatedShell", () => {
       "کتابخانه",
       "آزمون‌ها",
       "فلش‌کارت‌ها",
-      "دستیار ارائه",
     ]);
 
     // Files link must NOT be rendered when feature is disabled
@@ -582,7 +582,7 @@ describe("AuthenticatedShell", () => {
     expect(within(drawerNav).getByText("کتابخانه")).toBeInTheDocument();
     expect(within(drawerNav).getByText("آزمون‌ها")).toBeInTheDocument();
     expect(within(drawerNav).getByText("فلش‌کارت‌ها")).toBeInTheDocument();
-    expect(within(drawerNav).getByText("دستیار ارائه")).toBeInTheDocument();
+    expect(within(drawerNav).queryByText("دستیار ارائه")).not.toBeInTheDocument();
 
     const drawerLinks = within(drawerNav).getAllByRole("link");
     expect(drawerLinks.map((l) => l.textContent?.trim())).toEqual([
@@ -591,7 +591,6 @@ describe("AuthenticatedShell", () => {
       "کتابخانه",
       "آزمون‌ها",
       "فلش‌کارت‌ها",
-      "دستیار ارائه",
     ]);
 
     // Verify personal account options are NOT rendered in the mobile drawer

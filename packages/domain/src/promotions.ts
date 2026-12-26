@@ -24,6 +24,26 @@ import type {
 // ---------------------------------------------------------------------------
 
 export const REDEMPTION_RESERVATION_TTL_MINUTES = 30;
+export const WALLET_TOPUP_CASHBACK_RESERVATION_TTL_MINUTES = 72 * 60; // 72 hours for card-to-card
+
+export type PromotionTriggerType = "coupon" | "auto";
+
+export const PROMOTION_TRIGGER_TYPES: readonly PromotionTriggerType[] = [
+  "coupon",
+  "auto",
+] as const;
+
+export function isPromotionTriggerType(v: string): v is PromotionTriggerType {
+  return (PROMOTION_TRIGGER_TYPES as readonly string[]).includes(v);
+}
+
+export function isCashbackBenefitType(v: PromotionBenefitType | string): boolean {
+  return v === "percentage_cashback" || v === "fixed_cashback";
+}
+
+export function isDiscountBenefitType(v: PromotionBenefitType | string): boolean {
+  return v === "percentage_discount" || v === "fixed_discount";
+}
 
 export type PromotionBenefitType =
   | "percentage_discount"
@@ -63,8 +83,13 @@ export interface PromotionRecord {
   description: string | null;
   benefitType: PromotionBenefitType;
   benefitValue: number; // Percentage (e.g. 20) or Integer Tomans (e.g. 50000)
-  maxDiscountAmount: number | null; // Capping for percentage discounts (in Tomans)
-  minOrderAmount: number | null; // Minimum eligible subtotal required (in Tomans)
+  maxDiscountAmount: number | null; // Capping for percentage discount or cashback per tx (in Tomans)
+  minOrderAmount: number | null; // Minimum eligible subtotal / top-up required (in Tomans)
+  maxEligibleAmount?: number | null; // Maximum top-up/order amount eligible for cashback (in Tomans)
+  perUserCashbackLimit?: number | null; // Maximum cumulative cashback per user for this campaign (in Tomans)
+  totalCashbackBudget?: number | null; // Optional total campaign cashback budget cap (in Tomans)
+  triggerType?: PromotionTriggerType; // 'coupon' (default) | 'auto'
+  priority?: number; // Higher wins when multiple auto campaigns match
   totalUsageLimit: number | null; // null = unlimited
   perUserUsageLimit: number | null; // null = unlimited
   active: boolean;
@@ -104,11 +129,15 @@ export interface PromotionUserRecord {
 export interface PromotionRedemptionSnapshot {
   promotionId: string;
   promotionName: string;
-  code: string;
+  code: string | null;
+  triggerType?: PromotionTriggerType;
   benefitType: PromotionBenefitType;
   benefitValue: number;
   maxDiscountAmount: number | null;
   minOrderAmount: number | null;
+  maxEligibleAmount?: number | null;
+  perUserCashbackLimit?: number | null;
+  totalCashbackBudget?: number | null;
   appliedAt: string;
   [key: string]: unknown;
 }
@@ -116,7 +145,7 @@ export interface PromotionRedemptionSnapshot {
 export interface PromotionRedemptionRecord {
   id: PromotionRedemptionId;
   promotionId: PromotionId;
-  codeId: PromotionCodeId;
+  codeId: PromotionCodeId | null;
   userId: UserId;
   orderId: OrderId | null;
   paymentId: PaymentId | null;
@@ -163,6 +192,9 @@ export function calculatePromotionBenefit(params: {
   benefitType: PromotionBenefitType;
   benefitValue: number;
   maxDiscountAmount?: number | null;
+  maxEligibleAmount?: number | null;
+  remainingUserCashbackBudget?: number | null;
+  remainingTotalCashbackBudget?: number | null;
   eligibleSubtotal: number;
   orderTotal: number;
 }): PromotionBenefitResult {
@@ -170,11 +202,21 @@ export function calculatePromotionBenefit(params: {
     benefitType,
     benefitValue,
     maxDiscountAmount,
+    maxEligibleAmount,
+    remainingUserCashbackBudget,
+    remainingTotalCashbackBudget,
     eligibleSubtotal,
     orderTotal,
   } = params;
 
-  const cleanEligible = Math.max(0, Math.round(eligibleSubtotal));
+  const rawEligible = Math.max(0, Math.round(eligibleSubtotal));
+  const cleanEligible =
+    maxEligibleAmount !== undefined &&
+    maxEligibleAmount !== null &&
+    maxEligibleAmount >= 0 &&
+    isCashbackBenefitType(benefitType)
+      ? Math.min(rawEligible, Math.round(maxEligibleAmount))
+      : rawEligible;
   const cleanTotal = Math.max(0, Math.round(orderTotal));
 
   let discountAmount = 0;
@@ -202,15 +244,67 @@ export function calculatePromotionBenefit(params: {
     }
     case "percentage_cashback": {
       discountAmount = 0;
-      cashbackAmount = Math.max(
+      let rawCashback = Math.max(
         0,
         Math.round((cleanEligible * benefitValue) / 100),
       );
+      if (
+        maxDiscountAmount !== undefined &&
+        maxDiscountAmount !== null &&
+        maxDiscountAmount >= 0
+      ) {
+        rawCashback = Math.min(rawCashback, Math.round(maxDiscountAmount));
+      }
+      if (
+        remainingUserCashbackBudget !== undefined &&
+        remainingUserCashbackBudget !== null
+      ) {
+        rawCashback = Math.min(
+          rawCashback,
+          Math.max(0, Math.round(remainingUserCashbackBudget)),
+        );
+      }
+      if (
+        remainingTotalCashbackBudget !== undefined &&
+        remainingTotalCashbackBudget !== null
+      ) {
+        rawCashback = Math.min(
+          rawCashback,
+          Math.max(0, Math.round(remainingTotalCashbackBudget)),
+        );
+      }
+      cashbackAmount = Math.max(0, rawCashback);
       break;
     }
     case "fixed_cashback": {
       discountAmount = 0;
-      cashbackAmount = Math.max(0, Math.round(benefitValue));
+      let rawCashback = Math.max(0, Math.round(benefitValue));
+      if (
+        maxDiscountAmount !== undefined &&
+        maxDiscountAmount !== null &&
+        maxDiscountAmount >= 0
+      ) {
+        rawCashback = Math.min(rawCashback, Math.round(maxDiscountAmount));
+      }
+      if (
+        remainingUserCashbackBudget !== undefined &&
+        remainingUserCashbackBudget !== null
+      ) {
+        rawCashback = Math.min(
+          rawCashback,
+          Math.max(0, Math.round(remainingUserCashbackBudget)),
+        );
+      }
+      if (
+        remainingTotalCashbackBudget !== undefined &&
+        remainingTotalCashbackBudget !== null
+      ) {
+        rawCashback = Math.min(
+          rawCashback,
+          Math.max(0, Math.round(remainingTotalCashbackBudget)),
+        );
+      }
+      cashbackAmount = Math.max(0, rawCashback);
       break;
     }
   }
@@ -243,6 +337,8 @@ export interface PromotionEligibilityContext {
   userRestrictions?: PromotionUserRecord[];
   totalActiveRedemptionsCount?: number;
   userActiveRedemptionsCount?: number;
+  userUsedCashbackAmount?: number;
+  totalUsedCashbackAmount?: number;
   now?: Date;
 }
 
@@ -328,14 +424,25 @@ export function validatePromotionEligibility(
     };
   }
 
-  // 4. Check wallet top-up exclusion
-  if (context.items.some((item) => isWalletTopupProduct(item))) {
-    return {
-      valid: false,
-      reason: "کدهای تخفیف برای شارژ کیف پول قابل استفاده نیستند.",
-      eligibleSubtotal: 0,
-      orderTotal: 0,
-    };
+  // 4. Check wallet top-up exclusion:
+  //    - Discount benefits (*_discount) are ALWAYS forbidden on wallet_topup.
+  //    - Cashback benefits (*_cashback) are allowed on wallet_topup ONLY when the
+  //      promotion explicitly targets wallet_topup in productRestrictions.
+  const hasWalletTopupItem = context.items.some((item) => isWalletTopupProduct(item));
+  if (hasWalletTopupItem) {
+    const explicitlyTargetsWalletTopup = Boolean(
+      context.productRestrictions?.some((p) =>
+        isWalletTopupProduct({ productId: p.productId, productType: p.productType }),
+      ),
+    );
+    if (!isCashbackBenefitType(promotion.benefitType) || !explicitlyTargetsWalletTopup) {
+      return {
+        valid: false,
+        reason: "کدهای تخفیف برای شارژ کیف پول قابل استفاده نیستند.",
+        eligibleSubtotal: 0,
+        orderTotal: 0,
+      };
+    }
   }
 
   // 5. Check User Restrictions
@@ -432,20 +539,212 @@ export function validatePromotionEligibility(
     };
   }
 
-  // 10. Calculate Benefit
+  // 10. Check cumulative cashback budgets (per-user & total campaign)
+  let remainingUserCashbackBudget: number | null = null;
+  if (
+    isCashbackBenefitType(promotion.benefitType) &&
+    promotion.perUserCashbackLimit !== undefined &&
+    promotion.perUserCashbackLimit !== null &&
+    promotion.perUserCashbackLimit >= 0
+  ) {
+    const usedByUser = Math.max(0, Math.round(context.userUsedCashbackAmount ?? 0));
+    remainingUserCashbackBudget = Math.max(0, promotion.perUserCashbackLimit - usedByUser);
+    if (remainingUserCashbackBudget <= 0) {
+      return {
+        valid: false,
+        reason: "سقف دریافت کش‌بک شما در این کمپین تکمیل شده است.",
+        eligibleSubtotal,
+        orderTotal,
+      };
+    }
+  }
+
+  let remainingTotalCashbackBudget: number | null = null;
+  if (
+    isCashbackBenefitType(promotion.benefitType) &&
+    promotion.totalCashbackBudget !== undefined &&
+    promotion.totalCashbackBudget !== null &&
+    promotion.totalCashbackBudget >= 0
+  ) {
+    const usedTotal = Math.max(0, Math.round(context.totalUsedCashbackAmount ?? 0));
+    remainingTotalCashbackBudget = Math.max(0, promotion.totalCashbackBudget - usedTotal);
+    if (remainingTotalCashbackBudget <= 0) {
+      return {
+        valid: false,
+        reason: "بودجه کش‌بک این کمپین به پایان رسیده است.",
+        eligibleSubtotal,
+        orderTotal,
+      };
+    }
+  }
+
+  // 11. Calculate Benefit
   const benefit = calculatePromotionBenefit({
     benefitType: promotion.benefitType,
     benefitValue: promotion.benefitValue,
     maxDiscountAmount: promotion.maxDiscountAmount,
+    maxEligibleAmount: promotion.maxEligibleAmount,
+    remainingUserCashbackBudget,
+    remainingTotalCashbackBudget,
     eligibleSubtotal,
     orderTotal,
   });
+
+  if (isCashbackBenefitType(promotion.benefitType) && benefit.cashbackAmount <= 0) {
+    return {
+      valid: false,
+      reason: "برای این مبلغ، اعتبار هدیه‌ای محاسبه نشد.",
+      eligibleSubtotal,
+      orderTotal,
+    };
+  }
 
   return {
     valid: true,
     eligibleSubtotal,
     orderTotal,
     benefit,
+  };
+}
+
+// ---------------------------------------------------------------------------
+// Deterministic Cashback Campaign Selection & Safe Refund Policy
+// ---------------------------------------------------------------------------
+
+export interface CashbackCampaignCandidate {
+  promotion: PromotionRecord;
+  cashbackAmount: number;
+  eligibleSubtotal: number;
+}
+
+/**
+ * Deterministically picks the single winning cashback campaign when multiple
+ * wallet top-up cashback campaigns are simultaneously active.
+ *
+ * Ordering rules:
+ * 1. Highest `priority` wins
+ * 2. Highest computed `cashbackAmount` wins
+ * 3. Newest `createdAt` wins
+ * 4. Lexicographically smallest `id` (deterministic final tie-breaker)
+ */
+export function selectBestWalletTopupCashbackCampaign<
+  T extends CashbackCampaignCandidate,
+>(candidates: T[]): T | null {
+  const eligible = candidates.filter((c) => c.cashbackAmount > 0);
+  if (eligible.length === 0) return null;
+
+  eligible.sort((a, b) => {
+    const priorityDiff = (b.promotion.priority ?? 0) - (a.promotion.priority ?? 0);
+    if (priorityDiff !== 0) return priorityDiff;
+
+    const cashbackDiff = b.cashbackAmount - a.cashbackAmount;
+    if (cashbackDiff !== 0) return cashbackDiff;
+
+    const createdDiff =
+      new Date(b.promotion.createdAt).getTime() -
+      new Date(a.promotion.createdAt).getTime();
+    if (createdDiff !== 0) return createdDiff;
+
+    return String(a.promotion.id).localeCompare(String(b.promotion.id));
+  });
+
+  return eligible[0];
+}
+
+export interface WalletTopupRefundEvaluation {
+  status: "safe_full_refund" | "manual_review_required" | "not_refundable";
+  maxRefundablePrincipal: number;
+  cashbackClawbackAmount: number;
+  reason: string;
+}
+
+/**
+ * Conservative Refund Policy for Single-Bucket Wallet Top-ups with Cashback (Phase 1).
+ *
+ * Because `wallets.balance` is a single unified balance (not bucketed into cash vs bonus):
+ * - Gift credit (`promotion_cashback`) is NEVER refundable for cash.
+ * - If `currentBalance >= principalAmount + cashbackAmount`, both principal and bonus
+ *   are provably intact -> `safe_full_refund` (refund principal & claw back bonus).
+ * - If `currentBalance < principalAmount + cashbackAmount` and cashback was granted,
+ *   the ledger cannot mathematically prove which portion (cash vs bonus) was spent ->
+ *   `manual_review_required` with conservative upper bound `max(0, currentBalance - cashbackAmount)`.
+ * - If `maxRefundablePrincipal === 0`, return `not_refundable`.
+ */
+export function calculateSafeWalletTopupRefund(params: {
+  topupPrincipalAmount: number;
+  cashbackGrantedAmount: number;
+  currentWalletBalance: number;
+  alreadyRefundedAmount?: number;
+}): WalletTopupRefundEvaluation {
+  const principal = Math.max(0, Math.round(params.topupPrincipalAmount));
+  const cashback = Math.max(0, Math.round(params.cashbackGrantedAmount));
+  const balance = Math.max(0, Math.round(params.currentWalletBalance));
+  const alreadyRefunded = Math.max(0, Math.round(params.alreadyRefundedAmount ?? 0));
+  const remainingPrincipal = Math.max(0, principal - alreadyRefunded);
+
+  if (remainingPrincipal === 0) {
+    return {
+      status: "not_refundable",
+      maxRefundablePrincipal: 0,
+      cashbackClawbackAmount: 0,
+      reason: "این شارژ قبلاً به صورت کامل استرداد شده است.",
+    };
+  }
+
+  // No cashback granted on this top-up: standard balance check
+  if (cashback === 0) {
+    const refundable = Math.min(remainingPrincipal, balance);
+    if (refundable === 0) {
+      return {
+        status: "not_refundable",
+        maxRefundablePrincipal: 0,
+        cashbackClawbackAmount: 0,
+        reason: "موجودی کافی برای استرداد وجود ندارد.",
+      };
+    }
+    return {
+      status:
+        refundable === remainingPrincipal
+          ? "safe_full_refund"
+          : "manual_review_required",
+      maxRefundablePrincipal: refundable,
+      cashbackClawbackAmount: 0,
+      reason:
+        refundable === remainingPrincipal
+          ? "استرداد کامل اصل شارژ مجاز است."
+          : "بخشی از اعتبار مصرف شده است؛ حداکثر مبلغ قابل برگشت برابر موجودی فعلی است.",
+    };
+  }
+
+  // Cashback WAS granted on this top-up
+  const requiredForFullReversal = remainingPrincipal + cashback;
+  if (balance >= requiredForFullReversal) {
+    return {
+      status: "safe_full_refund",
+      maxRefundablePrincipal: remainingPrincipal,
+      cashbackClawbackAmount: cashback,
+      reason:
+        "اصل شارژ و اعتبار هدیه هر دو در موجودی فعلی محفوظ هستند؛ استرداد اصل شارژ همزمان با برگشت (clawback) اعتبار هدیه مجاز است.",
+    };
+  }
+
+  const conservativeMaxRefundable = Math.max(0, Math.min(remainingPrincipal, balance - cashback));
+  if (conservativeMaxRefundable === 0) {
+    return {
+      status: "not_refundable",
+      maxRefundablePrincipal: 0,
+      cashbackClawbackAmount: 0,
+      reason:
+        "موجودی فعلی پس از کسر اعتبار هدیه غیرقابل استرداد، صفر است؛ امکان استرداد نقدی بدون بررسی ویژه وجود ندارد.",
+    };
+  }
+
+  return {
+    status: "manual_review_required",
+    maxRefundablePrincipal: conservativeMaxRefundable,
+    cashbackClawbackAmount: cashback,
+    reason:
+      "بخشی از اعتبار کیف پول مصرف شده است. به دلیل تک‌سبدی بودن کیف پول، این درخواست نیازمند بررسی دستی مالی با سقف محافظه‌کارانه است تا از استرداد بیش از حد جلوگیری شود.",
   };
 }
 

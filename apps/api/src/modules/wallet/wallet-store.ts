@@ -248,7 +248,7 @@ export class DrizzleWalletStore implements WalletStore {
         .where(eq(wallets.userId, userId))
         .for("update");
 
-      // If wallet doesn't exist yet, insert one atomically
+      // If wallet doesn't exist yet, insert one atomically (race-safe under concurrent first mutations)
       if (!walletRow) {
         const newWalletId = randomUUID();
         const [inserted] = await tx
@@ -261,8 +261,23 @@ export class DrizzleWalletStore implements WalletStore {
             createdAt: now,
             updatedAt: now,
           })
+          .onConflictDoNothing({ target: wallets.userId })
           .returning();
-        walletRow = inserted;
+
+        if (inserted) {
+          walletRow = inserted;
+        } else {
+          // Concurrent transaction created the wallet first; lock its row now
+          const [locked] = await tx
+            .select()
+            .from(wallets)
+            .where(eq(wallets.userId, userId))
+            .for("update");
+          if (!locked) {
+            throw new DomainError("internal_error", "Failed to lock wallet row");
+          }
+          walletRow = locked;
+        }
       }
 
       // 2. Idempotency Check UNDER the wallet lock:
@@ -275,7 +290,11 @@ export class DrizzleWalletStore implements WalletStore {
           .limit(1);
 
         if (existingTx) {
-          if (existingTx.userId !== userId || existingTx.amount !== amount) {
+          if (
+            existingTx.userId !== userId ||
+            existingTx.amount !== amount ||
+            existingTx.type !== mutationType
+          ) {
             throw new DomainError(
               "conflict",
               "کلید تکرارناپذیری قبلاً با پارامترهای متفاوتی استفاده شده است.",
@@ -483,7 +502,11 @@ export class InMemoryWalletStore implements WalletStore {
       const trimmedKey = idempotencyKey?.trim() || null;
       if (trimmedKey && this.idempotencyMap.has(trimmedKey)) {
         const existingTx = this.idempotencyMap.get(trimmedKey)!;
-        if (existingTx.userId !== userId || existingTx.amount !== amount) {
+        if (
+          existingTx.userId !== userId ||
+          existingTx.amount !== amount ||
+          existingTx.type !== mutationType
+        ) {
           throw new DomainError(
             "conflict",
             "کلید تکرارناپذیری قبلاً با پارامترهای متفاوتی استفاده شده است.",

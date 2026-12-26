@@ -170,6 +170,10 @@ import {
   assertDocumentAssociatedWithCourse,
   isDocumentAssociatedWithCourse,
 } from "../documents/document-course-association.js";
+import {
+  generateDocumentMindMapFromSource,
+  DOCUMENT_MIND_MAP_PROMPT_VERSION,
+} from "../study/document-mind-map-generator.js";
 
 // ---------------------------------------------------------------------------
 // Response contract types
@@ -5140,6 +5144,7 @@ export class GenerationService {
       if (t === "flashcard" && contentStatus.flashcards.generated) return false;
       if (t === "quiz" && contentStatus.exam.generated) return false;
       if (t === "review_summary" && contentStatus.review_summary?.generated) return false;
+      if (t === "mind_map" && contentStatus.mind_map?.generated) return false;
       return true;
     });
 
@@ -5343,18 +5348,35 @@ export class GenerationService {
       );
 
       // Step 1: Content Planning & Coverage Analysis (1 API call)
+      // Skip planning when generating ONLY mind_map (it extracts hierarchy directly from source chunks).
+      const isMindMapOnly = toGenerate.length === 1 && toGenerate[0] === "mind_map";
       await this.checkCancellation(input.jobId, organizationId, documentId);
-      const planningRes = await this.extractContentPlan(
-        doc,
-        chunks,
-        budget,
-        promptVersion,
-        randomUUID(),
-        organizationId,
-        documentId,
-        targetCourseId,
-        input.jobId,
-      );
+      const defaultMindMapTitle = doc.originalName?.replace(/\.[^/.]+$/, "") || "نقشه ذهنی";
+      const planningRes = isMindMapOnly
+        ? {
+            contentPlan: {
+              moduleTitle: defaultMindMapTitle,
+              sourceTopics: [] as ContentPlan["sourceTopics"],
+              highYieldFacts: [] as ContentPlan["highYieldFacts"],
+              sessions: [] as ContentPlan["sessions"],
+            } satisfies ContentPlan,
+            moduleTitle: defaultMindMapTitle,
+            outline: [] as Array<{ title: string; description: string; relevantChunkIds?: string[] }>,
+            citationChunkIds: chunks.map((c) => c.id),
+            model: resolvedModelName,
+            usage: { inputTokens: 0, outputTokens: 0 },
+          }
+        : await this.extractContentPlan(
+            doc,
+            chunks,
+            budget,
+            promptVersion,
+            randomUUID(),
+            organizationId,
+            documentId,
+            targetCourseId,
+            input.jobId,
+          );
 
       const contentPlan = planningRes.contentPlan;
       const moduleTitle = planningRes.moduleTitle;
@@ -5884,6 +5906,82 @@ export class GenerationService {
               throw err;
             }
           }
+        } else if (type === "mind_map") {
+          const chunkKey = "mind_map";
+          const claim = await this.acquireOrWaitForChunk<Record<string, unknown>>({
+            organizationId,
+            documentId,
+            courseId: targetCourseId ?? doc.courseId,
+            stage: "mind_map",
+            chunkIndex: 0,
+            chunkKey,
+          });
+          const existingMindMapChunk = claim.record;
+          const nowChunk = new Date().toISOString();
+
+          if (!isRegen && claim.status === "completed" && claim.payload) {
+            payload = claim.payload as unknown as GeneratedContentPayload;
+            typeUsage = existingMindMapChunk?.tokenUsage ?? { inputTokens: 0, outputTokens: 0 };
+          } else {
+            try {
+              const mindMapCorrelationId = randomUUID();
+              const combinedSourceText = chunks.map((c) => c.content).join("\n\n");
+              const docTitle = doc.originalName?.replace(/\.[^/.]+$/, "") || "نقشه ذهنی";
+              const mmResult = await generateDocumentMindMapFromSource({
+                gateway: this.gateway,
+                title: docTitle,
+                sourceText: combinedSourceText,
+                organizationId,
+                documentId,
+                correlationId: mindMapCorrelationId,
+              });
+
+              typeUsage = mmResult.tokenUsage;
+              payload = {
+                kind: "mind_map",
+                title: docTitle,
+                aiBase: mmResult.aiBase,
+                model: mmResult.model,
+                promptVersion: DOCUMENT_MIND_MAP_PROMPT_VERSION,
+                citationChunkIds: chunks.map((c) => c.id),
+              } as unknown as GeneratedContentPayload;
+
+              const completedAt = new Date().toISOString();
+              await this.chunkRecordStore.upsert({
+                id: existingMindMapChunk?.id ?? randomUUID(),
+                organizationId,
+                documentId,
+                courseId: targetCourseId ?? doc.courseId,
+                stage: "mind_map",
+                chunkIndex: 0,
+                chunkKey,
+                status: "completed",
+                payload,
+                tokenUsage: typeUsage,
+                attempts: (existingMindMapChunk?.attempts ?? 0) + 1,
+                createdAt: existingMindMapChunk?.createdAt ?? nowChunk,
+                updatedAt: completedAt,
+                completedAt,
+              });
+            } catch (err) {
+              await this.chunkRecordStore.upsert({
+                id: existingMindMapChunk?.id ?? randomUUID(),
+                organizationId,
+                documentId,
+                courseId: targetCourseId ?? doc.courseId,
+                stage: "mind_map",
+                chunkIndex: 0,
+                chunkKey,
+                status: "failed",
+                errorCode: this.resolveErrorCode(err),
+                errorMessage: err instanceof Error ? err.message : String(err),
+                attempts: (existingMindMapChunk?.attempts ?? 0) + 1,
+                createdAt: existingMindMapChunk?.createdAt ?? nowChunk,
+                updatedAt: new Date().toISOString(),
+              });
+              throw err;
+            }
+          }
         } else {
           continue;
         }
@@ -5900,6 +5998,12 @@ export class GenerationService {
           organizationId,
         );
 
+        const recordModel =
+          type === "mind_map" &&
+          typeof (payload as unknown as { model?: unknown }).model === "string"
+            ? ((payload as unknown as { model: string }).model)
+            : model;
+
         const record: GeneratedContentRecord = {
           id: randomUUID() as GeneratedContentId,
           organizationId,
@@ -5909,7 +6013,7 @@ export class GenerationService {
           status: "draft",
           payload: groundedPayload,
           promptVersion,
-          model,
+          model: recordModel,
           tokenUsage: typeUsage,
           generationKey: generationKey ?? null,
           acceptedAt: null,

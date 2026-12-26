@@ -11,6 +11,7 @@ import {
   Loader2,
 } from "lucide-react";
 import { Card, Button, Progress, Badge, Alert } from "../../ui/index.js";
+import { getUserFriendlyErrorMessage } from "../../../lib/api/error-mapper.js";
 import { toPersianDigits } from "@avana/domain";
 import {
   getStudioApi,
@@ -135,7 +136,10 @@ export const ExamOperationProgressCard: React.FC<ExamOperationProgressCardProps>
       setShowCancelConfirm(false);
     } catch (err) {
       setCancelFeedback(
-        err instanceof Error ? err.message : "خطا در لغو عملیات. لطفاً مجدداً تلاش کنید.",
+        getUserFriendlyErrorMessage(err, {
+          scope: "generation",
+          fallbackMessage: "خطا در لغو عملیات. لطفاً مجدداً تلاش کنید.",
+        }),
       );
     }
   };
@@ -145,7 +149,10 @@ export const ExamOperationProgressCard: React.FC<ExamOperationProgressCardProps>
     if (status !== "failed" && status !== "partial") return null;
     const taskWithError = details?.tasks?.find((t) => t.errorMessage);
     if (taskWithError?.errorMessage) {
-      return taskWithError.errorMessage;
+      return getUserFriendlyErrorMessage(
+        { code: taskWithError.errorCode ?? undefined, message: taskWithError.errorMessage },
+        { scope: "generation", hasVerifiedSavedContent: status === "partial" },
+      );
     }
     if (status === "partial") {
       return "برخی از فصل‌ها با خطا یا کمبود محتوا مواجه شدند، اما سؤالات موفق ذخیره شده‌اند.";
@@ -173,7 +180,7 @@ export const ExamOperationProgressCard: React.FC<ExamOperationProgressCardProps>
           <AlertCircle className="w-5 h-5 text-red-600 shrink-0 mt-0.5" />
           <div className="space-y-1 text-xs text-red-900">
             <p className="font-bold">خطا در برقراری ارتباط با سرور</p>
-            <p>{progressError.message || "اطلاعات پیشرفت عملیات در دسترس نیست."}</p>
+            <p>{getUserFriendlyErrorMessage(progressError, { fallbackMessage: "اطلاعات پیشرفت عملیات در دسترس نیست." })}</p>
           </div>
         </div>
       </Card>

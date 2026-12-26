@@ -98,8 +98,7 @@ describe("Content Generation Pipeline UX & Per-File Isolation", () => {
       </QueryClientProvider>,
     );
 
-    expect(await screen.findByText(/وضعیت بخش‌های محتوای آموزشی این سند:/i)).toBeDefined();
-    expect(screen.getByText("درسنامه")).toBeDefined();
+    expect(await screen.findByText("درسنامه")).toBeDefined();
     expect(screen.getByText("فلش‌کارت‌ها")).toBeDefined();
     expect(screen.getByText("آزمون و تست‌ها")).toBeDefined();
     expect(screen.getByText("خلاصه مرور")).toBeDefined();
@@ -212,8 +211,7 @@ describe("Content Generation Pipeline UX & Per-File Isolation", () => {
     });
 
     // Pipeline must now show ONLY Flashcards stage!
-    expect(await screen.findByText(/پایپ‌لاین تولید محتوای این سند:/i)).toBeDefined();
-    expect(screen.getByTestId("pipeline-stage-flashcard")).toBeDefined();
+    expect(await screen.findByTestId("pipeline-stage-flashcard")).toBeDefined();
     expect(screen.queryByTestId("pipeline-stage-lesson")).toBeNull();
     expect(screen.queryByTestId("pipeline-stage-quiz")).toBeNull();
   });
@@ -446,7 +444,8 @@ describe("Content Generation Pipeline UX & Per-File Isolation", () => {
     // Document B is completely idle, has NO active pipeline stages, showing initial readiness overview
     const pipelineB = containerB.querySelector('[data-testid="pipeline-stage-quiz"]');
     expect(pipelineB).toBeNull();
-    expect(containerB.textContent).toContain("وضعیت بخش‌های محتوای آموزشی این سند:");
+    expect(containerB.textContent).toContain("درسنامه");
+    expect(containerB.textContent).toContain("فلش‌کارت‌ها");
   });
 
   // ---------------------------------------------------------------------------

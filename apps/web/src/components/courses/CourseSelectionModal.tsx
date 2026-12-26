@@ -5,7 +5,7 @@
  * personal "My Courses" selection from available canonical and organization courses.
  */
 
-import { useState, useEffect } from "react";
+import { useState, useEffect, useRef } from "react";
 import {
   Check,
   GraduationCap,
@@ -16,6 +16,7 @@ import {
 import { Dialog, DialogHeader, DialogContent, DialogFooter } from "@avana/ui";
 import type { CourseResource } from "@avana/contracts";
 import { toPersianDigits } from "@avana/domain";
+import { getUserFriendlyErrorMessage } from "../../lib/api/error-mapper.js";
 
 export interface CourseSelectionModalProps {
   open: boolean;
@@ -27,6 +28,8 @@ export interface CourseSelectionModalProps {
   isLoadingAvailable?: boolean;
   isErrorAvailable?: boolean;
   onRetryAvailable?: () => void;
+  submitError?: string | null;
+  onClearError?: () => void;
 }
 
 export function CourseSelectionModal({
@@ -39,19 +42,34 @@ export function CourseSelectionModal({
   isLoadingAvailable = false,
   isErrorAvailable = false,
   onRetryAvailable,
+  submitError = null,
+  onClearError,
 }: CourseSelectionModalProps) {
   const [selectedIds, setSelectedIds] = useState<Set<string>>(
     new Set(selectedCourseIds),
   );
+  const [localError, setLocalError] = useState<string | null>(null);
+  const prevOpenRef = useRef(false);
 
-  // Initialize state only when modal opens
+  // Initialize state when modal transitions from closed to open; filter to visible available courses
   useEffect(() => {
-    if (open) {
-      setSelectedIds(new Set(selectedCourseIds));
+    const justOpened = open && !prevOpenRef.current;
+    prevOpenRef.current = open;
+    if (justOpened) {
+      const availableIdSet = new Set(availableCourses.map((c) => c.id));
+      const validInitialIds =
+        availableCourses.length > 0
+          ? selectedCourseIds.filter((id) => availableIdSet.has(id))
+          : selectedCourseIds;
+      setSelectedIds(new Set(validInitialIds));
+      setLocalError(null);
+      onClearError?.();
     }
-  }, [open, selectedCourseIds]);
+  }, [open, selectedCourseIds, availableCourses, onClearError]);
 
   const toggleCourse = (courseId: string) => {
+    setLocalError(null);
+    onClearError?.();
     setSelectedIds((prev) => {
       const next = new Set(prev);
       if (next.has(courseId)) {
@@ -64,8 +82,21 @@ export function CourseSelectionModal({
   };
 
   const handleConfirm = async () => {
-    await onConfirm(Array.from(selectedIds));
+    setLocalError(null);
+    onClearError?.();
+    try {
+      await onConfirm(Array.from(selectedIds));
+    } catch (err: unknown) {
+      setLocalError(
+        getUserFriendlyErrorMessage(
+          err,
+          "خطا در ذخیره دوره‌های انتخاب‌شده. لطفاً دوباره تلاش کنید.",
+        ),
+      );
+    }
   };
+
+  const displayedSubmitError = submitError ?? localError;
 
   return (
     <Dialog
@@ -91,6 +122,15 @@ export function CourseSelectionModal({
 
       {/* Content Area */}
       <DialogContent className="space-y-3">
+        {displayedSubmitError && (
+          <div
+            role="alert"
+            className="p-3 bg-red-500/10 border border-red-500/20 rounded-xl text-red-600 dark:text-red-400 text-xs flex items-center gap-2"
+          >
+            <AlertCircle className="w-4 h-4 shrink-0" />
+            <span>{displayedSubmitError}</span>
+          </div>
+        )}
         {isLoadingAvailable ? (
           <div className="flex flex-col items-center justify-center py-16 gap-3">
             <Loader2 className="w-8 h-8 animate-spin text-[#008080]" />

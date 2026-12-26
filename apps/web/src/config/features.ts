@@ -36,3 +36,15 @@ export const CONTENT_GENERATION_ENABLED: boolean =
 export const WORKER_MODE_ENABLED: boolean =
   import.meta.env.VITE_WORKER_MODE === "true";
 
+/**
+ * Feature: AVANA Pocket (Clinical Encyclopedia)
+ *
+ * Controls visibility and direct routing for all AVANA Pocket user,
+ * clinical reviewer, and admin management views.
+ * - Default: false (temporarily disabled for ALL users and admins)
+ * - Can be re-enabled by setting VITE_FEATURE_AVANA_POCKET=true in the
+ *   environment (alongside FEATURE_AVANA_POCKET=true on the API server).
+ */
+export const AVANA_POCKET_ENABLED: boolean =
+  import.meta.env.VITE_FEATURE_AVANA_POCKET === "true";
+

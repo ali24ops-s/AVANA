@@ -48,6 +48,7 @@ export interface MindMapDetailDrawerProps {
   viewportChangeCount?: number;
   mindMapId?: string;
   version?: number;
+  readOnly?: boolean;
 }
 
 /**
@@ -81,6 +82,7 @@ export function MindMapDetailDrawer({
   isOpen,
   onClose,
   onSaveNote,
+  readOnly = false,
 }: MindMapDetailDrawerProps) {
   const [localNote, setLocalNote] = useState<string>("");
   const [isSaved, setIsSaved] = useState<boolean>(false);
@@ -287,7 +289,7 @@ export function MindMapDetailDrawer({
 
   const modalBody = (
     <div
-      className="fixed inset-0 z-[100] flex items-center justify-center p-3 sm:p-5"
+      className="fixed inset-0 z-[110] flex items-end sm:items-center justify-center p-0 pt-[calc(1rem+env(safe-area-inset-top,0px))] sm:p-5 overscroll-contain"
       role="presentation"
     >
       {/* Backdrop with click-outside to close */}
@@ -297,7 +299,7 @@ export function MindMapDetailDrawer({
         aria-hidden="true"
       />
 
-      {/* Centered Modal Card */}
+      {/* Bottom Sheet on mobile, Centered Modal Card on sm+ */}
       <div
         role="dialog"
         aria-modal="true"
@@ -305,10 +307,10 @@ export function MindMapDetailDrawer({
         data-testid="mindmap-detail-drawer"
         onClick={(e) => e.stopPropagation()}
         dir="rtl"
-        className="relative z-10 w-full max-w-xl max-h-[85vh] bg-[var(--color-surface)] border border-[var(--color-border)] rounded-2xl sm:rounded-3xl shadow-2xl flex flex-col overflow-hidden animate-in zoom-in-95 duration-150 font-sans select-text"
+        className="relative z-10 w-full sm:max-w-xl max-h-[calc(100dvh-1rem-env(safe-area-inset-top,0px))] sm:max-h-[85dvh] pb-[env(safe-area-inset-bottom,0px)] sm:pb-0 bg-[var(--color-surface)] border border-[var(--color-border)] rounded-t-3xl sm:rounded-3xl shadow-2xl flex flex-col overflow-hidden animate-in slide-in-from-bottom-4 sm:slide-in-from-bottom-0 sm:zoom-in-95 duration-150 font-sans select-text"
       >
         {/* Fixed Header */}
-        <div className="flex items-center justify-between p-4 border-b border-[var(--color-border)] shrink-0 bg-[var(--color-surface)]">
+        <div className="flex items-center justify-between gap-2 p-3.5 sm:p-4 border-b border-[var(--color-border)] shrink-0 bg-[var(--color-surface)]">
           <div className="flex items-center gap-2.5 min-w-0 flex-1">
             <BookOpen className="w-5 h-5 text-primary shrink-0" />
             <div className="min-w-0 flex-1 flex items-center gap-2 flex-wrap">
@@ -336,7 +338,8 @@ export function MindMapDetailDrawer({
             type="button"
             data-testid="mindmap-detail-drawer-close"
             onClick={onClose}
-            className="p-1.5 rounded-xl text-[var(--color-text-muted)] hover:text-[var(--color-text)] hover:bg-[var(--color-surface-warm)] transition-colors cursor-pointer"
+            aria-label="بستن پنل"
+            className="min-w-[44px] min-h-[44px] sm:min-w-0 sm:min-h-0 -m-1.5 sm:m-0 sm:p-1.5 inline-flex items-center justify-center rounded-xl text-[var(--color-text-muted)] hover:text-[var(--color-text)] hover:bg-[var(--color-surface-warm)] transition-colors cursor-pointer shrink-0"
             title="بستن پنل"
           >
             <X className="w-5 h-5" />
@@ -344,7 +347,7 @@ export function MindMapDetailDrawer({
         </div>
 
         {/* Scrollable Content */}
-        <div className="flex-1 overflow-y-auto p-4 sm:p-5 space-y-4 custom-scrollbar">
+        <div className="flex-1 min-h-0 overflow-y-auto overscroll-contain p-4 sm:p-5 space-y-4 custom-scrollbar">
           {/* Section: Short Description / Initial Concept Overview */}
           {node.shortDescription && (
             <div className="space-y-1.5">
@@ -698,6 +701,7 @@ export function MindMapDetailDrawer({
           )}
 
           {/* User Personal Notes Section */}
+          {!readOnly && (
           <div className="space-y-2.5 pt-2 border-t border-[var(--color-border)]">
             <div className="flex items-center justify-between">
               <h4 className="text-xs font-bold text-[var(--color-text)] flex items-center gap-1.5">
@@ -716,7 +720,7 @@ export function MindMapDetailDrawer({
               onChange={(e) => setLocalNote(e.target.value)}
               placeholder="نکات، یادداشت‌ها یا برداشت‌های شخصی خود از این مبحث را اینجا بنویسید..."
               rows={4}
-              className="w-full p-3 rounded-xl border border-[var(--color-border)] bg-[var(--color-surface)] text-xs text-[var(--color-text)] placeholder:text-[var(--color-text-muted)] focus:outline-none focus:border-primary resize-y leading-relaxed font-sans"
+              className="w-full p-3 rounded-xl border border-[var(--color-border)] bg-[var(--color-surface)] text-base sm:text-xs text-[var(--color-text)] placeholder:text-[var(--color-text-muted)] focus:outline-none focus:border-primary resize-y leading-relaxed font-sans"
             />
             <div className="flex justify-end">
               <Button
@@ -729,6 +733,7 @@ export function MindMapDetailDrawer({
               </Button>
             </div>
           </div>
+          )}
         </div>
       </div>
     </div>

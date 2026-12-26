@@ -361,6 +361,126 @@ export class AdminService {
     return this.store.getCommercePayment(paymentId);
   }
 
+  private async resolveApprovePaymentContext(payment: {
+    orderId: string;
+    userId: string;
+    orderNumber?: string;
+    productTitle?: string;
+    productType?: string;
+  }): Promise<{
+    orderId: ReturnType<typeof asOrderId>;
+    order: Awaited<ReturnType<NonNullable<AdminService["commerceStore"]>["findOrderById"]>> | null;
+    product: Awaited<ReturnType<NonNullable<AdminService["commerceStore"]>["findProductById"]>> | null;
+    userId: string;
+    orderNumber?: string;
+    isWalletTopup: boolean;
+  }> {
+    const orderId = asOrderId(payment.orderId as UUID);
+    const order = this.commerceStore
+      ? await this.commerceStore.findOrderById(orderId)
+      : null;
+
+    let product =
+      order && this.commerceStore
+        ? await this.commerceStore.findProductById(order.productId)
+        : null;
+    let userId = payment.userId;
+    let orderNumber = payment.orderNumber;
+    const orderMetadata = (order?.metadata ?? null) as Record<string, unknown> | null;
+    let isWalletTopup =
+      product?.type === "wallet_topup" ||
+      payment.productTitle === "شارژ کیف پول" ||
+      payment.productType === "wallet_topup" ||
+      orderMetadata?.type === "wallet_topup";
+
+    const storeWithMemory = this.store as unknown as {
+      memoryOrders?: Array<{
+        id: string;
+        userId: string;
+        productId: string;
+        orderNumber?: string;
+        productType?: string;
+        productTitle?: string;
+      }>;
+      memoryProducts?: Array<{
+        id: string;
+        type?: string;
+        title?: string;
+      }>;
+    };
+
+    if (!order && storeWithMemory.memoryOrders) {
+      const mOrder = storeWithMemory.memoryOrders.find((o) => o.id === orderId);
+      if (mOrder) {
+        userId = mOrder.userId;
+        orderNumber = mOrder.orderNumber;
+        if (
+          mOrder.productType === "wallet_topup" ||
+          mOrder.productTitle === "شارژ کیف پول"
+        ) {
+          isWalletTopup = true;
+        }
+        const mProd = storeWithMemory.memoryProducts?.find(
+          (p) => p.id === mOrder.productId,
+        );
+        if (mProd) {
+          product = mProd as unknown as typeof product;
+          if (mProd.type === "wallet_topup") {
+            isWalletTopup = true;
+          }
+        }
+      }
+    }
+
+    return { orderId, order, product, userId, orderNumber, isWalletTopup };
+  }
+
+  private async creditWalletTopupOrThrow(params: {
+    adminId: string;
+    paymentId: string;
+    orderId: ReturnType<typeof asOrderId>;
+    orderNumber?: string;
+    userId: string;
+    amount: number;
+    isRetry: boolean;
+  }): Promise<{ isDuplicate: boolean }> {
+    if (!this.walletService) {
+      throw new DomainError(
+        "service_unavailable",
+        "سرویس کیف پول برای شارژ این پرداخت در دسترس نیست.",
+      );
+    }
+
+    try {
+      const creditResult = await this.walletService.credit({
+        userId: asUserId(params.userId as UUID),
+        amount: params.amount,
+        source: "wallet_topup",
+        referenceType: "order",
+        referenceId: params.orderId,
+        idempotencyKey: `wallet-topup:payment:${params.paymentId}`,
+        metadata: {
+          paymentId: params.paymentId,
+          orderId: params.orderId,
+          orderNumber: params.orderNumber,
+          approvedBy: params.adminId,
+          approvedAt: new Date().toISOString(),
+        },
+      });
+      return { isDuplicate: creditResult.isDuplicate };
+    } catch (creditErr) {
+      process.stderr.write(
+        `[ADMIN] Wallet top-up credit failed for payment ${params.paymentId}, order ${params.orderId}: ${String(creditErr)}\n`,
+      );
+      throw new DomainError(
+        "internal_error",
+        params.isRetry
+          ? "پرداخت قبلاً تأیید شده است، اما شارژ کیف پول با خطا مواجه شد. لطفاً مجدداً تلاش کنید."
+          : "پرداخت تأیید شد، اما شارژ کیف پول با خطا مواجه شد. لطفاً برای تکمیل شارژ مجدداً تأیید را اجرا کنید.",
+      );
+    }
+  }
+
   async approvePayment(
     adminId: string,
     paymentId: string,
@@ -393,49 +513,94 @@ export class AdminService {
 
     if (result.success && result.payment) {
       const isAlreadyApproved = result.message === "پرداخت قبلاً تأیید شده است.";
+      const context = await this.resolveApprovePaymentContext(result.payment);
+      const { orderId, order, product, userId, orderNumber, isWalletTopup } = context;
+
       if (isAlreadyApproved) {
-        return result;
-      }
+        // Safe idempotent recovery on retry:
+        // 1. Complete missing wallet top-up principal credit (idempotencyKey guarantees zero double-credit).
+        if (isWalletTopup && this.walletService && userId) {
+          const creditResult = await this.creditWalletTopupOrThrow({
+            adminId,
+            paymentId,
+            orderId,
+            orderNumber,
+            userId,
+            amount: result.payment.amount,
+            isRetry: true,
+          });
 
-      try {
-        const orderId = asOrderId(result.payment.orderId as UUID);
-        const order = this.commerceStore
-          ? await this.commerceStore.findOrderById(orderId)
-          : null;
-
-        let product = order && this.commerceStore
-          ? await this.commerceStore.findProductById(order.productId)
-          : null;
-        let userId = result.payment.userId;
-        let orderNumber = result.payment.orderNumber;
-        let isWalletTopup =
-          product?.type === "wallet_topup" ||
-          result.payment.productTitle === "شارژ کیف پول" ||
-          result.payment.productType === "wallet_topup" ||
-          (order?.metadata as any)?.type === "wallet_topup";
-
-        if (!order && (this.store as any).memoryOrders) {
-          const mOrder = (this.store as any).memoryOrders.find(
-            (o: any) => o.id === orderId,
-          );
-          if (mOrder) {
-            userId = mOrder.userId;
-            orderNumber = mOrder.orderNumber;
-            if (mOrder.productType === "wallet_topup" || mOrder.productTitle === "شارژ کیف پول") {
-              isWalletTopup = true;
-            }
-            const mProd = (this.store as any).memoryProducts?.find(
-              (p: any) => p.id === mOrder.productId,
-            );
-            if (mProd) {
-              product = mProd;
-              if (mProd.type === "wallet_topup") {
-                isWalletTopup = true;
-              }
+          if (!creditResult.isDuplicate && this.notificationService) {
+            try {
+              await this.notificationService.notifyWalletTopupApproved(
+                asUserId(userId as UUID),
+                {
+                  paymentId,
+                  amount: result.payment.amount,
+                  orderId,
+                },
+              );
+            } catch (notifErr) {
+              process.stderr.write(
+                `[ADMIN] Failed to notify wallet top-up recovery for payment ${paymentId}: ${String(notifErr)}\n`,
+              );
             }
           }
         }
 
+        // 2. Safely retry idempotent promotion/cashback finalization if a prior approval
+        //    committed payment status but failed before completing cashback issuance.
+        //    Never emits duplicate approval audits.
+        if (this.promotionService) {
+          await this.promotionService.finalizePromotionForPaidOrder(orderId, paymentId);
+        } else if ((this.store as any).memoryPromotionRedemptions) {
+          const red = (this.store as any).memoryPromotionRedemptions.find(
+            (r: any) => r.orderId === orderId && r.status === "pending",
+          );
+          if (red) {
+            if (red.benefitType === "fixed_cashback" || red.benefitType === "percentage_cashback") {
+              const cashback = Number(red.cashbackAmount || 0);
+              const targetUserId = result.payment.userId;
+              if (cashback > 0 && this.walletService && targetUserId) {
+                await this.walletService.credit({
+                  userId: asUserId(targetUserId as any),
+                  amount: cashback,
+                  source: "promotion_cashback",
+                  referenceType: "order",
+                  referenceId: orderId,
+                  idempotencyKey: `cashback:redemption:${red.id}`,
+                  metadata: {
+                    promotionId: red.promotionId,
+                    redemptionId: red.id,
+                    orderId,
+                    paymentId,
+                    cashbackAmount: cashback,
+                  },
+                });
+              }
+            }
+            red.status = "completed";
+            red.completedAt = new Date().toISOString();
+          }
+        }
+        return result;
+      }
+
+      // Initial approval path:
+      // Credit wallet top-up FIRST and NEVER silently swallow failures.
+      if (isWalletTopup) {
+        await this.creditWalletTopupOrThrow({
+          adminId,
+          paymentId,
+          orderId,
+          orderNumber,
+          userId,
+          amount: result.payment.amount,
+          isRetry: false,
+        });
+      }
+
+      try {
         if (product && product.type === "subscription" && this.commerceStore && order) {
           const subscriptions = await this.commerceStore.listSubscriptionsByUser(
             order.userId,
@@ -463,23 +628,6 @@ export class AdminService {
             });
           }
         } else if (isWalletTopup) {
-          if (this.walletService) {
-            await this.walletService.credit({
-              userId: asUserId(userId as any),
-              amount: result.payment.amount,
-              source: "wallet_topup",
-              referenceType: "order",
-              referenceId: orderId,
-              idempotencyKey: `wallet-topup:payment:${paymentId}`,
-              metadata: {
-                paymentId,
-                orderId,
-                orderNumber,
-                approvedBy: adminId,
-                approvedAt: new Date().toISOString(),
-              },
-            });
-          }
           if (this.notificationService && userId) {
             await this.notificationService.notifyWalletTopupApproved(
               asUserId(userId as any),
@@ -546,8 +694,8 @@ export class AdminService {
                   userId: asUserId(userId as any),
                   amount: cashback,
                   source: "promotion_cashback",
-                  referenceType: "promotion",
-                  referenceId: red.promotionId,
+                  referenceType: "order",
+                  referenceId: orderId,
                   idempotencyKey: `cashback:redemption:${red.id}`,
                   metadata: {
                     promotionId: red.promotionId,
@@ -594,8 +742,13 @@ export class AdminService {
             },
           ]);
         }
-      } catch {
-        // Handled silently to prevent blocking approval completion if wallet/notification fails
+      } catch (postApprovalErr) {
+        // Post-approval side effects (notifications, gift credit, cashback finalization)
+        // must not fail after payment approval and principal wallet credit have committed;
+        // errors are logged and idempotent promotion finalization is retried on re-approval.
+        process.stderr.write(
+          `[ADMIN] Post-approval step failed for payment ${paymentId}, order ${orderId}: ${String(postApprovalErr)}\n`,
+        );
       }
 
     }

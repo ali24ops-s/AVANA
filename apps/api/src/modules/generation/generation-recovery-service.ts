@@ -44,12 +44,14 @@ import { refundGenerationJobDebit } from "./generation-refund-helper.js";
 import type { DbClient } from "@avana/database/client";
 import {
   courses,
+  coursePublications,
   documents,
   generationJobs,
   generationChunks,
   generatedContents,
   documentChunks,
   documentGenerationProgress,
+  products,
   auditLogs,
 } from "@avana/database/schema";
 import { eq, and, isNull, sql, inArray, or, lt } from "drizzle-orm";
@@ -423,14 +425,43 @@ export class GenerationRecoveryService {
     let recoveredJobsCount = 0;
     let recoveredChunksCount = 0;
     let targetCourseStatus: CourseStatus = "draft";
+    let didRecoverCourseStatus = false;
+    let skippedCurrentStatus: CourseStatus | undefined;
 
     if (typeof this.db?.transaction === "function" || typeof this.db?.select === "function") {
       const executeTx =
         typeof this.db.transaction === "function"
           ? this.db.transaction.bind(this.db)
-          : async (fn: (tx: any) => Promise<any>) => fn(this.db);
+          : async (fn: (tx: typeof this.db) => Promise<void>) => fn(this.db);
 
-      await executeTx(async (tx: any) => {
+      await executeTx(async (tx) => {
+        // 0. Lock and re-read current course status inside the transaction before any mutation
+        const courseStatusQuery = tx
+          .select({ status: courses.status })
+          .from(courses)
+          .where(and(eq(courses.id, courseId), isNull(courses.deletedAt)))
+          .limit(1);
+
+        const lockableQuery = courseStatusQuery as {
+          for?: (mode: "update") => Promise<Array<{ status: string }>>;
+        };
+        const currentCourseRows =
+          typeof lockableQuery.for === "function"
+            ? await lockableQuery.for("update")
+            : await courseStatusQuery;
+
+        const currentDbStatus = currentCourseRows[0]?.status as CourseStatus | undefined;
+        if (!currentDbStatus) {
+          didRecoverCourseStatus = false;
+          skippedCurrentStatus = undefined;
+          return;
+        }
+        if (currentDbStatus !== "generating") {
+          didRecoverCourseStatus = false;
+          skippedCurrentStatus = currentDbStatus;
+          return;
+        }
+
         // 1. Mark stale chunks for this course / documents as failed
         if (typeof tx.update === "function") {
           const staleChunksRes = await tx
@@ -535,40 +566,88 @@ export class GenerationRecoveryService {
           }
         }
 
-        // 4. Check if course has any generated contents or materialization
-        const allCourseDrafts = await tx
-          .select({ id: generatedContents.id })
-          .from(generatedContents)
+        // 4. Preserve 'published' if the course has an active published snapshot or active catalog product
+        // Run queries sequentially on the shared transaction connection.
+        const publishedPublicationRows = await tx
+          .select({ id: coursePublications.id })
+          .from(coursePublications)
           .where(
             and(
-              eq(generatedContents.courseId, courseId),
-              isNull(generatedContents.deletedAt),
+              eq(coursePublications.courseId, courseId),
+              eq(coursePublications.status, "published"),
+              isNull(coursePublications.deletedAt),
             ),
           )
           .limit(1);
 
-        const hasOtherCourseMaterials =
-          allCourseDrafts.length > 0 ||
-          courseDocs.some(
-            (d: { status: string }) =>
-              d.status === "review_pending" || d.status === "ready",
-          );
+        const activeProductRows = await tx
+          .select({ id: products.id })
+          .from(products)
+          .where(
+            and(
+              eq(products.targetType, "course"),
+              eq(products.targetId, courseId),
+              eq(products.active, true),
+              isNull(products.deletedAt),
+            ),
+          )
+          .limit(1);
 
-        targetCourseStatus = hasOtherCourseMaterials ? "review" : "draft";
+        const wasPreviouslyPublished =
+          publishedPublicationRows.length > 0 || activeProductRows.length > 0;
 
-        // 5. Update course status
+        if (wasPreviouslyPublished) {
+          targetCourseStatus = "published";
+        } else {
+          // Check if course has any generated contents or materialization
+          const allCourseDrafts = await tx
+            .select({ id: generatedContents.id })
+            .from(generatedContents)
+            .where(
+              and(
+                eq(generatedContents.courseId, courseId),
+                isNull(generatedContents.deletedAt),
+              ),
+            )
+            .limit(1);
+
+          const hasOtherCourseMaterials =
+            allCourseDrafts.length > 0 ||
+            courseDocs.some(
+              (d: { status: string }) =>
+                d.status === "review_pending" || d.status === "ready",
+            );
+
+          targetCourseStatus = hasOtherCourseMaterials ? "review" : "draft";
+        }
+
+        // 5. Update course status only while still in 'generating' and verify row was actually updated
         if (typeof tx.update === "function") {
-          await tx
+          const updatedCourseRows = await tx
             .update(courses)
             .set({
               status: targetCourseStatus,
               updatedAt: now,
             })
-            .where(eq(courses.id, courseId));
+            .where(and(eq(courses.id, courseId), eq(courses.status, "generating")))
+            .returning({ id: courses.id, status: courses.status });
+
+          if (!Array.isArray(updatedCourseRows) || updatedCourseRows.length === 0) {
+            const afterCourseRows = await tx
+              .select({ status: courses.status })
+              .from(courses)
+              .where(and(eq(courses.id, courseId), isNull(courses.deletedAt)))
+              .limit(1);
+            didRecoverCourseStatus = false;
+            skippedCurrentStatus = afterCourseRows[0]?.status as CourseStatus | undefined;
+            return;
+          }
+
+          didRecoverCourseStatus = true;
         }
 
-        // 6. Record Audit Log
-        if (typeof tx.insert === "function") {
+        // 6. Record Audit Log only after the expected transition actually occurred
+        if (didRecoverCourseStatus && typeof tx.insert === "function") {
           await tx.insert(auditLogs).values({
             actorId,
             organizationId: orgId,
@@ -578,7 +657,7 @@ export class GenerationRecoveryService {
             details: {
               courseId,
               courseName: course.name,
-              previousStatus: "generating",
+              previousStatus: currentDbStatus,
               newStatus: targetCourseStatus,
               recoveredDocumentsCount,
               recoveredJobsCount,
@@ -653,19 +732,36 @@ export class GenerationRecoveryService {
         }
       }
 
-      let hasMaterials = false;
-      if (this.generatedContentStore) {
-        const courseDrafts = await this.generatedContentStore.listByCourse(courseId, orgId);
-        hasMaterials = courseDrafts.some((cd) => !cd.deletedAt && cd.status !== "rejected");
+      const latestCourse = await this.courseStore.findById(courseId);
+      if (latestCourse && latestCourse.status !== "generating") {
+        didRecoverCourseStatus = false;
+        skippedCurrentStatus = latestCourse.status as CourseStatus;
+      } else {
+        let hasMaterials = false;
+        if (this.generatedContentStore) {
+          const courseDrafts = await this.generatedContentStore.listByCourse(courseId, orgId);
+          hasMaterials = courseDrafts.some((cd) => !cd.deletedAt && cd.status !== "rejected");
+        }
+        targetCourseStatus = hasMaterials ? "review" : "draft";
+
+        course.status = targetCourseStatus;
+        course.updatedAt = nowIso;
+        if (this.courseStore.update) {
+          await this.courseStore.update(course);
+        }
+        didRecoverCourseStatus = true;
       }
-      targetCourseStatus = hasMaterials ? "review" : "draft";
     }
 
-    // In-memory store sync if store update method exists
-    course.status = targetCourseStatus;
-    course.updatedAt = nowIso;
-    if (this.courseStore.update) {
-      await this.courseStore.update(course);
+    if (!didRecoverCourseStatus) {
+      return {
+        courseId,
+        recovered: false,
+        currentStatus: skippedCurrentStatus,
+        reason: skippedCurrentStatus
+          ? `دوره در وضعیت generating نیست (وضعیت فعلی: ${skippedCurrentStatus}).`
+          : "دوره یافت نشد یا وضعیت آن هم‌زمان تغییر کرده است.",
+      };
     }
 
     return {

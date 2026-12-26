@@ -36,6 +36,7 @@ import {
   courseReleases,
   feedbacks,
   courseSlugRedirects,
+  protectedPackLicenses,
 } from "@avana/database/schema";
 import { DrizzleErrorStore } from "../../observability/drizzle-error-store.js";
 import type { ErrorMonitoringStore } from "../../observability/error-monitoring-store.js";
@@ -2458,6 +2459,20 @@ export class DrizzleAdminStore implements AdminStore {
         );
       }
 
+      // Check Protected Pack License ownership (ON DELETE RESTRICT)
+      const [ownedProtectedPackLicense] = await tx
+        .select({ id: protectedPackLicenses.id })
+        .from(protectedPackLicenses)
+        .where(eq(protectedPackLicenses.ownerUserId, targetUserId))
+        .limit(1);
+
+      if (ownedProtectedPackLicense) {
+        throw new DomainError(
+          "conflict",
+          "کاربر مالک یک یا چند لایسنس بسته محافظت‌شده است و امکان حذف حساب آن وجود ندارد.",
+        );
+      }
+
       // 1. Detach non-cascading FK references to users.id
       // Anonymize actor in audit logs to preserve historical audit logs without breaking FK constraint
       await tx
@@ -2694,11 +2709,16 @@ export class DrizzleAdminStore implements AdminStore {
         .where(and(eq(payments.status, "paid"), eq(products.type, "content_pack")))
         .then((res) => Number(res[0]?.total ?? 0)),
 
-      // Successful Orders
+      // Successful Paid Orders (exclude 100%-coupon free orders)
       this.db
         .select({ count: count() })
         .from(orders)
-        .where(eq(orders.status, "paid"))
+        .where(
+          and(
+            eq(orders.status, "paid"),
+            sql`COALESCE(${orders.metadata}->>'method', '') <> 'coupon_free'`,
+          ),
+        )
         .then((res) => Number(res[0]?.count ?? 0)),
 
       // Pending Orders
@@ -4061,7 +4081,8 @@ export class DrizzleAdminStore implements AdminStore {
     }
 
     return this.db.transaction(async (tx) => {
-      // 1. Update payment to admin_approved
+      // 1. Atomically transition payment from pending_admin_review -> admin_approved.
+      //    Guarantees only one concurrent approval request performs the transition and audit log.
       const [updatedPayment] = await tx
         .update(payments)
         .set({
@@ -4070,8 +4091,77 @@ export class DrizzleAdminStore implements AdminStore {
           reviewedBy: adminId,
           updatedAt: now,
         })
-        .where(eq(payments.id, paymentId))
+        .where(
+          and(
+            eq(payments.id, paymentId),
+            eq(payments.status, "pending_admin_review"),
+          ),
+        )
         .returning();
+
+      if (!updatedPayment) {
+        const [latestPayment] = await tx
+          .select()
+          .from(payments)
+          .where(eq(payments.id, paymentId))
+          .limit(1);
+
+        if (!latestPayment) {
+          throw new Error("not_found");
+        }
+
+        if (
+          latestPayment.status === "admin_approved" ||
+          latestPayment.status === "paid"
+        ) {
+          return {
+            success: true,
+            payment: {
+              id: latestPayment.id,
+              orderId: record.order.id,
+              orderNumber: record.order.orderNumber,
+              userId: record.user.id,
+              userName: record.user.name || undefined,
+              userEmail: record.user.email,
+              productTitle: record.product.title,
+              amount: latestPayment.amount,
+              currency: latestPayment.currency,
+              gateway: latestPayment.gateway,
+              authority: latestPayment.authority,
+              transactionId: latestPayment.transactionId,
+              status: latestPayment.status,
+              trackingNumber: latestPayment.trackingNumber ?? null,
+              sourceCardLast4: latestPayment.sourceCardLast4 ?? null,
+              payerName: latestPayment.payerName ?? null,
+              receiptUrl: latestPayment.receiptUrl ?? null,
+              initialValidationResult:
+                (latestPayment.initialValidationResult as Record<
+                  string,
+                  unknown
+                >) ?? null,
+              rejectionReason: latestPayment.rejectionReason ?? null,
+              reviewedAt: latestPayment.reviewedAt
+                ? latestPayment.reviewedAt.toISOString()
+                : null,
+              reviewedBy: latestPayment.reviewedBy ?? null,
+              paidAt: latestPayment.paidAt
+                ? latestPayment.paidAt.toISOString()
+                : null,
+              createdAt: latestPayment.createdAt.toISOString(),
+            },
+            message: "پرداخت قبلاً تأیید شده است.",
+          };
+        }
+
+        if (
+          latestPayment.status === "admin_rejected" ||
+          latestPayment.status === "cancelled"
+        ) {
+          throw new Error("payment_already_rejected");
+        }
+
+        throw new Error("invalid_payment_status");
+      }
 
       // 2. Update order to paid
       await tx
@@ -4795,6 +4885,11 @@ export class DrizzleAdminStore implements AdminStore {
       benefitValue: p.benefitValue,
       maxDiscountAmount: p.maxDiscountAmount ?? null,
       minOrderAmount: p.minOrderAmount ?? null,
+      maxEligibleAmount: p.maxEligibleAmount ?? null,
+      perUserCashbackLimit: p.perUserCashbackLimit ?? null,
+      totalCashbackBudget: p.totalCashbackBudget ?? null,
+      triggerType: p.triggerType ?? "coupon",
+      priority: p.priority ?? 0,
       totalUsageLimit: p.totalUsageLimit ?? null,
       perUserUsageLimit: p.perUserUsageLimit ?? null,
       active: p.active,

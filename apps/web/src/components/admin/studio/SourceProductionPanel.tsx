@@ -1,4 +1,4 @@
-import { useState, useEffect, useMemo } from "react";
+import { useState, useEffect, useMemo, useRef } from "react";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import {
   FileText,
@@ -10,9 +10,14 @@ import {
   Trash2,
   UploadCloud,
   ChevronLeft,
+  Package,
   X,
 } from "lucide-react";
-import { createApiClient, getApiBaseUrl } from "../../../lib/api/client.js";
+import {
+  createApiClient,
+  generateUUID,
+  getApiBaseUrl,
+} from "../../../lib/api/client.js";
 import { createDocumentsApi } from "../../../lib/api/documents.js";
 import { createGenerationApi, type DocumentContentStatusResponse } from "../../../lib/api/generation.js";
 import type { OfficialCourse } from "../../../lib/api/admin.js";
@@ -26,9 +31,16 @@ import {
 } from "../../documents/DocumentStatusCard.js";
 import { GenerateContentModal } from "../../documents/GenerateContentModal.js";
 import { PurgeGeneratedContentModal } from "./PurgeGeneratedContentModal.js";
+import {
+  AvanaPackExportModal,
+  type AvanaPackExportMode,
+  type AvanaPackSectionKey,
+  type AvanaPackSectionOption,
+} from "./AvanaPackExportModal.js";
 import type { DocumentResource, DocumentStatus } from "@avana/contracts";
 import { formatPersianOf, toPersianDigits } from "@avana/domain";
 import { getUserFriendlyErrorMessage } from "../../../lib/api/error-mapper.js";
+import { downloadBlob, sanitizeFilename } from "../../mindmap/export/mindMapExportUtils.js";
 
 export interface SourceProductionPanelProps {
   course: OfficialCourse;
@@ -616,6 +628,164 @@ function SourceDocumentCard({
 
   const isBusyGenerating = isGenerating || isCourseGenerating;
 
+  const packSectionOptions = useMemo<AvanaPackSectionOption[]>(
+    () => [
+      {
+        key: "lesson",
+        label: "درسنامه",
+        description: "متن کامل درسنامه و مفاهیم کلیدی فصل",
+        ready: Boolean(contentStatus?.lesson?.generated),
+      },
+      {
+        key: "flashcard",
+        label: "فلش‌کارت",
+        description: "کارت‌های مرور سریع برای تثبیت نکات مهم",
+        ready: Boolean(contentStatus?.flashcards?.generated),
+      },
+      {
+        key: "quiz",
+        label: "آزمون",
+        description: "سؤالات ارزیابی و سنجش یادگیری",
+        ready: Boolean(contentStatus?.exam?.generated),
+      },
+      {
+        key: "review_summary",
+        label: "خلاصه مرور",
+        description: "جمع‌بندی فشرده برای مرور پیش از آزمون",
+        ready: Boolean(contentStatus?.review_summary?.generated),
+      },
+      {
+        key: "mind_map",
+        label: "نقشه ذهنی",
+        description: "ساختار درختی و ارتباط مفهومی مباحث",
+        ready: Boolean(contentStatus?.mind_map?.generated),
+      },
+    ],
+    [contentStatus],
+  );
+  const readyPackKeys = useMemo(
+    () => packSectionOptions.filter((o) => o.ready).map((o) => o.key),
+    [packSectionOptions],
+  );
+  const readyPackKeysSignature = readyPackKeys.join(",");
+  const hasAnyReadyOutput = readyPackKeys.length > 0;
+
+  const [isPackModalOpen, setIsPackModalOpen] = useState(false);
+  const [selectedPackTypes, setSelectedPackTypes] = useState<AvanaPackSectionKey[]>([]);
+  const [packExportMode, setPackExportMode] = useState<AvanaPackExportMode>("standard");
+  const [packClaimMode, setPackClaimMode] = useState<"assigned" | "first_claim">("first_claim");
+  const [packOwnerUserId, setPackOwnerUserId] = useState("");
+  const [packPassword, setPackPassword] = useState("");
+  const [packConfirmPassword, setPackConfirmPassword] = useState("");
+  const [isExportingPack, setIsExportingPack] = useState(false);
+  const isExportingPackRef = useRef(false);
+  const protectedIdempotencyKeyRef = useRef<string | null>(null);
+  const [packExportError, setPackExportError] = useState<string | null>(null);
+
+  useEffect(() => {
+    setSelectedPackTypes(readyPackKeys);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [readyPackKeysSignature]);
+
+  const togglePackType = (key: AvanaPackSectionKey) => {
+    const option = packSectionOptions.find((o) => o.key === key);
+    if (!option?.ready) return;
+    protectedIdempotencyKeyRef.current = null;
+    setSelectedPackTypes((prev) =>
+      prev.includes(key) ? prev.filter((k) => k !== key) : [...prev, key],
+    );
+  };
+
+  const selectAllReadyPackTypes = () => {
+    protectedIdempotencyKeyRef.current = null;
+    setSelectedPackTypes(readyPackKeys);
+  };
+
+  const resetPackModalSensitiveState = () => {
+    setPackPassword("");
+    setPackConfirmPassword("");
+    setPackOwnerUserId("");
+    setPackClaimMode("first_claim");
+    setPackExportError(null);
+    protectedIdempotencyKeyRef.current = null;
+  };
+
+  const handleExportAvanaPack = async () => {
+    if (
+      isExportingPackRef.current ||
+      isExportingPack ||
+      !hasAnyReadyOutput ||
+      selectedPackTypes.length === 0
+    ) {
+      return;
+    }
+    if (packExportMode === "protected" && packClaimMode === "first_claim") {
+      if (packPassword.length < 8) {
+        setPackExportError("رمز عبور بسته محافظت‌شده باید حداقل ۸ کاراکتر باشد.");
+        return;
+      }
+      if (packPassword !== packConfirmPassword) {
+        setPackExportError("رمز عبور و تکرار آن یکسان نیستند.");
+        return;
+      }
+    }
+
+    isExportingPackRef.current = true;
+    setPackExportError(null);
+    setIsExportingPack(true);
+    try {
+      const baseName = doc.original_name.replace(/\.[^.]+$/, "");
+      if (packExportMode === "protected") {
+        if (!protectedIdempotencyKeyRef.current) {
+          protectedIdempotencyKeyRef.current = generateUUID();
+        }
+        const result = await genApi.exportProtectedAvanaPack(
+          organizationId,
+          doc.id,
+          {
+            courseId,
+            types: selectedPackTypes,
+            ...(packClaimMode === "first_claim" ? { password: packPassword } : {}),
+            claimMode: packClaimMode,
+            ...(packClaimMode === "assigned" && packOwnerUserId.trim()
+              ? { ownerUserId: packOwnerUserId.trim() }
+              : {}),
+            idempotencyKey: protectedIdempotencyKeyRef.current,
+          },
+        );
+        const fallbackName = sanitizeFilename(
+          `${baseName}-protected`,
+          "avana-pack-protected.html",
+          "avana-pack-protected",
+        );
+        downloadBlob(result.blob, result.filename || fallbackName);
+        resetPackModalSensitiveState();
+        setIsPackModalOpen(false);
+      } else {
+        const result = await genApi.exportAvanaPack(
+          organizationId,
+          doc.id,
+          courseId,
+          selectedPackTypes,
+        );
+        const fallbackName = sanitizeFilename(
+          baseName,
+          "avana-pack.html",
+          "avana-pack",
+        );
+        downloadBlob(result.blob, result.filename || fallbackName);
+        setIsPackModalOpen(false);
+      }
+    } catch (err: unknown) {
+      setPackExportError(
+        getUserFriendlyErrorMessage(err, "خطا در آماده‌سازی بسته آموزشی آوانا رخ داد."),
+      );
+    } finally {
+      isExportingPackRef.current = false;
+      setIsExportingPack(false);
+    }
+  };
+
   return (
     <div className="bg-[var(--color-surface)] rounded-2xl border border-[var(--color-border)] p-4 sm:p-5 space-y-4 hover:border-[var(--color-border-hover,var(--color-border))] transition-all shadow-sm">
       <div className="flex items-start justify-between gap-4">
@@ -747,37 +917,7 @@ function SourceDocumentCard({
           )}
         </div>
 
-        <div className="flex items-center gap-2">
-          {/* Delete Generated Content Action Button */}
-          {hasAnyGenerated && canPurge && (
-            <div className="relative group">
-              <button
-                type="button"
-                onClick={() => onOpenPurgeConfirm(doc)}
-                disabled={Boolean(isBusyGenerating || isPurging)}
-                className="px-3 sm:px-4 py-2.5 rounded-xl border border-rose-500/25 bg-rose-500/10 hover:bg-rose-500/20 active:bg-rose-500/25 text-rose-700 dark:text-rose-300 text-xs font-bold flex items-center gap-1.5 transition-colors disabled:opacity-40 disabled:cursor-not-allowed shadow-sm"
-                title={
-                  isBusyGenerating
-                    ? "تا پایان تولید محتوا امکان حذف وجود ندارد."
-                    : "حذف محتوای تولیدشده از این فایل"
-                }
-                aria-label="حذف محتوا"
-              >
-                {isPurging ? (
-                  <Loader2 className="w-3.5 h-3.5 animate-spin" />
-                ) : (
-                  <Trash2 className="w-3.5 h-3.5" />
-                )}
-                <span>حذف محتوا</span>
-              </button>
-              {isBusyGenerating && (
-                <div className="absolute bottom-full right-0 mb-1.5 hidden group-hover:block z-10 whitespace-nowrap bg-neutral-900 text-white text-[10px] px-2.5 py-1 rounded-md shadow-lg pointer-events-none">
-                  تا پایان تولید محتوا امکان حذف وجود ندارد.
-                </div>
-              )}
-            </div>
-          )}
-
+        <div className="flex flex-wrap items-center justify-end gap-2">
           {isWaiting && (
             doc.status === "pending_extraction" ? (
               <span className="inline-flex items-center gap-1.5 text-xs font-medium text-[var(--color-text-muted)]">
@@ -854,24 +994,123 @@ function SourceDocumentCard({
             </button>
           )}
 
+          {/* 1. Review Action */}
           {hasReviewableContent && onNavigateToReview && (
-            <div className="flex items-center gap-2">
+            <button
+              type="button"
+              onClick={onNavigateToReview}
+              className={`px-3.5 sm:px-4 py-2.5 rounded-xl text-xs font-bold flex items-center gap-1.5 transition-all shadow-sm ${
+                isAllGenerated
+                  ? "bg-[var(--color-primary-default)] hover:bg-[var(--color-primary-hover)] text-white"
+                  : "bg-[var(--color-surface-warm)] hover:bg-[var(--color-border)] text-[var(--color-text)] border border-[var(--color-border)]"
+              }`}
+            >
+              <span>مشاهده در بازبینی</span>
+              <ChevronLeft className="w-3.5 h-3.5" />
+            </button>
+          )}
+
+          {/* 2. AVANA Pack Action (fixed spot in action row) */}
+          <button
+            type="button"
+            onClick={() => {
+              setPackExportError(null);
+              setIsPackModalOpen(true);
+            }}
+            disabled={isDeleting || isPurging}
+            data-testid="avana-pack-export-button"
+            title="ساخت بسته آموزشی AVANA Pack"
+            className="px-3.5 sm:px-4 py-2.5 rounded-xl border border-[var(--color-primary-default)]/35 bg-[var(--color-primary-default)]/8 hover:bg-[var(--color-primary-default)]/15 active:bg-[var(--color-primary-default)]/20 text-[var(--color-primary-default)] text-xs font-bold flex items-center gap-1.5 transition-colors disabled:opacity-40 disabled:cursor-not-allowed shadow-sm"
+          >
+            <Package className="w-3.5 h-3.5 shrink-0" />
+            <span>AVANA Pack</span>
+          </button>
+
+          {/* 3. Delete Generated Content Action Button */}
+          {hasAnyGenerated && canPurge && (
+            <div className="relative group">
               <button
                 type="button"
-                onClick={onNavigateToReview}
-                className={`px-4 py-2.5 rounded-xl text-xs font-bold flex items-center gap-1.5 transition-all shadow-sm ${
-                  isAllGenerated
-                    ? "bg-[var(--color-primary-default)] hover:bg-[var(--color-primary-hover)] text-white"
-                    : "bg-[var(--color-surface-warm)] hover:bg-[var(--color-border)] text-[var(--color-text)] border border-[var(--color-border)]"
-                }`}
+                onClick={() => onOpenPurgeConfirm(doc)}
+                disabled={Boolean(isBusyGenerating || isPurging)}
+                className="px-3 sm:px-4 py-2.5 rounded-xl border border-rose-500/25 bg-rose-500/10 hover:bg-rose-500/20 active:bg-rose-500/25 text-rose-700 dark:text-rose-300 text-xs font-bold flex items-center gap-1.5 transition-colors disabled:opacity-40 disabled:cursor-not-allowed shadow-sm"
+                title={
+                  isBusyGenerating
+                    ? "تا پایان تولید محتوا امکان حذف وجود ندارد."
+                    : "حذف محتوای تولیدشده از این فایل"
+                }
+                aria-label="حذف محتوا"
               >
-                <span>مشاهده در بازبینی</span>
-                <ChevronLeft className="w-3.5 h-3.5" />
+                {isPurging ? (
+                  <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                ) : (
+                  <Trash2 className="w-3.5 h-3.5" />
+                )}
+                <span>حذف محتوا</span>
               </button>
+              {isBusyGenerating && (
+                <div className="absolute bottom-full right-0 mb-1.5 hidden group-hover:block z-10 whitespace-nowrap bg-neutral-900 text-white text-[10px] px-2.5 py-1 rounded-md shadow-lg pointer-events-none">
+                  تا پایان تولید محتوا امکان حذف وجود ندارد.
+                </div>
+              )}
             </div>
           )}
         </div>
       </div>
+
+      <AvanaPackExportModal
+        isOpen={isPackModalOpen}
+        onClose={() => {
+          if (!isExportingPack) {
+            resetPackModalSensitiveState();
+            setIsPackModalOpen(false);
+          }
+        }}
+        documentName={doc.original_name}
+        options={packSectionOptions}
+        selectedTypes={selectedPackTypes}
+        onToggleType={togglePackType}
+        onSelectAllReady={selectAllReadyPackTypes}
+        onConfirmExport={() => void handleExportAvanaPack()}
+        isLoadingStatus={contentStatusQuery.isLoading}
+        isStatusError={contentStatusQuery.isError}
+        statusErrorMessage={
+          contentStatusQuery.isError
+            ? getUserFriendlyErrorMessage(
+                contentStatusQuery.error,
+                "خطا در دریافت وضعیت محتوای آماده. لطفاً دوباره تلاش کنید.",
+              )
+            : null
+        }
+        onRetryStatus={() => void contentStatusQuery.refetch()}
+        isExporting={isExportingPack}
+        exportError={packExportError}
+        exportMode={packExportMode}
+        onChangeExportMode={(mode) => {
+          setPackExportMode(mode);
+          resetPackModalSensitiveState();
+        }}
+        password={packPassword}
+        onChangePassword={(val) => {
+          protectedIdempotencyKeyRef.current = null;
+          setPackPassword(val);
+        }}
+        confirmPassword={packConfirmPassword}
+        onChangeConfirmPassword={(val) => {
+          protectedIdempotencyKeyRef.current = null;
+          setPackConfirmPassword(val);
+        }}
+        claimMode={packClaimMode}
+        onChangeClaimMode={(mode) => {
+          protectedIdempotencyKeyRef.current = null;
+          setPackClaimMode(mode);
+        }}
+        ownerUserId={packOwnerUserId}
+        onChangeOwnerUserId={(val) => {
+          protectedIdempotencyKeyRef.current = null;
+          setPackOwnerUserId(val);
+        }}
+      />
     </div>
   );
 }

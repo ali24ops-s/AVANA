@@ -419,16 +419,24 @@ export class InMemoryCourseStore implements CourseStore {
     for (const c of this.courses.values()) {
       if (!enrolledIds.has(c.id) || c.deletedAt !== null) continue;
       const isPublic = await this.isCoursePublicApproved(c);
+      const isPublishedSystemCourse =
+        Boolean(systemOrganizationId) &&
+        c.organizationId === systemOrganizationId &&
+        (c.status ?? "published") === "published";
       const isMatch =
         !organizationId ||
         c.organizationId === organizationId ||
-        (systemOrganizationId && c.organizationId === systemOrganizationId) ||
+        isPublishedSystemCourse ||
         isPublic;
       if (isMatch) {
         list.push(this.enrichWithUserExam(c, userId));
       }
     }
     return list;
+  }
+
+  async listUserCourseIds(userId: UserId): Promise<CourseId[]> {
+    return Array.from(this.userCourses.get(userId) ?? []);
   }
 
   async addUserCourse(

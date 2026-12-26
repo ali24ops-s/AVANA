@@ -125,7 +125,7 @@ describe("GeminiModelGateway Unit Tests", () => {
     });
 
     await expect(gateway.complete(makeRequest())).rejects.toThrowError(
-      /Gemini API request failed/i,
+      /درخواست ارسالی به سرویس هوش مصنوعی معتبر نیست/,
     );
 
     try {
@@ -134,7 +134,7 @@ describe("GeminiModelGateway Unit Tests", () => {
       expect(err).toBeInstanceOf(DomainError);
       const msg = (err as Error).message;
       expect(msg).not.toContain(FAKE_API_KEY);
-      expect(msg).toContain("[REDACTED]");
+      expect(msg).not.toContain("AIza");
     }
   });
 
@@ -161,7 +161,7 @@ describe("GeminiModelGateway Unit Tests", () => {
     });
 
     const result = await gateway.complete(makeRequest());
-    expect(result.model).toBe("gemini-2.5-flash");
+    expect(result.model).toBe("gemini-3.5-flash-lite");
     expect(usedKeys).toContain(FAKE_API_KEY);
     expect(usedKeys).toContain(FAKE_API_KEY_2);
   });
@@ -189,7 +189,7 @@ describe("GeminiModelGateway Unit Tests", () => {
     });
 
     const result = await gateway.complete(makeRequest());
-    expect(result.model).toBe("gemini-2.5-flash");
+    expect(result.model).toBe("gemini-3.5-flash-lite");
     expect(usedKeys).toEqual([FAKE_API_KEY, FAKE_API_KEY_2]);
   });
 
@@ -216,7 +216,7 @@ describe("GeminiModelGateway Unit Tests", () => {
     });
 
     const result = await gateway.complete(makeRequest());
-    expect(result.model).toBe("gemini-2.5-flash");
+    expect(result.model).toBe("gemini-3.5-flash-lite");
     expect(usedKeys).toEqual([FAKE_API_KEY, FAKE_API_KEY_2]);
   });
 
@@ -235,7 +235,7 @@ describe("GeminiModelGateway Unit Tests", () => {
       fetchFn: mockFetch as unknown as typeof fetch,
     });
 
-    await expect(gateway.complete(makeRequest())).rejects.toThrowError(/Gemini API request failed/i);
+    await expect(gateway.complete(makeRequest())).rejects.toThrowError(/درخواست ارسالی به سرویس هوش مصنوعی معتبر نیست/);
     expect(callCount).toBe(1); // Exactly 1 call, no failover to key 2
   });
 
@@ -265,7 +265,7 @@ describe("GeminiModelGateway Unit Tests", () => {
     });
 
     const result = await gateway.complete(makeRequest());
-    expect(result.model).toBe("gemini-2.5-flash");
+    expect(result.model).toBe("gemini-3.5-flash-lite");
     expect(attempts).toBe(2);
   });
 
@@ -292,21 +292,22 @@ describe("GeminiModelGateway Unit Tests", () => {
     await expect(gateway.complete(makeRequest())).rejects.toSatisfy((err: unknown) => {
       expect(err).toBeInstanceOf(DomainError);
       const domErr = err as DomainError;
-      expect(domErr.code).toBe("service_unavailable");
-      expect(domErr.message).toContain("service unavailable (HTTP 503)");
+      expect(domErr.code).toBe("AI_SERVICE_TEMPORARILY_UNAVAILABLE");
+      expect(domErr.message).not.toContain("HTTP 503");
       return true;
     });
   });
 
-  it("fails over on 503 from key-1 to key-2 and succeeds without marking key-1 as rate_limited", async () => {
-    const usedKeys: string[] = [];
+  it("falls back from Hydrogen to lower model on sustained 503 without marking key-1 as rate_limited", async () => {
+    const calledModels: string[] = [];
 
-    const mockFetch = vi.fn(async (_url: unknown, init?: RequestInit) => {
-      const headers = (init?.headers as Record<string, string>) || {};
-      const key = headers["x-goog-api-key"];
-      usedKeys.push(key);
+    const mockFetch = vi.fn(async (url: unknown) => {
+      const urlStr = String(url);
+      const match = urlStr.match(/\/models\/([^:]+):generateContent/);
+      const model = match?.[1] ?? "unknown";
+      calledModels.push(model);
 
-      if (key === FAKE_API_KEY) {
+      if (model === "gemini-4-hydrogen") {
         return new Response(
           JSON.stringify({
             error: {
@@ -327,17 +328,119 @@ describe("GeminiModelGateway Unit Tests", () => {
       sleepFn: () => Promise.resolve(),
     });
 
-    const result = await gateway.complete(makeRequest());
-    expect(result.model).toBe("gemini-2.5-flash");
-    expect(usedKeys).toContain(FAKE_API_KEY);
-    expect(usedKeys).toContain(FAKE_API_KEY_2);
+    const result = await gateway.complete({
+      ...makeRequest(),
+      routeKey: "generation.lesson",
+    });
+    expect(result.model).toBe("gemini-3.8-flash");
+    // 3 bounded attempts on Hydrogen (initial + 2 retries), then 1 successful call on Flash 3.8
+    expect(calledModels.filter((m) => m === "gemini-4-hydrogen")).toHaveLength(3);
+    expect(calledModels.filter((m) => m === "gemini-3.8-flash")).toHaveLength(1);
 
-    // Verify key-1 is NOT sidelined as rate_limited or quota_exhausted
+    // Verify key-1 is NOT sidelined as rate_limited or quota_exhausted due to model capacity 503
     const keyPool = (gateway as unknown as { keyPool: import("./gemini-key-pool.js").GeminiKeyPool }).keyPool;
     const summary = keyPool.getSlotsSummary();
     const key1Summary = summary.find((s) => s.id === "key-1");
     expect(key1Summary?.state).toBe("healthy");
     expect(key1Summary?.cooldownUntil).toBeNull();
+  });
+
+  it("throws AI_SERVICE_TEMPORARILY_UNAVAILABLE with bounded attempts when all fallback models return 503", async () => {
+    const calledModels: string[] = [];
+
+    const mockFetch = vi.fn(async (url: unknown) => {
+      const urlStr = String(url);
+      const match = urlStr.match(/\/models\/([^:]+):generateContent/);
+      calledModels.push(match?.[1] ?? "unknown");
+      return new Response(
+        JSON.stringify({
+          error: {
+            code: 503,
+            message: "The model is overloaded. Please try again later.",
+            status: "UNAVAILABLE",
+          },
+        }),
+        { status: 503, headers: { "Content-Type": "application/json" } },
+      );
+    });
+
+    const gateway = new GeminiModelGateway({
+      apiKeys: [FAKE_API_KEY, FAKE_API_KEY_2],
+      fetchFn: mockFetch as unknown as typeof fetch,
+      sleepFn: () => Promise.resolve(),
+    });
+
+    await expect(
+      gateway.complete({
+        ...makeRequest(),
+        routeKey: "generation.lesson",
+      }),
+    ).rejects.toSatisfy((err: unknown) => {
+      expect(err).toBeInstanceOf(DomainError);
+      expect((err as DomainError).code).toBe("AI_SERVICE_TEMPORARILY_UNAVAILABLE");
+      return true;
+    });
+
+    // Bounded retries: 3 attempts each on hydrogen, 3.8-flash, and 3.5-flash-lite = 9 total
+    expect(calledModels.filter((m) => m === "gemini-4-hydrogen")).toHaveLength(3);
+    expect(calledModels.filter((m) => m === "gemini-3.8-flash")).toHaveLength(3);
+    expect(calledModels.filter((m) => m === "gemini-3.5-flash-lite")).toHaveLength(3);
+  });
+
+  it("falls back from Hydrogen to lower model on sustained 503 in audio transcription (voice)", async () => {
+    const calledModels: string[] = [];
+
+    const mockFetch = vi.fn(async (url: unknown) => {
+      const urlStr = String(url);
+      if (urlStr.includes("/upload/v1beta/files")) {
+        return new Response(
+          JSON.stringify({
+            file: {
+              name: "files/audio-test-1",
+              uri: "https://generativelanguage.googleapis.com/v1beta/files/audio-test-1",
+            },
+          }),
+          { status: 200, headers: { "Content-Type": "application/json" } },
+        );
+      }
+      if (urlStr.includes("/v1beta/files/audio-test-1")) {
+        return new Response("", { status: 200 });
+      }
+      const match = urlStr.match(/\/models\/([^:]+):generateContent/);
+      const model = match?.[1] ?? "unknown";
+      calledModels.push(model);
+
+      if (model === "gemini-4-hydrogen") {
+        return new Response(
+          JSON.stringify({
+            error: {
+              code: 503,
+              message: "The model is overloaded. Please try again later.",
+              status: "UNAVAILABLE",
+            },
+          }),
+          { status: 503, headers: { "Content-Type": "application/json" } },
+        );
+      }
+      return makeSuccessResponse();
+    });
+
+    const gateway = new GeminiModelGateway({
+      apiKeys: [FAKE_API_KEY, FAKE_API_KEY_2],
+      fetchFn: mockFetch as unknown as typeof fetch,
+      sleepFn: () => Promise.resolve(),
+    });
+
+    const result = await gateway.transcribeAudio({
+      audioData: Buffer.from("fake-audio"),
+      mimeType: "audio/mpeg",
+      prompt: "Transcribe this audio",
+      correlationId: "voice-503-test",
+    });
+
+    expect(result.model).toBe("gemini-3.8-flash");
+    expect(calledModels.filter((m) => m === "gemini-4-hydrogen")).toHaveLength(3);
+    expect(calledModels.filter((m) => m === "gemini-3.8-flash")).toHaveLength(1);
   });
 
   it("throws service_unavailable (NOT rate_limit_exceeded) when all keys encounter 503", async () => {
@@ -363,9 +466,9 @@ describe("GeminiModelGateway Unit Tests", () => {
     await expect(gateway.complete(makeRequest())).rejects.toSatisfy((err: unknown) => {
       expect(err).toBeInstanceOf(DomainError);
       const domErr = err as DomainError;
-      expect(domErr.code).toBe("service_unavailable");
+      expect(domErr.code).toBe("AI_SERVICE_TEMPORARILY_UNAVAILABLE");
       expect(domErr.code).not.toBe("rate_limit_exceeded");
-      expect(domErr.message).toContain("service unavailable (HTTP 503)");
+      expect(domErr.message).not.toContain("HTTP 503");
       return true;
     });
   });

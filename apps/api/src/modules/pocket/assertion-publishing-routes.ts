@@ -9,11 +9,13 @@ import type { FastifyPluginAsync, FastifyReply } from "fastify";
 import type { AssertionPublishingService } from "./assertion-publishing-service.js";
 import { makeAuthMiddleware, type AuthMiddlewareDeps } from "../../http/authMiddleware.js";
 import { extractActor } from "./reviewer-routes.js";
+import { registerPocketFeatureGate } from "./pocket-feature-flag.js";
 
 export interface AssertionPublishingRouteOptions {
   assertionPublishingService: AssertionPublishingService;
   sessionService: AuthMiddlewareDeps["sessionService"];
   userStore: AuthMiddlewareDeps["userStore"];
+  avanaPocketEnabled?: boolean;
 }
 
 interface AssertionParams {
@@ -30,6 +32,8 @@ export const pocketAssertionPublishingRoutes: FastifyPluginAsync<AssertionPublis
 ) => {
   const { assertionPublishingService, sessionService, userStore } = opts;
   const { requireAuth } = makeAuthMiddleware({ sessionService, userStore });
+
+  registerPocketFeatureGate(app, opts.avanaPocketEnabled);
 
   // ---------------------------------------------------------------------------
   // POST /v1/pocket/assertions/:id/publish

@@ -55,3 +55,15 @@ export type {
 } from "./review-service.js";
 export { reviewRoutes } from "./review-routes.js";
 export type { ReviewRouteOptions } from "./review-routes.js";
+export { protectedPackRoutes } from "./protected-pack-routes.js";
+export type { ProtectedPackRouteOptions } from "./protected-pack-routes.js";
+export {
+  createProtectedPackRedisClientOptions,
+  InMemoryProtectedPackChallengeStore,
+  RedisProtectedPackChallengeStore,
+  resolveProtectedPackChallengeStore,
+} from "./protected-pack-challenge-store.js";
+export type { ProtectedPackChallengeStore } from "./protected-pack-challenge-store.js";
+export { DrizzleProtectedPackLicenseStore } from "./drizzle-protected-pack-license-store.js";
+export { InMemoryProtectedPackLicenseStore } from "./in-memory-protected-pack-license-store.js";
+export type { ProtectedPackLicenseStore } from "./protected-pack-license-store.js";

@@ -31,6 +31,7 @@ function mapDomainCodeToStatus(code: DomainError["code"]): number {
     case "unprocessable":
       return 422;
     case "service_unavailable":
+    case "AI_SERVICE_TEMPORARILY_UNAVAILABLE":
       return 503;
     case "internal_error":
     default:

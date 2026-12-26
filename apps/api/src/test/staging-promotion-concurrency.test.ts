@@ -118,7 +118,6 @@ describe("Staging PostgreSQL Integration: Promotion Concurrency & Quota Race", (
       code: testPromoCode,
       active: true,
       createdAt: now,
-      updatedAt: now,
     });
 
     // 2. Create two independent users

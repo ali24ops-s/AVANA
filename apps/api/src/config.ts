@@ -160,6 +160,9 @@ export type ApiConfig = {
     ga4ApiSecret?: string;
     debugMode: boolean;
   };
+  features?: {
+    avanaPocketEnabled: boolean;
+  };
 };
 
 function parseGeminiApiKeys(env: NodeJS.ProcessEnv): string[] {
@@ -787,6 +790,9 @@ export function loadApiConfig(env: NodeJS.ProcessEnv = process.env): ApiConfig {
       ga4MeasurementId: env.GA4_MEASUREMENT_ID?.trim() || undefined,
       ga4ApiSecret: env.GA4_API_SECRET?.trim() || undefined,
       debugMode: env.GA4_DEBUG_MODE === "true",
+    },
+    features: {
+      avanaPocketEnabled: env.FEATURE_AVANA_POCKET === "true",
     },
   };
 }

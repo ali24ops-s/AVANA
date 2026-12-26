@@ -14,11 +14,13 @@ import { makeAuthMiddleware, type AuthMiddlewareDeps } from "../../http/authMidd
 import { extractActor } from "./reviewer-routes.js";
 import type { SafetyOverrideService } from "./safety-override-service.js";
 import type { SafetyOverrideTargetType } from "./safety-override-store.js";
+import { registerPocketFeatureGate } from "./pocket-feature-flag.js";
 
 export interface SafetyOverrideRouteOptions {
   safetyOverrideService: SafetyOverrideService;
   sessionService: AuthMiddlewareDeps["sessionService"];
   userStore: AuthMiddlewareDeps["userStore"];
+  avanaPocketEnabled?: boolean;
 }
 
 interface ActivateBody {
@@ -54,6 +56,8 @@ export const pocketSafetyOverrideRoutes: FastifyPluginAsync<SafetyOverrideRouteO
     reply.header("Cache-Control", "private, no-cache, no-store, must-revalidate");
     reply.header("Pragma", "no-cache");
   });
+
+  registerPocketFeatureGate(app, opts.avanaPocketEnabled);
 
   // POST /v1/pocket/safety-overrides
   app.post<{ Body: ActivateBody }>(

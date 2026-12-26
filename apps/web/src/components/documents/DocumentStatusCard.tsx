@@ -1,4 +1,4 @@
-import { useState, useEffect, useMemo } from "react";
+import { useState, useEffect, useMemo, useRef } from "react";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import {
   FileText,
@@ -9,24 +9,34 @@ import {
   RefreshCw,
   ChevronLeft,
   Trash2,
-  Library as LibraryIcon,
   BookOpen,
   Layers,
   HelpCircle,
   Clock,
   X,
+  Package,
+  Network,
 } from "lucide-react";
+import { downloadBlob } from "../mindmap/export/mindMapExportUtils.js";
+import { sanitizeFilename } from "@avana/domain";
 import { createApiClient, getApiBaseUrl } from "../../lib/api/client.js";
 import { createDocumentsApi } from "../../lib/api/documents.js";
 import { createGenerationApi } from "../../lib/api/generation.js";
 import { GenerateContentModal } from "./GenerateContentModal.js";
+import { DocumentMindMapModal } from "./DocumentMindMapModal.js";
+import {
+  AvanaPackExportModal,
+  type AvanaPackExportMode,
+  type AvanaPackSectionKey,
+  type AvanaPackSectionOption,
+} from "../admin/studio/AvanaPackExportModal.js";
 import { PublishPackModal } from "../library/PublishPackModal.js";
 import { useAuth } from "../../providers/AuthProvider.js";
 import { canUserGenerateContent } from "../../utils/generationPermissions.js";
 import { ComingSoonGenerationModal } from "../generation/ComingSoonGenerationModal.js";
 import type { DocumentResource, DocumentStatus } from "@avana/contracts";
 import { formatPersianOf, normalizeRequestedContentTypes, toPersianDigits } from "@avana/domain";
-import { getUserFriendlyErrorMessage, type ErrorContext } from "../../lib/api/error-mapper.js";
+import { getUserFriendlyErrorMessage, resolveUserFriendlyError, DEFAULT_PERSIAN_MESSAGES, type ErrorContext } from "../../lib/api/error-mapper.js";
 
 export interface DocumentStatusCardProps {
   document: DocumentResource;
@@ -56,6 +66,14 @@ export function formatExtractionErrorMessage(
   isAudio?: boolean,
 ): string {
   switch (errorCode) {
+    case "AI_SERVICE_TEMPORARILY_UNAVAILABLE":
+      return DEFAULT_PERSIAN_MESSAGES.ai_overloaded_preserved;
+    case "rate_limit_exceeded":
+      return DEFAULT_PERSIAN_MESSAGES.ai_rate_limited;
+    case "timeout":
+      return DEFAULT_PERSIAN_MESSAGES.ai_timeout;
+    case "service_unavailable":
+      return DEFAULT_PERSIAN_MESSAGES.service_unavailable;
     case "audio_transcriber_unavailable":
       return "سرویس تبدیل صوت به متن در حال حاضر پیکربندی یا فعال نشده است.";
     case "audio_transcription_failed":
@@ -166,6 +184,7 @@ export function DocumentStatusCard({
   const [dismissedCompletedJobId, setDismissedCompletedJobId] = useState<string | null>(null);
   const [dismissedFailedJobId, setDismissedFailedJobId] = useState<string | null>(null);
   const [isModalOpen, setIsModalOpen] = useState(false);
+  const [isMindMapViewerOpen, setIsMindMapViewerOpen] = useState(false);
   const [isComingSoonOpen, setIsComingSoonOpen] = useState(false);
   const [generateError, setGenerateError] = useState<string | null>(null);
 
@@ -210,9 +229,9 @@ export function DocumentStatusCard({
       ? document.course_id
       : null);
 
-  const [optimisticRequestedTypes, setOptimisticRequestedTypes] = useState<Array<"lesson" | "flashcard" | "quiz" | "review_summary"> | null>(null);
+  const [optimisticRequestedTypes, setOptimisticRequestedTypes] = useState<Array<"lesson" | "flashcard" | "quiz" | "review_summary" | "mind_map"> | null>(null);
   const [isOptimisticSubmitting, setIsOptimisticSubmitting] = useState(false);
-  const [failedTypes, setFailedTypes] = useState<Array<"lesson" | "flashcard" | "quiz" | "review_summary">>([]);
+  const [failedTypes, setFailedTypes] = useState<Array<"lesson" | "flashcard" | "quiz" | "review_summary" | "mind_map">>([]);
 
   // Query database-backed content generation status (lesson, flashcards, exam)
   const contentStatusQuery = useQuery({
@@ -258,6 +277,179 @@ export function DocumentStatusCard({
 
   const contentStatus = contentStatusQuery.data;
   const isAllGenerated = Boolean(contentStatus?.all_generated);
+  const generatePackIdempotencyKey = (): string => {
+    if (typeof crypto !== "undefined" && typeof crypto.randomUUID === "function") {
+      return crypto.randomUUID();
+    }
+    return `pack-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`;
+  };
+
+  const packSectionOptions = useMemo<AvanaPackSectionOption[]>(
+    () => [
+      {
+        key: "lesson",
+        label: "درسنامه",
+        description: "متن ساختاریافته آموزشی همراه با تیترها و نکات کلیدی",
+        ready: Boolean(contentStatus?.lesson?.generated),
+      },
+      {
+        key: "flashcard",
+        label: "فلش‌کارت",
+        description: "کارت‌های پرسش و پاسخ برای مرور سریع و فعال",
+        ready: Boolean(contentStatus?.flashcards?.generated),
+      },
+      {
+        key: "quiz",
+        label: "آزمون",
+        description: "سؤالات چهارگزینه‌ای و تشریحی برای سنجش یادگیری",
+        ready: Boolean(contentStatus?.exam?.generated),
+      },
+      {
+        key: "review_summary",
+        label: "خلاصه مرور",
+        description: "جمع‌بندی فشرده و نکته‌محور برای شب امتحان",
+        ready: Boolean(contentStatus?.review_summary?.generated),
+      },
+      {
+        key: "mind_map",
+        label: "نقشه ذهنی (MindMap)",
+        description: "نمودار تعاملی ارتباط مفاهیم کلیدی درس",
+        ready: Boolean(contentStatus?.mind_map?.generated),
+      },
+    ],
+    [contentStatus],
+  );
+  const readyPackKeys = useMemo(
+    () => packSectionOptions.filter((o) => o.ready).map((o) => o.key),
+    [packSectionOptions],
+  );
+  const readyPackKeysSignature = readyPackKeys.join(",");
+  const hasAnyReadyOutput = readyPackKeys.length > 0;
+
+  const [isPackModalOpen, setIsPackModalOpen] = useState(false);
+  const [selectedPackTypes, setSelectedPackTypes] = useState<AvanaPackSectionKey[]>([]);
+  const [packExportMode, setPackExportMode] = useState<AvanaPackExportMode>("standard");
+  const [packPassword, setPackPassword] = useState("");
+  const [packConfirmPassword, setPackConfirmPassword] = useState("");
+  const [isExportingPack, setIsExportingPack] = useState(false);
+  const isExportingPackRef = useRef(false);
+  const protectedIdempotencyKeyRef = useRef<string | null>(null);
+  const hasUserInteractedWithPackRef = useRef(false);
+  const prevReadyPackKeysRef = useRef<AvanaPackSectionKey[]>([]);
+  const [packExportError, setPackExportError] = useState<string | null>(null);
+  const [packExportSuccess, setPackExportSuccess] = useState<string | null>(null);
+
+  useEffect(() => {
+    const prevReady = prevReadyPackKeysRef.current;
+    prevReadyPackKeysRef.current = readyPackKeys;
+
+    if (
+      prevReady.length === 0 &&
+      readyPackKeys.length > 0 &&
+      !hasUserInteractedWithPackRef.current
+    ) {
+      setSelectedPackTypes(readyPackKeys);
+      return;
+    }
+
+    const readySet = new Set(readyPackKeys);
+    setSelectedPackTypes((prev) => {
+      const next = prev.filter((k) => readySet.has(k));
+      if (next.length === prev.length && next.every((k, i) => k === prev[i])) {
+        return prev;
+      }
+      return next;
+    });
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [readyPackKeysSignature]);
+
+  const togglePackType = (key: AvanaPackSectionKey) => {
+    const option = packSectionOptions.find((o) => o.key === key);
+    if (!option?.ready) return;
+    hasUserInteractedWithPackRef.current = true;
+    protectedIdempotencyKeyRef.current = null;
+    setPackExportSuccess(null);
+    setSelectedPackTypes((prev) =>
+      prev.includes(key) ? prev.filter((k) => k !== key) : [...prev, key],
+    );
+  };
+
+  const selectAllReadyPackTypes = () => {
+    hasUserInteractedWithPackRef.current = true;
+    protectedIdempotencyKeyRef.current = null;
+    setPackExportSuccess(null);
+    setSelectedPackTypes(readyPackKeys);
+  };
+
+  const resetPackModalState = () => {
+    setPackPassword("");
+    setPackConfirmPassword("");
+    setPackExportError(null);
+    protectedIdempotencyKeyRef.current = null;
+  };
+
+  const handleExportAvanaPack = async () => {
+    if (
+      isExportingPackRef.current ||
+      isExportingPack ||
+      !hasAnyReadyOutput ||
+      selectedPackTypes.length === 0
+    ) {
+      return;
+    }
+    isExportingPackRef.current = true;
+    setPackExportError(null);
+    setPackExportSuccess(null);
+    setIsExportingPack(true);
+    try {
+      const baseName = document.original_name.replace(/\.[^.]+$/, "");
+      if (packExportMode === "protected") {
+        if (!protectedIdempotencyKeyRef.current) {
+          protectedIdempotencyKeyRef.current = generatePackIdempotencyKey();
+        }
+        const result = await genApi.exportPersonalProtectedAvanaPack(
+          organizationId,
+          document.id,
+          {
+            types: selectedPackTypes,
+            idempotencyKey: protectedIdempotencyKeyRef.current,
+          },
+        );
+        const fallbackName = sanitizeFilename(
+          `${baseName}-protected`,
+          "avana-pack-protected.html",
+          "avana-pack-protected",
+        );
+        downloadBlob(result.blob, result.filename || fallbackName);
+        resetPackModalState();
+        setIsPackModalOpen(false);
+        setPackExportSuccess(
+          "فایل Protected Pack با موفقیت ساخته و دانلود شد. برای فعال‌سازی اولیه روی یک دستگاه، آن را در مرورگر باز کنید.",
+        );
+      } else {
+        const result = await genApi.exportPersonalAvanaPack(
+          organizationId,
+          document.id,
+          selectedPackTypes,
+        );
+        const fallbackName = sanitizeFilename(
+          baseName,
+          "avana-pack.html",
+          "avana-pack",
+        );
+        downloadBlob(result.blob, result.filename || fallbackName);
+        setIsPackModalOpen(false);
+        setPackExportSuccess("فایل AVANA Pack با موفقیت ساخته و دانلود شد.");
+      }
+    } catch (err: unknown) {
+      setPackExportError(
+        getUserFriendlyErrorMessage(err, "خطا در آماده‌سازی بسته آموزشی آوانا رخ داد."),
+      );
+    } finally {
+      isExportingPackRef.current = false;
+      setIsExportingPack(false);
+    }
+  };
   const canGenerateMore = contentStatus?.can_generate !== undefined ? contentStatus.can_generate : !isAllGenerated;
   const hasPublishableContent = Boolean(
     contentStatus?.has_publishable_content ??
@@ -306,11 +498,12 @@ export function DocumentStatusCard({
         (jobQuery.data?.job?.type ? [jobQuery.data.job.type] : []) ||
         optimisticRequestedTypes ||
         [];
-      const failed = (requested as Array<"lesson" | "flashcard" | "quiz" | "review_summary">).filter((t) => {
+      const failed = (requested as Array<"lesson" | "flashcard" | "quiz" | "review_summary" | "mind_map">).filter((t) => {
         if (t === "lesson") return !contentStatus?.lesson?.generated;
         if (t === "flashcard") return !contentStatus?.flashcards?.generated;
         if (t === "quiz") return !contentStatus?.exam?.generated;
         if (t === "review_summary") return !contentStatus?.review_summary?.generated;
+        if (t === "mind_map") return !contentStatus?.mind_map?.generated;
         return false;
       });
       if (failed.length > 0) {
@@ -325,6 +518,7 @@ export function DocumentStatusCard({
     contentStatus?.flashcards?.generated,
     contentStatus?.exam?.generated,
     contentStatus?.review_summary?.generated,
+    contentStatus?.mind_map?.generated,
   ]);
 
   // Automatically refresh queries when generation finishes (succeeded, failed, or cancelled)
@@ -395,7 +589,8 @@ export function DocumentStatusCard({
   // Trigger generation mutation with selected content types
   const generateMutation = useMutation({
     mutationFn: (options?: {
-      types?: ("lesson" | "flashcard" | "quiz" | "review_summary")[];
+      types?: ("lesson" | "flashcard" | "quiz" | "review_summary" | "mind_map")[];
+      force?: boolean;
       question_pattern_id?: string;
       question_pattern_version?: number;
       question_pattern_ids?: string[];
@@ -551,6 +746,7 @@ export function DocumentStatusCard({
     flashcards: boolean;
     exam: boolean;
     review_summary: boolean;
+    mind_map?: boolean;
     questionPatternId?: string | null;
     questionPatternVersion?: number | null;
     questionPatternIds?: string[] | null;
@@ -558,23 +754,29 @@ export function DocumentStatusCard({
     setGenerateError(null);
     setDismissedCompletedJobId(null);
     setDismissedFailedJobId(null);
-    const types: Array<"lesson" | "flashcard" | "quiz" | "review_summary"> = [];
+    const types: Array<"lesson" | "flashcard" | "quiz" | "review_summary" | "mind_map"> = [];
     if (selected.lesson) types.push("lesson");
     if (selected.flashcards) types.push("flashcard");
     if (selected.exam) types.push("quiz");
     if (selected.review_summary) types.push("review_summary");
+    if (selected.mind_map) types.push("mind_map");
+
+    const shouldForceMindMap = Boolean(
+      selected.mind_map && contentStatus?.mind_map?.generated,
+    );
 
     setOptimisticRequestedTypes(types);
     setIsOptimisticSubmitting(true);
     generateMutation.mutate({
       types,
+      ...(shouldForceMindMap ? { force: true } : {}),
       question_pattern_id: selected.questionPatternId ?? undefined,
       question_pattern_version: selected.questionPatternVersion ?? undefined,
       question_pattern_ids: selected.questionPatternIds ?? undefined,
     });
   };
 
-  const handleRetryStage = (type: "lesson" | "flashcard" | "quiz" | "review_summary") => {
+  const handleRetryStage = (type: "lesson" | "flashcard" | "quiz" | "review_summary" | "mind_map") => {
     setGenerateError(null);
     setDismissedCompletedJobId(null);
     setDismissedFailedJobId(null);
@@ -597,7 +799,8 @@ export function DocumentStatusCard({
       contentStatus?.lesson?.generated ||
       contentStatus?.flashcards?.generated ||
       contentStatus?.exam?.generated ||
-      contentStatus?.review_summary?.generated,
+      contentStatus?.review_summary?.generated ||
+      contentStatus?.mind_map?.generated,
   );
   const isExtracting =
     currentStatus === "extracting" ||
@@ -664,13 +867,14 @@ export function DocumentStatusCard({
 
   // Compute active pipeline types for isolated per-file visualization
   const activePipelineTypes = useMemo(() => {
-    const typesSet = new Set<"lesson" | "flashcard" | "quiz" | "review_summary">();
+    const typesSet = new Set<"lesson" | "flashcard" | "quiz" | "review_summary" | "mind_map">();
 
     // 1. Any type already successfully generated in DB
     if (contentStatus?.lesson?.generated) typesSet.add("lesson");
     if (contentStatus?.flashcards?.generated) typesSet.add("flashcard");
     if (contentStatus?.exam?.generated) typesSet.add("quiz");
     if (contentStatus?.review_summary?.generated) typesSet.add("review_summary");
+    if (contentStatus?.mind_map?.generated) typesSet.add("mind_map");
 
     // 2. Any type in optimistic request
     if (optimisticRequestedTypes) {
@@ -694,13 +898,14 @@ export function DocumentStatusCard({
   }, [contentStatus, optimisticRequestedTypes, isGenerating, job, failedTypes]);
 
   const getStageStatus = (
-    type: "lesson" | "flashcard" | "quiz" | "review_summary",
+    type: "lesson" | "flashcard" | "quiz" | "review_summary" | "mind_map",
   ): "completed" | "processing" | "pending" | "failed" | "cancelled" => {
     const isGenerated =
       (type === "lesson" && Boolean(contentStatus?.lesson?.generated)) ||
       (type === "flashcard" && Boolean(contentStatus?.flashcards?.generated)) ||
       (type === "quiz" && Boolean(contentStatus?.exam?.generated)) ||
-      (type === "review_summary" && Boolean(contentStatus?.review_summary?.generated));
+      (type === "review_summary" && Boolean(contentStatus?.review_summary?.generated)) ||
+      (type === "mind_map" && Boolean(contentStatus?.mind_map?.generated));
 
     const jobWithMeta = job as { types?: string[]; type?: string } | undefined;
 
@@ -728,7 +933,8 @@ export function DocumentStatusCard({
         (type === "lesson" && (currentStage === "lesson" || currentStage === "lessons" || currentStage === "planning")) ||
         (type === "flashcard" && (currentStage === "flashcard" || currentStage === "flashcards")) ||
         (type === "quiz" && (currentStage === "quiz" || currentStage === "mcqs")) ||
-        (type === "review_summary" && (currentStage === "review_summary" || currentStage === "summary" || currentStage === "review" || currentStage === "publishing"));
+        (type === "review_summary" && (currentStage === "review_summary" || currentStage === "summary" || currentStage === "review" || currentStage === "publishing")) ||
+        (type === "mind_map" && (currentStage === "mind_map" || currentStage === "mindmap"));
 
       // Determine which requested stage is the first in canonical worker order
       const requestedInJob = CANONICAL_STAGE_ORDER.filter((t) =>
@@ -762,7 +968,7 @@ export function DocumentStatusCard({
     return "pending";
   };
 
-  const getStageMeta = (type: "lesson" | "flashcard" | "quiz" | "review_summary") => {
+  const getStageMeta = (type: "lesson" | "flashcard" | "quiz" | "review_summary" | "mind_map") => {
     switch (type) {
       case "lesson":
         return {
@@ -787,6 +993,12 @@ export function DocumentStatusCard({
           title: "خلاصه مرور",
           icon: Sparkles,
           count: undefined,
+        };
+      case "mind_map":
+        return {
+          title: "نقشه ذهنی",
+          icon: Network,
+          count: contentStatus?.mind_map?.count,
         };
     }
   };
@@ -826,32 +1038,6 @@ export function DocumentStatusCard({
       job?.status === "failed" &&
       dismissedFailedJobId !== job.id,
   );
-
-  const getStatusLabel = (status: string) => {
-    if (isExtracted) {
-      return "استخراج‌شده و آماده";
-    }
-    switch (status) {
-      case "uploaded":
-      case "pending_validation":
-      case "pending_extraction":
-      case "pending_chunking":
-      case "pending_generation":
-        return "در صف انتظار";
-      case "extracting":
-      case "chunking":
-      case "validating":
-        return "در حال آماده‌سازی منبع";
-      case "extracted":
-      case "ready":
-      case "review_pending":
-        return "استخراج‌شده و آماده";
-      case "failed":
-        return "ناموفق";
-      default:
-        return status;
-    }
-  };
 
   // Differentiate current operation progress from cumulative document state.
   // Only declare partial success if the CURRENT operation actually succeeded on at least one target type.
@@ -905,75 +1091,112 @@ export function DocumentStatusCard({
   );
 
   return (
-    <div className={`bg-[var(--color-surface)] rounded-2xl border ${isSelected ? "border-[#008080] ring-1 ring-[#008080]" : "border-[var(--color-border)]"} p-4 sm:p-5 space-y-4 shadow-xs transition-colors`}>
-      <div className="flex flex-col sm:flex-row sm:items-start justify-between gap-3 sm:gap-4">
-        <div className="flex items-start gap-3 min-w-0 flex-1">
+    <div className={`bg-[var(--color-surface)] rounded-2xl border ${isSelected ? "border-[#008080] ring-1 ring-[#008080]" : "border-[var(--color-border)]"} p-4 space-y-3 shadow-xs transition-colors`}>
+      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 sm:gap-3">
+        <div className="flex items-center gap-3 min-w-0 flex-1">
           {isSelectable && (
-            <div className="pt-2">
-              <input
-                type="checkbox"
-                aria-label={`انتخاب سند ${document.original_name}`}
-                checked={isSelected}
-                onChange={() => onToggleSelect?.(document.id)}
-                className="w-4 h-4 rounded text-[#008080] focus:ring-[#008080] border-gray-300 cursor-pointer"
-              />
-            </div>
+            <input
+              type="checkbox"
+              aria-label={`انتخاب سند ${document.original_name}`}
+              checked={isSelected}
+              onChange={() => onToggleSelect?.(document.id)}
+              className="w-4 h-4 rounded text-[#008080] focus:ring-[#008080] border-gray-300 cursor-pointer shrink-0"
+            />
           )}
-          <div className="w-10 h-10 rounded-xl bg-teal-50 border border-teal-200 text-[#008080] flex items-center justify-center flex-shrink-0 mt-0.5">
-            <FileText className="w-5 h-5" />
+          <div className="w-9 h-9 rounded-xl bg-teal-50/80 dark:bg-teal-950/30 border border-teal-200/70 dark:border-teal-800/40 text-[#008080] dark:text-teal-400 flex items-center justify-center flex-shrink-0">
+            <FileText className="w-4 h-4" />
           </div>
           <div className="min-w-0 flex-1">
-            <h4 className="font-bold text-sm text-[var(--color-text)] leading-snug break-words" dir="ltr">
+            <h4 className="font-bold text-sm text-[var(--color-text)] leading-snug truncate" dir="ltr" title={document.original_name}>
               {document.original_name}
             </h4>
-            <p className="text-xs text-[var(--color-text-muted)] mt-1">
-              {(document.size_bytes / (1024 * 1024)).toFixed(2)} MB • تاریخ بارگذاری:{" "}
+            <p className="text-[11px] text-[var(--color-text-muted)] mt-0.5">
+              {(document.size_bytes / (1024 * 1024)).toFixed(2)} MB • بارگذاری:{" "}
               {new Date(document.created_at).toLocaleDateString("fa-IR")}
             </p>
           </div>
         </div>
 
-        {/* Status badge & Delete button */}
-        <div className="flex items-center justify-between sm:justify-end gap-2 shrink-0 pt-2 sm:pt-0 border-t sm:border-t-0 border-[var(--color-border)]/60">
-          {isWaiting && (
-            <span className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full text-xs font-bold bg-zinc-100 dark:bg-zinc-800 text-zinc-600 dark:text-zinc-300 border border-zinc-200 dark:border-zinc-700">
-              <Loader2 className="w-3.5 h-3.5 animate-spin" />
-              <span>در انتظار پردازش</span>
-            </span>
-          )}
-          {isExtracting && (
-            <span className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full text-xs font-bold bg-amber-50 dark:bg-amber-950/30 text-amber-700 dark:text-amber-300 border border-amber-200 dark:border-amber-900">
-              <Loader2 className="w-3.5 h-3.5 animate-spin" />
-              <span>{isAudio ? "در حال تبدیل صوت به متن" : "در حال آماده‌سازی منبع"}</span>
-            </span>
-          )}
-          {isExtracted && (
-            <span className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full text-xs font-bold bg-green-50 dark:bg-green-950/30 text-green-700 dark:text-green-400 border border-green-200 dark:border-green-900">
-              <CheckCircle2 className="w-3.5 h-3.5" />
-              <span>استخراج‌شده</span>
-            </span>
-          )}
-          {isFailed && (
-            <span className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full text-xs font-bold bg-red-50 dark:bg-red-950/30 text-red-700 dark:text-red-400 border border-red-200 dark:border-red-900">
-              <AlertCircle className="w-3.5 h-3.5" />
-              <span>خطا در پردازش</span>
-            </span>
-          )}
-
-          <button
-            type="button"
-            onClick={() => setShowDeleteConfirm(true)}
-            disabled={deleteMutation.isPending}
-            className="p-2 text-zinc-400 hover:text-red-600 dark:hover:text-red-400 hover:bg-red-50 dark:hover:bg-red-950/30 rounded-xl transition-colors"
-            title="حذف سند"
-            aria-label="حذف سند"
-          >
-            {deleteMutation.isPending ? (
-              <Loader2 className="w-4 h-4 animate-spin text-red-600" />
-            ) : (
-              <Trash2 className="w-4 h-4" />
+        {/* Compact metadata, status badge & Delete button */}
+        <div className="flex flex-wrap items-center justify-between sm:justify-end gap-x-3 gap-y-1.5 shrink-0 pt-2 sm:pt-0 border-t sm:border-t-0 border-[var(--color-border)]/60">
+          <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-[11px] text-[var(--color-text-muted)]">
+            {document.quality_score !== undefined && document.quality_score !== null && (
+              <span>
+                کیفیت:{" "}
+                <strong
+                  className={`font-bold ${
+                    document.quality_level === "excellent"
+                      ? "text-emerald-600 dark:text-emerald-400"
+                      : document.quality_level === "medium"
+                      ? "text-amber-600 dark:text-amber-400"
+                      : "text-rose-600 dark:text-rose-400"
+                  }`}
+                >
+                  {toPersianDigits(document.quality_score)}٪ (
+                  {document.quality_level === "excellent"
+                    ? "عالی"
+                    : document.quality_level === "medium"
+                    ? "متوسط"
+                    : "ضعیف"}
+                  )
+                </strong>
+              </span>
             )}
-          </button>
+            <span>
+              صفحات:{" "}
+              <strong className="font-semibold text-[var(--color-text)]">
+                {pageCount ?? "—"}
+              </strong>
+            </span>
+            <span>
+              بخش‌ها:{" "}
+              <strong className="font-semibold text-[var(--color-text)]">
+                {chunkCount ?? "—"}
+              </strong>
+            </span>
+          </div>
+
+          <div className="flex items-center gap-1.5">
+            {isWaiting && (
+              <span className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full text-xs font-bold bg-zinc-100 dark:bg-zinc-800 text-zinc-600 dark:text-zinc-300 border border-zinc-200 dark:border-zinc-700">
+                <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                <span>در انتظار پردازش</span>
+              </span>
+            )}
+            {isExtracting && (
+              <span className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full text-xs font-bold bg-amber-50 dark:bg-amber-950/30 text-amber-700 dark:text-amber-300 border border-amber-200 dark:border-amber-900">
+                <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                <span>{isAudio ? "در حال تبدیل صوت به متن" : "در حال آماده‌سازی منبع"}</span>
+              </span>
+            )}
+            {isExtracted && (
+              <span className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full text-xs font-bold bg-green-50 dark:bg-green-950/30 text-green-700 dark:text-green-400 border border-green-200 dark:border-green-900">
+                <CheckCircle2 className="w-3.5 h-3.5" />
+                <span>استخراج‌شده</span>
+              </span>
+            )}
+            {isFailed && (
+              <span className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full text-xs font-bold bg-red-50 dark:bg-red-950/30 text-red-700 dark:text-red-400 border border-red-200 dark:border-red-900">
+                <AlertCircle className="w-3.5 h-3.5" />
+                <span>خطا در پردازش</span>
+              </span>
+            )}
+
+            <button
+              type="button"
+              onClick={() => setShowDeleteConfirm(true)}
+              disabled={deleteMutation.isPending}
+              className="p-2 text-zinc-400 hover:text-red-600 dark:hover:text-red-400 hover:bg-red-50 dark:hover:bg-red-950/30 rounded-xl transition-colors"
+              title="حذف سند"
+              aria-label="حذف سند"
+            >
+              {deleteMutation.isPending ? (
+                <Loader2 className="w-4 h-4 animate-spin text-red-600" />
+              ) : (
+                <Trash2 className="w-4 h-4" />
+              )}
+            </button>
+          </div>
         </div>
       </div>
 
@@ -1006,28 +1229,15 @@ export function DocumentStatusCard({
         </div>
       )}
 
-      {/* Processing stats & Incremental Progress */}
-      <div className="space-y-3 pt-3 border-t border-[var(--color-border)] text-xs text-[var(--color-text-muted)]">
-        <div className="grid grid-cols-2 sm:grid-cols-3 gap-2">
-          <div>
-            <span>وضعیت: </span>
-            <span className="font-bold text-[var(--color-text)]">
-              {getStatusLabel(currentStatus)}
-            </span>
-          </div>
-          <div>
-            <span>صفحات: </span>
-            <span className="font-bold text-[var(--color-text)]">
-              {pageCount ?? "—"}
-            </span>
-          </div>
-          <div>
-            <span>بخش‌ها (Chunks): </span>
-            <span className="font-bold text-[var(--color-text)]">
-              {chunkCount ?? "—"}
-            </span>
-          </div>
-        </div>
+      {/* Incremental Progress & Quality Warnings (only rendered when active) */}
+      {(isGenerating ||
+        (!isGenerating && isPartial) ||
+        (document.quality_score !== undefined &&
+          document.quality_score !== null &&
+          (document.quality_level === "medium" ||
+            document.quality_level === "poor" ||
+            (document.quality_report?.warnings?.length ?? 0) > 0))) && (
+      <div className="space-y-2.5 pt-2.5 border-t border-[var(--color-border)]/70 text-[11px] text-[var(--color-text-muted)]">
 
         {/* Real-time Incremental Generation Progress Bar */}
         {isGenerating && (
@@ -1084,225 +1294,38 @@ export function DocumentStatusCard({
           </div>
         )}
 
-        {/* Content Generation Pipeline & Readiness Summary */}
-        {isExtracted && (
-          <div className="pt-2 border-t border-[var(--color-border)] space-y-2">
-            {activePipelineTypes.length > 0 ? (
-              <div className="space-y-2.5">
-                <div className="text-[11px] font-semibold text-[var(--color-text-muted)] flex items-center justify-between">
-                  <span>پایپ‌لاین تولید محتوای این سند:</span>
-                  {isGenerating && (
-                    <span className="text-[10px] text-teal-600 dark:text-teal-400 flex items-center gap-1 font-normal">
-                      <Loader2 className="w-3 h-3 animate-spin" />
-                      <span>بروزرسانی زنده</span>
-                    </span>
-                  )}
+        {document.quality_score !== undefined &&
+          document.quality_score !== null &&
+          (document.quality_level === "medium" ||
+            document.quality_level === "poor" ||
+            (document.quality_report?.warnings?.length ?? 0) > 0) && (
+            <div className="flex flex-col gap-1.5">
+              {document.quality_level === "medium" && (
+                <div className="text-[11px] text-amber-600 dark:text-amber-400 bg-amber-50 dark:bg-amber-950/30 p-2 rounded-lg flex items-start gap-1.5 border border-amber-200/50 dark:border-amber-900/50">
+                  <AlertCircle className="w-3.5 h-3.5 flex-shrink-0 mt-0.5" />
+                  <span>این فایل ممکن است در بعضی بخش‌ها متن ناقص یا نویز داشته باشد.</span>
                 </div>
-                <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 lg:grid-cols-4 gap-2.5">
-                  {activePipelineTypes.map((type) => {
-                    const status = getStageStatus(type);
-                    const meta = getStageMeta(type);
-                    const Icon = meta.icon;
-
-                    return (
-                      <div
-                        key={type}
-                        data-testid={`pipeline-stage-${type}`}
-                        data-status={status}
-                        className={`p-2.5 rounded-xl border flex items-center justify-between gap-2 text-xs transition-all ${
-                          status === "completed"
-                            ? "bg-emerald-50/40 dark:bg-emerald-950/15 border-emerald-200/60 dark:border-emerald-800/30 text-emerald-900/80 dark:text-emerald-300/80 opacity-75"
-                            : status === "processing"
-                            ? "bg-teal-50/90 dark:bg-teal-950/40 border-2 border-[#008080] dark:border-teal-400 text-teal-950 dark:text-teal-100 shadow-sm"
-                            : status === "failed"
-                            ? "bg-red-50/80 dark:bg-red-950/30 border border-red-300 dark:border-red-800 text-red-900 dark:text-red-300"
-                            : status === "cancelled"
-                            ? "bg-zinc-50 dark:bg-zinc-800/40 border border-zinc-300 dark:border-zinc-700 text-zinc-600 dark:text-zinc-400"
-                            : "bg-amber-50/50 dark:bg-amber-950/20 border border-amber-200/70 dark:border-amber-800/40 text-amber-900 dark:text-amber-300"
-                        }`}
-                      >
-                        <div className="flex items-center gap-2 min-w-0">
-                          <div className="shrink-0">
-                            {status === "completed" && (
-                              <CheckCircle2 className="w-4 h-4 text-emerald-600 dark:text-emerald-400" />
-                            )}
-                            {status === "processing" && (
-                              <Loader2 className="w-4 h-4 animate-spin text-[#008080] dark:text-teal-400" />
-                            )}
-                            {status === "pending" && (
-                              <Clock className="w-4 h-4 text-amber-600 dark:text-amber-400" />
-                            )}
-                            {status === "failed" && (
-                              <AlertCircle className="w-4 h-4 text-red-600 dark:text-red-400" />
-                            )}
-                            {status === "cancelled" && (
-                              <X className="w-4 h-4 text-zinc-500" />
-                            )}
-                          </div>
-                          <div className="min-w-0">
-                            <div className="font-bold truncate flex items-center gap-1.5">
-                              <span>{meta.title}</span>
-                              <Icon className="w-3 h-3 opacity-60 shrink-0" />
-                            </div>
-                            <div className="text-[10px] leading-tight opacity-90 truncate">
-                              {status === "completed" && (
-                                <span>تکمیل‌شده {meta.count ? `(${toPersianDigits(meta.count)})` : ""}</span>
-                              )}
-                              {status === "processing" && (
-                                <span className="font-medium text-[#008080] dark:text-teal-300">در حال پردازش هوشمند...</span>
-                              )}
-                              {status === "pending" && (
-                                <span>در صف انتظار</span>
-                              )}
-                              {status === "failed" && (
-                                <span className="text-red-700 dark:text-red-400 font-medium">خطا در تولید</span>
-                              )}
-                              {status === "cancelled" && (
-                                <span>لغو شده</span>
-                              )}
-                            </div>
-                          </div>
-                        </div>
-
-                        {status === "failed" && (
-                          <button
-                            type="button"
-                            onClick={() => handleRetryStage(type)}
-                            disabled={isGenerating}
-                            className="px-2 py-1 rounded-lg bg-red-100 hover:bg-red-200 dark:bg-red-900/50 dark:hover:bg-red-900/80 text-red-800 dark:text-red-200 text-[10px] font-bold shrink-0 transition-colors"
-                            title="تلاش مجدد این مرحله"
-                          >
-                            تلاش مجدد
-                          </button>
-                        )}
-                      </div>
-                    );
-                  })}
+              )}
+              {document.quality_level === "poor" && (
+                <div className="text-[11px] text-red-600 dark:text-red-400 bg-red-50 dark:bg-red-950/30 p-2 rounded-lg flex items-start gap-1.5 border border-red-200/50 dark:border-red-900/50">
+                  <AlertCircle className="w-3.5 h-3.5 flex-shrink-0 mt-0.5" />
+                  <span>کیفیت متن استخراج‌شده پایین است و ممکن است محتوای تولید‌شده از این فایل دقت کافی نداشته باشد.</span>
                 </div>
-              </div>
-            ) : (
-              <div>
-                <div className="text-[11px] font-semibold text-[var(--color-text-muted)] mb-2">
-                  وضعیت بخش‌های محتوای آموزشی این سند:
+              )}
+              {document.quality_report && document.quality_report.warnings && document.quality_report.warnings.length > 0 && (
+                <div className="text-[10px] text-slate-500 mt-1 pl-5">
+                  دلایل:
+                  <ul className="list-disc list-inside mt-0.5">
+                    {(document.quality_report.warnings as string[]).map((w, i) => (
+                      <li key={i}>{w}</li>
+                    ))}
+                  </ul>
                 </div>
-                <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
-                  <div
-                    className={`p-2 rounded-xl border flex items-center gap-2 text-xs transition-colors ${
-                      contentStatus?.lesson?.generated
-                        ? "bg-emerald-50/70 dark:bg-emerald-950/20 border-emerald-200/80 dark:border-emerald-800/40 text-emerald-800 dark:text-emerald-300"
-                        : "bg-zinc-50 dark:bg-zinc-800/40 border-zinc-200/80 dark:border-zinc-700/50 text-zinc-500 dark:text-zinc-400"
-                    }`}
-                  >
-                    <BookOpen className="w-3.5 h-3.5 shrink-0 text-[#008080] dark:text-teal-400" />
-                    <div className="min-w-0">
-                      <div className="font-bold truncate">درسنامه</div>
-                      <div className="text-[10px] opacity-80">
-                        {contentStatus?.lesson?.generated
-                          ? `آماده (${toPersianDigits(contentStatus.lesson.count ?? 0)})`
-                          : "تولید نشده"}
-                      </div>
-                    </div>
-                  </div>
-
-                  <div
-                    className={`p-2 rounded-xl border flex items-center gap-2 text-xs transition-colors ${
-                      contentStatus?.flashcards?.generated
-                        ? "bg-emerald-50/70 dark:bg-emerald-950/20 border-emerald-200/80 dark:border-emerald-800/40 text-emerald-800 dark:text-emerald-300"
-                        : "bg-zinc-50 dark:bg-zinc-800/40 border-zinc-200/80 dark:border-zinc-700/50 text-zinc-500 dark:text-zinc-400"
-                    }`}
-                  >
-                    <Layers className="w-3.5 h-3.5 shrink-0 text-[#008080] dark:text-teal-400" />
-                    <div className="min-w-0">
-                      <div className="font-bold truncate">فلش‌کارت‌ها</div>
-                      <div className="text-[10px] opacity-80">
-                        {contentStatus?.flashcards?.generated
-                          ? `آماده (${toPersianDigits(contentStatus.flashcards.count ?? 0)})`
-                          : "تولید نشده"}
-                      </div>
-                    </div>
-                  </div>
-
-                  <div
-                    className={`p-2 rounded-xl border flex items-center gap-2 text-xs transition-colors ${
-                      contentStatus?.exam?.generated
-                        ? "bg-emerald-50/70 dark:bg-emerald-950/20 border-emerald-200/80 dark:border-emerald-800/40 text-emerald-800 dark:text-emerald-300"
-                        : "bg-zinc-50 dark:bg-zinc-800/40 border-zinc-200/80 dark:border-zinc-700/50 text-zinc-500 dark:text-zinc-400"
-                    }`}
-                  >
-                    <HelpCircle className="w-3.5 h-3.5 shrink-0 text-[#008080] dark:text-teal-400" />
-                    <div className="min-w-0">
-                      <div className="font-bold truncate">آزمون و تست‌ها</div>
-                      <div className="text-[10px] opacity-80">
-                        {contentStatus?.exam?.generated
-                          ? `آماده (${toPersianDigits(contentStatus.exam.count ?? 0)})`
-                          : "تولید نشده"}
-                      </div>
-                    </div>
-                  </div>
-
-                  <div
-                    className={`p-2 rounded-xl border flex items-center gap-2 text-xs transition-colors ${
-                      contentStatus?.review_summary?.generated
-                        ? "bg-emerald-50/70 dark:bg-emerald-950/20 border-emerald-200/80 dark:border-emerald-800/40 text-emerald-800 dark:text-emerald-300"
-                        : "bg-zinc-50 dark:bg-zinc-800/40 border-zinc-200/80 dark:border-zinc-700/50 text-zinc-500 dark:text-zinc-400"
-                    }`}
-                  >
-                    <Sparkles className="w-3.5 h-3.5 shrink-0 text-[#008080] dark:text-teal-400" />
-                    <div className="min-w-0">
-                      <div className="font-bold truncate">خلاصه مرور</div>
-                      <div className="text-[10px] opacity-80">
-                        {contentStatus?.review_summary?.generated ? "آماده" : "تولید نشده"}
-                      </div>
-                    </div>
-                  </div>
-                </div>
-              </div>
-            )}
-          </div>
-        )}
-
-        {document.quality_score !== undefined && document.quality_score !== null && (
-          <div className="pt-2 border-t border-[var(--color-border)] flex flex-col gap-1.5">
-            <div className="flex items-center gap-2">
-              <span>کیفیت فایل: </span>
-              <span className={`font-bold ${
-                document.quality_level === "excellent" ? "text-green-500" :
-                document.quality_level === "medium" ? "text-amber-500" :
-                "text-red-500"
-              }`}>
-                {toPersianDigits(document.quality_score)}٪
-                ({
-                  document.quality_level === "excellent" ? "عالی" :
-                  document.quality_level === "medium" ? "متوسط" :
-                  "ضعیف"
-                })
-              </span>
+              )}
             </div>
-            {document.quality_level === "medium" && (
-              <div className="text-[11px] text-amber-600 dark:text-amber-400 bg-amber-50 dark:bg-amber-950/30 p-2 rounded flex items-start gap-1.5 border border-amber-200/50 dark:border-amber-900/50">
-                <AlertCircle className="w-3.5 h-3.5 flex-shrink-0 mt-0.5" />
-                <span>این فایل ممکن است در بعضی بخش‌ها متن ناقص یا نویز داشته باشد.</span>
-              </div>
-            )}
-            {document.quality_level === "poor" && (
-              <div className="text-[11px] text-red-600 dark:text-red-400 bg-red-50 dark:bg-red-950/30 p-2 rounded flex items-start gap-1.5 border border-red-200/50 dark:border-red-900/50">
-                <AlertCircle className="w-3.5 h-3.5 flex-shrink-0 mt-0.5" />
-                <span>کیفیت متن استخراج‌شده پایین است و ممکن است محتوای تولید‌شده از این فایل دقت کافی نداشته باشد.</span>
-              </div>
-            )}
-            {document.quality_report && document.quality_report.warnings && document.quality_report.warnings.length > 0 && (
-              <div className="text-[10px] text-slate-500 mt-1 pl-5">
-                دلایل:
-                <ul className="list-disc list-inside mt-0.5">
-                  {(document.quality_report.warnings as string[]).map((w, i) => (
-                    <li key={i}>{w}</li>
-                  ))}
-                </ul>
-              </div>
-            )}
-          </div>
-        )}
+          )}
       </div>
+      )}
 
       {/* Error banners */}
       {deleteError && (
@@ -1345,11 +1368,34 @@ export function DocumentStatusCard({
           <div className="flex items-start gap-2">
             <AlertCircle className="w-4 h-4 flex-shrink-0 mt-0.5" />
             <div className="flex flex-col gap-1">
-              <span>
-                {isPartial
-                  ? "تولید بخش‌هایی از محتوا با خطا متوقف شد؛ خروجی‌های سالم تولیدشده تا این مرحله در سیستم حفظ شده‌اند و می‌توانید تولید بخش‌های باقیمانده را ادامه دهید."
-                  : formatGenerationErrorMessage(job?.error_message, { hasVerifiedSavedContent: isPartial, requestId: contentStatus?.request_id })}
-              </span>
+              {(() => {
+                if (isPartial) {
+                  return (
+                    <span>
+                      تولید بخش‌هایی از محتوا با خطا متوقف شد؛ خروجی‌های سالم تولیدشده تا این مرحله در سیستم حفظ شده‌اند و می‌توانید تولید بخش‌های باقیمانده را ادامه دهید.
+                    </span>
+                  );
+                }
+                if (job?.error_message?.includes("OLD_JOB_FAILURE_REASON")) {
+                  return <span>{formatGenerationErrorMessage(job.error_message)}</span>;
+                }
+                const resolvedJobErr = job?.error_message || job?.error_code
+                  ? resolveUserFriendlyError(
+                      { code: job.error_code ?? undefined, message: job.error_message ?? "" },
+                      { scope: "generation", hasVerifiedSavedContent: true, requestId: contentStatus?.request_id },
+                    )
+                  : null;
+                return (
+                  <>
+                    {resolvedJobErr?.userTitle && (
+                      <span className="font-bold">{resolvedJobErr.userTitle}</span>
+                    )}
+                    <span>
+                      {resolvedJobErr?.userMessage ?? formatGenerationErrorMessage(job?.error_message, { hasVerifiedSavedContent: true, requestId: contentStatus?.request_id })}
+                    </span>
+                  </>
+                );
+              })()}
               {(contentStatus?.request_id || job?.id) && (
                 <div className="flex flex-wrap items-center gap-2 text-[10px] opacity-75 font-mono select-all">
                   <span>کد پیگیری: {contentStatus?.request_id || job?.id}</span>
@@ -1385,7 +1431,7 @@ export function DocumentStatusCard({
       )}
 
       {/* Action buttons */}
-      <div className="flex items-center justify-between gap-3 pt-2">
+      <div className="flex items-center justify-between gap-3 pt-3 border-t border-[var(--color-border)]/70">
         {isFailed ? (
           <button
             type="button"
@@ -1401,12 +1447,190 @@ export function DocumentStatusCard({
             <span>{extractMutation.isPending ? "در حال تلاش مجدد..." : "تلاش مجدد استخراج"}</span>
           </button>
         ) : isExtracted ? (
-          <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-3 w-full justify-between">
+          <div className="flex flex-col w-full gap-2">
+            {activePipelineTypes.length > 0 && isGenerating && (
+              <div className="text-[10px] text-teal-600 dark:text-teal-400 flex items-center justify-end gap-1 font-normal">
+                <Loader2 className="w-3 h-3 animate-spin" />
+                <span>بروزرسانی زنده</span>
+              </div>
+            )}
+            <div className="flex flex-wrap items-center justify-between gap-3 w-full">
+              {activePipelineTypes.length > 0 ? (
+                <div className="flex flex-wrap items-center gap-2">
+                  {activePipelineTypes.map((type) => {
+                    const status = getStageStatus(type);
+                    const meta = getStageMeta(type);
+                    const Icon = meta.icon;
+
+                    return (
+                      <div
+                        key={type}
+                        data-testid={`pipeline-stage-${type}`}
+                        data-status={status}
+                        className={`px-3.5 py-2 rounded-xl border inline-flex items-center gap-2.5 text-[11px] transition-all shrink-0 ${
+                          status === "completed"
+                            ? "bg-emerald-50/40 dark:bg-emerald-950/15 border-emerald-200/60 dark:border-emerald-800/30 text-emerald-900/80 dark:text-emerald-300/80 opacity-75"
+                            : status === "processing"
+                            ? "bg-teal-50/90 dark:bg-teal-950/40 border-2 border-[#008080] dark:border-teal-400 text-teal-950 dark:text-teal-100 shadow-sm"
+                            : status === "failed"
+                            ? "bg-red-50/80 dark:bg-red-950/30 border border-red-300 dark:border-red-800 text-red-900 dark:text-red-300"
+                            : status === "cancelled"
+                            ? "bg-zinc-50 dark:bg-zinc-800/40 border border-zinc-300 dark:border-zinc-700 text-zinc-600 dark:text-zinc-400"
+                            : "bg-amber-50/50 dark:bg-amber-950/20 border border-amber-200/70 dark:border-amber-800/40 text-amber-900 dark:text-amber-300"
+                        }`}
+                      >
+                        <div className="shrink-0">
+                          {status === "completed" && (
+                            <CheckCircle2 className="w-4 h-4 text-emerald-600 dark:text-emerald-400" />
+                          )}
+                          {status === "processing" && (
+                            <Loader2 className="w-4 h-4 animate-spin text-[#008080] dark:text-teal-400" />
+                          )}
+                          {status === "pending" && (
+                            <Clock className="w-4 h-4 text-amber-600 dark:text-amber-400" />
+                          )}
+                          {status === "failed" && (
+                            <AlertCircle className="w-4 h-4 text-red-600 dark:text-red-400" />
+                          )}
+                          {status === "cancelled" && (
+                            <X className="w-4 h-4 text-zinc-500" />
+                          )}
+                        </div>
+                        <div className="leading-snug whitespace-nowrap space-y-0.5">
+                          <div className="font-bold flex items-center gap-1.5">
+                            <span>{meta.title}</span>
+                            <Icon className="w-3 h-3 opacity-60 shrink-0" />
+                          </div>
+                          <div className="text-[10px] opacity-90">
+                            {status === "completed" && (
+                              <span>تکمیل‌شده {meta.count ? `(${toPersianDigits(meta.count)})` : ""}</span>
+                            )}
+                            {status === "processing" && (
+                              <span className="font-medium text-[#008080] dark:text-teal-300">در حال پردازش هوشمند...</span>
+                            )}
+                            {status === "pending" && (
+                              <span>در صف انتظار</span>
+                            )}
+                            {status === "failed" && (
+                              <span className="text-red-700 dark:text-red-400 font-medium">خطا در تولید</span>
+                            )}
+                            {status === "cancelled" && (
+                              <span>لغو شده</span>
+                            )}
+                          </div>
+                        </div>
+
+                        {type === "mind_map" && status === "completed" && (
+                          <button
+                            type="button"
+                            onClick={() => setIsMindMapViewerOpen(true)}
+                            data-testid="view-document-mind-map-btn"
+                            className="px-2.5 py-1 rounded-lg bg-emerald-100 hover:bg-emerald-200 dark:bg-emerald-900/50 dark:hover:bg-emerald-900/80 text-emerald-800 dark:text-emerald-200 text-[10px] font-bold shrink-0 transition-colors cursor-pointer"
+                            title="مشاهده مایندمپ"
+                          >
+                            مشاهده مایندمپ
+                          </button>
+                        )}
+
+                        {status === "failed" && (
+                          <button
+                            type="button"
+                            onClick={() => handleRetryStage(type)}
+                            disabled={isGenerating}
+                            className="px-2 py-0.5 rounded-lg bg-red-100 hover:bg-red-200 dark:bg-red-900/50 dark:hover:bg-red-900/80 text-red-800 dark:text-red-200 text-[10px] font-bold shrink-0 transition-colors"
+                            title="تلاش مجدد این مرحله"
+                          >
+                            تلاش مجدد
+                          </button>
+                        )}
+                      </div>
+                    );
+                  })}
+                </div>
+              ) : (
+              <div className="flex flex-wrap items-center gap-1.5">
+                <span
+                  className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-[11px] transition-colors ${
+                    contentStatus?.lesson?.generated
+                      ? "bg-emerald-50 dark:bg-emerald-950/25 text-emerald-700 dark:text-emerald-300 font-medium"
+                      : "bg-[var(--color-surface-warm)]/70 text-[var(--color-text-muted)]"
+                  }`}
+                >
+                  <BookOpen className="w-3.5 h-3.5 shrink-0 opacity-80" />
+                  <span>درسنامه</span>
+                  {contentStatus?.lesson?.generated && (
+                    <span className="opacity-80">({toPersianDigits(contentStatus.lesson.count ?? 0)})</span>
+                  )}
+                </span>
+
+                <span
+                  className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-[11px] transition-colors ${
+                    contentStatus?.flashcards?.generated
+                      ? "bg-emerald-50 dark:bg-emerald-950/25 text-emerald-700 dark:text-emerald-300 font-medium"
+                      : "bg-[var(--color-surface-warm)]/70 text-[var(--color-text-muted)]"
+                  }`}
+                >
+                  <Layers className="w-3.5 h-3.5 shrink-0 opacity-80" />
+                  <span>فلش‌کارت‌ها</span>
+                  {contentStatus?.flashcards?.generated && (
+                    <span className="opacity-80">({toPersianDigits(contentStatus.flashcards.count ?? 0)})</span>
+                  )}
+                </span>
+
+                <span
+                  className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-[11px] transition-colors ${
+                    contentStatus?.exam?.generated
+                      ? "bg-emerald-50 dark:bg-emerald-950/25 text-emerald-700 dark:text-emerald-300 font-medium"
+                      : "bg-[var(--color-surface-warm)]/70 text-[var(--color-text-muted)]"
+                  }`}
+                >
+                  <HelpCircle className="w-3.5 h-3.5 shrink-0 opacity-80" />
+                  <span>آزمون و تست‌ها</span>
+                  {contentStatus?.exam?.generated && (
+                    <span className="opacity-80">({toPersianDigits(contentStatus.exam.count ?? 0)})</span>
+                  )}
+                </span>
+
+                <span
+                  className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-[11px] transition-colors ${
+                    contentStatus?.review_summary?.generated
+                      ? "bg-emerald-50 dark:bg-emerald-950/25 text-emerald-700 dark:text-emerald-300 font-medium"
+                      : "bg-[var(--color-surface-warm)]/70 text-[var(--color-text-muted)]"
+                  }`}
+                >
+                  <Sparkles className="w-3.5 h-3.5 shrink-0 opacity-80" />
+                  <span>خلاصه مرور</span>
+                  {contentStatus?.review_summary?.generated && (
+                    <CheckCircle2 className="w-3 h-3 shrink-0" />
+                  )}
+                </span>
+
+                {contentStatus?.mind_map?.generated ? (
+                  <button
+                    type="button"
+                    onClick={() => setIsMindMapViewerOpen(true)}
+                    data-testid="view-document-mind-map-btn"
+                    className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-[11px] bg-emerald-50 hover:bg-emerald-100 dark:bg-emerald-950/25 dark:hover:bg-emerald-950/40 text-emerald-700 dark:text-emerald-300 font-medium transition-colors cursor-pointer"
+                    title="مشاهده مایندمپ"
+                  >
+                    <Network className="w-3.5 h-3.5 shrink-0 opacity-90" />
+                    <span>مشاهده مایندمپ</span>
+                    <CheckCircle2 className="w-3 h-3 shrink-0" />
+                  </button>
+                ) : (
+                  <span className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-[11px] bg-[var(--color-surface-warm)]/70 text-[var(--color-text-muted)] transition-colors">
+                    <Network className="w-3.5 h-3.5 shrink-0 opacity-80" />
+                    <span>نقشه ذهنی</span>
+                  </span>
+                )}
+              </div>
+              )}
+            <div className="flex flex-wrap items-center justify-end gap-2 ms-auto">
             {!isGenerationPermitted ? (
               <button
                 type="button"
                 onClick={() => setIsComingSoonOpen(true)}
-                className="px-5 py-2.5 rounded-xl text-xs font-bold flex items-center justify-center gap-2 transition-all bg-gradient-to-r from-amber-500/10 to-teal-500/10 border border-amber-500/30 text-amber-600 dark:text-amber-400 hover:bg-amber-500/15 cursor-pointer shadow-sm"
+                className="px-4 py-2 rounded-xl text-xs font-bold flex items-center justify-center gap-1.5 transition-all bg-gradient-to-r from-amber-500/10 to-teal-500/10 border border-amber-500/30 text-amber-600 dark:text-amber-400 hover:bg-amber-500/15 cursor-pointer shadow-xs"
                 title="قابلیت تولید محتوای هوشمند به‌زودی در آوانا فعال خواهد شد."
               >
                 <Sparkles className="w-3.5 h-3.5 text-amber-500" />
@@ -1420,7 +1644,7 @@ export function DocumentStatusCard({
                 }}
                 disabled={Boolean(isGenerating) || !resolvedCourseId}
                 title={!resolvedCourseId ? "لطفاً ابتدا یک دوره آموزشی انتخاب کنید" : undefined}
-                className="px-5 py-2.5 rounded-xl text-xs font-bold flex items-center justify-center gap-2 transition-all shadow-xs bg-[#008080] hover:bg-[#006666] disabled:opacity-50 text-white"
+                className="px-4 sm:px-5 py-2.5 rounded-xl text-xs font-bold flex items-center justify-center gap-2 transition-all shadow-sm bg-[var(--color-primary-default)] hover:bg-[var(--color-primary-hover)] disabled:opacity-50 text-white"
               >
                 {isGenerating ? (
                   <>
@@ -1431,7 +1655,7 @@ export function DocumentStatusCard({
                   </>
                 ) : isPartial ? (
                   <>
-                    <RefreshCw className="w-3.5 h-3.5 text-amber-600" />
+                    <RefreshCw className="w-3.5 h-3.5 text-amber-200" />
                     <span>ادامه تولید هوشمند محتوا ({currentProgress && currentProgress.total > 0 ? formatPersianOf(safeCompleted, safeTotal) : ""})</span>
                   </>
                 ) : (
@@ -1447,15 +1671,130 @@ export function DocumentStatusCard({
               <button
                 type="button"
                 onClick={onNavigateToReview}
-                className={`px-3.5 py-2 rounded-xl text-xs font-bold flex items-center justify-center gap-1 transition-colors ${
+                className={`px-3.5 sm:px-4 py-2.5 rounded-xl text-xs font-bold flex items-center justify-center gap-1.5 transition-all shadow-sm ${
                   isAllGenerated
-                    ? "bg-[#008080] hover:bg-[#006666] text-white shadow-xs"
-                    : "text-[#008080] hover:bg-teal-50"
+                    ? "bg-[var(--color-primary-default)] hover:bg-[var(--color-primary-hover)] text-white"
+                    : "bg-[var(--color-surface-warm)] hover:bg-[var(--color-border)] text-[var(--color-text)] border border-[var(--color-border)]"
                 }`}
               >
                 <span>{isAllGenerated ? "مشاهده در بازبینی" : "صف بازبینی محتوا"}</span>
                 <ChevronLeft className="w-3.5 h-3.5" />
               </button>
+            )}
+
+            {/* AVANA Pack Action — matches admin panel (SourceProductionPanel) */}
+            <div data-testid="avana-pack-section" className="contents">
+              <button
+                type="button"
+                onClick={() => {
+                  resetPackModalState();
+                  setPackExportSuccess(null);
+                  setPackExportMode("standard");
+                  setIsPackModalOpen(true);
+                }}
+                disabled={Boolean(isGenerating) || isExportingPack}
+                data-testid="avana-pack-export-button"
+                aria-haspopup="dialog"
+                title={
+                  isGenerating
+                    ? "لطفاً تا پایان تولید محتوای در حال اجرا صبر کنید"
+                    : "ساخت بسته آموزشی AVANA Pack"
+                }
+                className="px-3.5 sm:px-4 py-2.5 rounded-xl border border-[var(--color-primary-default)]/35 bg-[var(--color-primary-default)]/8 hover:bg-[var(--color-primary-default)]/15 active:bg-[var(--color-primary-default)]/20 text-[var(--color-primary-default)] text-xs font-bold flex items-center gap-1.5 transition-colors disabled:opacity-40 disabled:cursor-not-allowed shadow-sm"
+              >
+                {isExportingPack ? (
+                  <>
+                    <Loader2 className="w-3.5 h-3.5 animate-spin shrink-0" />
+                    <span>در حال آماده‌سازی...</span>
+                  </>
+                ) : (
+                  <>
+                    <Package className="w-3.5 h-3.5 shrink-0" />
+                    <span>AVANA Pack</span>
+                  </>
+                )}
+              </button>
+
+              <AvanaPackExportModal
+                isOpen={isPackModalOpen}
+                onClose={() => {
+                  if (!isExportingPack) {
+                    resetPackModalState();
+                    setIsPackModalOpen(false);
+                  }
+                }}
+                documentName={document.original_name}
+                options={packSectionOptions}
+                selectedTypes={selectedPackTypes}
+                onToggleType={togglePackType}
+                onSelectAllReady={selectAllReadyPackTypes}
+                onConfirmExport={() => void handleExportAvanaPack()}
+                isLoadingStatus={contentStatusQuery.isLoading}
+                isStatusError={contentStatusQuery.isError}
+                statusErrorMessage={
+                  contentStatusQuery.isError
+                    ? getUserFriendlyErrorMessage(
+                        contentStatusQuery.error,
+                        "خطا در دریافت وضعیت محتوای آماده. لطفاً دوباره تلاش کنید.",
+                      )
+                    : null
+                }
+                onRetryStatus={() => void contentStatusQuery.refetch()}
+                isExporting={isExportingPack}
+                exportError={packExportError}
+                exportMode="standard"
+              />
+            </div>
+
+            {hasPublishableContent && (
+              isPublished ? (
+                <span className="inline-flex items-center gap-1.5 px-3.5 sm:px-4 py-2.5 rounded-xl bg-teal-100 text-teal-800 border border-teal-200 text-xs font-bold shrink-0">
+                  <CheckCircle2 className="w-3.5 h-3.5" />
+                  <span>منتشر شده در کتابخانه</span>
+                </span>
+              ) : (
+                <button
+                  type="button"
+                  onClick={() => setIsPublishModalOpen(true)}
+                  className="inline-flex items-center justify-center gap-1.5 px-3.5 sm:px-4 py-2.5 rounded-xl bg-[#008080] hover:bg-[#006666] text-white text-xs font-bold shadow-sm transition-all cursor-pointer shrink-0"
+                >
+                  <Sparkles className="w-3.5 h-3.5" />
+                  <span>انتشار در کتابخانه آوانا</span>
+                </button>
+              )
+            )}
+            </div>
+          </div>
+
+          {packExportSuccess && (
+            <div
+              data-testid="avana-pack-export-success"
+              className="text-xs text-emerald-800 dark:text-emerald-200 bg-emerald-50 dark:bg-emerald-950/20 border border-emerald-200 dark:border-emerald-800/60 rounded-xl p-2.5 flex items-center justify-between gap-2"
+            >
+              <div className="flex items-center gap-2">
+                <CheckCircle2 className="w-4 h-4 text-emerald-600 dark:text-emerald-400 shrink-0" />
+                <span>{packExportSuccess}</span>
+              </div>
+              <button
+                type="button"
+                onClick={() => setPackExportSuccess(null)}
+                className="p-1 hover:bg-emerald-100 dark:hover:bg-emerald-900/40 rounded-lg text-emerald-700 dark:text-emerald-300 transition-colors shrink-0"
+                title="بستن پیام"
+                aria-label="بستن پیام"
+              >
+                <X className="w-3.5 h-3.5" />
+              </button>
+            </div>
+          )}
+
+            {packExportError && !isPackModalOpen && (
+              <div
+                data-testid="avana-pack-export-error"
+                className="text-xs text-red-700 dark:text-red-400 bg-red-50 dark:bg-red-950/30 border border-red-200 dark:border-red-800 rounded-xl p-2.5 flex items-center gap-2"
+              >
+                <AlertCircle className="w-4 h-4 shrink-0" />
+                <span>{packExportError}</span>
+              </div>
             )}
           </div>
         ) : isExtracting ? (
@@ -1541,32 +1880,6 @@ export function DocumentStatusCard({
         </div>
       )}
 
-      {/* Publish to Public Library CTA */}
-      {hasPublishableContent && (
-        <div className="flex flex-col sm:flex-row items-start sm:items-center justify-between gap-3 p-3.5 bg-teal-50 border border-teal-200 rounded-2xl">
-          <div className="flex items-center gap-2 text-xs font-bold text-teal-900">
-            <LibraryIcon className="w-4 h-4 text-[#008080] shrink-0" />
-            <span>آماده انتشار در کتابخانه عمومی آوانا</span>
-          </div>
-
-          {isPublished ? (
-            <span className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-teal-100 text-teal-800 border border-teal-200 text-xs font-bold">
-              <CheckCircle2 className="w-3.5 h-3.5" />
-              <span>منتشر شده در کتابخانه</span>
-            </span>
-          ) : (
-            <button
-              type="button"
-              onClick={() => setIsPublishModalOpen(true)}
-              className="w-full sm:w-auto inline-flex items-center justify-center gap-1.5 px-3.5 py-2 rounded-xl bg-[#008080] hover:bg-[#006666] text-white text-xs font-bold shadow-xs transition-all"
-            >
-              <Sparkles className="w-3.5 h-3.5" />
-              <span>انتشار در کتابخانه آوانا</span>
-            </button>
-          )}
-        </div>
-      )}
-
       {/* Coming Soon Generation Modal for regular users */}
       <ComingSoonGenerationModal
         isOpen={isComingSoonOpen}
@@ -1606,6 +1919,16 @@ export function DocumentStatusCard({
             queryKey: ["library-packs"],
           });
         }}
+      />
+
+      {/* Document Mind Map Viewer Modal */}
+      <DocumentMindMapModal
+        isOpen={isMindMapViewerOpen}
+        onClose={() => setIsMindMapViewerOpen(false)}
+        organizationId={organizationId}
+        documentId={document.id}
+        courseId={resolvedCourseId}
+        documentName={document.original_name}
       />
     </div>
   );

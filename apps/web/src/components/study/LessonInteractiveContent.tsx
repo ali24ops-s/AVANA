@@ -11,6 +11,7 @@
 import React, { useRef, useState, useEffect, useLayoutEffect, useCallback, useMemo } from "react";
 import { BookOpen } from "lucide-react";
 import { MarkdownRenderer } from "../markdown/MarkdownRenderer.js";
+import { LessonRenderer } from "@avana/pack-renderer";
 import { useTextSelection, type TextSelectionData } from "../../hooks/useTextSelection.js";
 import { useLessonAnnotations } from "../../hooks/useLessonAnnotations.js";
 import { LessonSelectionToolbar } from "./LessonSelectionToolbar.js";
@@ -764,6 +765,24 @@ export function LessonInteractiveContent({
     };
   }, [activeHighlightForDelete]);
 
+  const sharedLessonSessions = useMemo(
+    () => [
+      {
+        id: lessonId,
+        title: lessonTitle,
+        renderedHtml: "",
+        plainText: content,
+        estimatedMinutes: null,
+      },
+    ],
+    [lessonId, lessonTitle, content],
+  );
+
+  const renderSharedOnlineBody = useCallback(
+    () => memoizedRenderer,
+    [memoizedRenderer],
+  );
+
   return (
     <div className={`relative ${className}`}>
       {/* Lesson Content Container */}
@@ -779,7 +798,13 @@ export function LessonInteractiveContent({
         onKeyDown={handleContainerKeyDown}
         className="select-text focus:outline-none"
       >
-        {memoizedRenderer}
+        <LessonRenderer
+          title={lessonTitle}
+          sessions={sharedLessonSessions}
+          showChrome={false}
+          className="bg-transparent"
+          renderSessionBody={renderSharedOnlineBody}
+        />
       </div>
 
       {/* Lesson Reference Section (Displayed only when reference is provided and non-empty) */}

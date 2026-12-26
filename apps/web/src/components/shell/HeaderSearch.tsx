@@ -219,12 +219,12 @@ export function HeaderSearch() {
 
   return (
     <div ref={containerRef} className="relative shrink-0" dir="rtl">
-      {/* 1. Compact trigger button (Fixed 36x36px in header flow) */}
+      {/* 1. Compact trigger button (40x40px mobile, 36x36px desktop in header flow) */}
       <button
         ref={triggerRef}
         type="button"
         onClick={handleToggle}
-        className="w-9 h-9 rounded-xl bg-[var(--color-surface)] border border-[var(--color-border)] hover:border-[#008080] text-[var(--color-text-secondary)] hover:text-[#008080] flex items-center justify-center transition-colors cursor-pointer focus:outline-none focus:ring-2 focus:ring-[#008080]/30 shrink-0"
+        className="w-10 h-10 sm:w-9 sm:h-9 rounded-xl bg-[var(--color-surface)] border border-[var(--color-border)] hover:border-[#008080] text-[var(--color-text-secondary)] hover:text-[#008080] flex items-center justify-center transition-colors cursor-pointer focus:outline-none focus:ring-2 focus:ring-[#008080]/30 shrink-0"
         aria-label="جستجو در سامانه"
         aria-expanded={isOpen}
         title="جستجو در سامانه"
@@ -266,7 +266,7 @@ export function HeaderSearch() {
                 ) : undefined
               }
               containerClassName="w-full"
-              className="!h-9 !py-0 rounded-xl bg-[var(--color-surface)] border-[var(--color-border)] focus:border-[#008080] text-xs sm:text-sm"
+              className="!h-11 sm:!h-9 !py-0 rounded-xl bg-[var(--color-surface)] border-[var(--color-border)] focus:border-[#008080] text-base sm:text-sm"
               autoComplete="off"
             />
           </div>

@@ -11,11 +11,13 @@
 import type { FastifyPluginAsync, FastifyReply } from "fastify";
 import type { PocketSearchService } from "./pocket-search-service.js";
 import { makeAuthMiddleware, type AuthMiddlewareDeps } from "../../http/authMiddleware.js";
+import { registerPocketFeatureGate } from "./pocket-feature-flag.js";
 
 export interface PocketSearchRouteOptions {
   pocketSearchService: PocketSearchService;
   sessionService: AuthMiddlewareDeps["sessionService"];
   userStore: AuthMiddlewareDeps["userStore"];
+  avanaPocketEnabled?: boolean;
 }
 
 interface SearchQueryParams {
@@ -56,6 +58,8 @@ export const pocketSearchRoutes: FastifyPluginAsync<PocketSearchRouteOptions> = 
     reply.header("Cache-Control", "private, no-cache, no-store, must-revalidate");
     reply.header("Pragma", "no-cache");
   });
+
+  registerPocketFeatureGate(app, opts.avanaPocketEnabled);
 
   // ---------------------------------------------------------------------------
   // GET /v1/pocket/search

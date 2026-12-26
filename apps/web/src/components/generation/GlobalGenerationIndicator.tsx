@@ -16,6 +16,7 @@ import { useAuth } from "../../providers/AuthProvider.js";
 import { isUserAdmin } from "../../utils/adminPermissions.js";
 import { useActiveGenerations } from "../../hooks/useActiveGenerations.js";
 import { GenerationDetailsModal } from "./GenerationDetailsModal.js";
+import { getUserFriendlyErrorMessage } from "../../lib/api/error-mapper.js";
 import { useQueryClient } from "@tanstack/react-query";
 import { createApiClient, getApiBaseUrl } from "../../lib/api/client.js";
 import { createGenerationApi } from "../../lib/api/generation.js";
@@ -142,7 +143,11 @@ export function GlobalGenerationIndicator({
         queryKey: ["document-content-status", targetOrgId, documentId],
       });
     } catch (err) {
-      const msg = err instanceof Error ? err.message : "خطا در شروع مجدد تولید محتوا";
+      const msg = getUserFriendlyErrorMessage(err, {
+        scope: "generation",
+        hasVerifiedSavedContent: true,
+        fallbackMessage: "خطا در شروع مجدد تولید محتوا",
+      });
       setRetryError(msg);
     }
   };

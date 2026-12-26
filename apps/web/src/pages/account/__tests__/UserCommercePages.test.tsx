@@ -24,6 +24,7 @@ vi.mock("../../../hooks/useWallet.js", () => ({
   useMyWallet: vi.fn(),
   useMyWalletTransactions: vi.fn(),
   useMyWalletTopups: vi.fn(),
+  useTopupCashbackPreview: vi.fn(),
 }));
 
 function renderWithProviders(ui: React.ReactElement, initialEntries = ["/"]) {
@@ -120,6 +121,11 @@ describe("UserCommercePages", () => {
       isLoading: false,
       refetch: vi.fn(),
     } as any);
+
+    vi.mocked(useWalletHooks.useTopupCashbackPreview).mockReturnValue({
+      data: undefined,
+      isLoading: false,
+    } as any);
   });
 
   describe("UserSubscriptionPage", () => {
@@ -147,9 +153,9 @@ describe("UserCommercePages", () => {
       expect(screen.getByText("اشتراک و امور مالی")).toBeDefined();
       expect(screen.getByText("مرکز یکپارچه حساب کاربری")).toBeDefined();
 
-      // Top Summary Cards
-      expect(screen.getByText("وضعیت اشتراک")).toBeDefined();
-      expect(screen.getByText("موجودی کیف پول")).toBeDefined();
+      // Unified Summary-Tab Cards
+      expect(screen.getByText("اشتراک")).toBeDefined();
+      expect(screen.getByText("کیف پول")).toBeDefined();
       expect(screen.getAllByText(/۲۵[٬,]۰۰۰/).length).toBeGreaterThan(0);
       expect(screen.getByText("۰ سفارش ثبت‌شده")).toBeDefined();
       expect(screen.getByText("تومان")).toBeDefined();
@@ -170,8 +176,8 @@ describe("UserCommercePages", () => {
       expect(heroPill?.className).toContain("dark:text-teal-200");
       expect(remainingElements[0].className).toContain("text-teal-800");
 
-      // Tabs
-      expect(screen.getByRole("button", { name: /^اشتراک$/ })).toBeDefined();
+      // Unified tab buttons
+      expect(screen.getByRole("button", { name: /^اشتراک/ })).toBeDefined();
       expect(screen.getByRole("button", { name: /^کیف پول/ })).toBeDefined();
       expect(screen.getByRole("button", { name: /^فاکتورها و خریدها/ })).toBeDefined();
     });

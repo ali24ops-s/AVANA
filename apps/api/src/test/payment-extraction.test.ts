@@ -3,6 +3,7 @@ import {
   extractPaymentInfoFromRules,
   sanitizePaymentText,
   normalizePersianDigits,
+  parseNormalizedAmount,
 } from "@avana/domain";
 
 describe("Payment Extraction & Sanitization Engine", () => {
@@ -189,6 +190,69 @@ describe("Payment Extraction & Sanitization Engine", () => {
       expect(emptyResult.data.trackingNumber).toBeNull();
       expect(emptyResult.missingFields).toContain("amount");
       expect(emptyResult.missingFields).toContain("trackingNumber");
+    });
+
+    it("parses Persian, Arabic, English digits, separators, dot-thousands, and decimals accurately", () => {
+      expect(parseNormalizedAmount("۱۲۳۴۵۶")).toBe(123456);
+      expect(parseNormalizedAmount("١٢٣٤٥٦")).toBe(123456);
+      expect(parseNormalizedAmount("123,456")).toBe(123456);
+      expect(parseNormalizedAmount("۱۲۳٬۴۵۶")).toBe(123456);
+      expect(parseNormalizedAmount("۲۹۹ ۰۰۰")).toBe(299000);
+      expect(parseNormalizedAmount("299.000")).toBe(299000);
+      expect(parseNormalizedAmount("1.250.000")).toBe(1250000);
+      expect(parseNormalizedAmount("299000.00")).toBe(299000);
+      expect(parseNormalizedAmount("299000.5")).toBe(299001);
+
+      // Ambiguous or invalid inputs must return null (never silently truncate to 299)
+      expect(parseNormalizedAmount("12.34.56")).toBeNull();
+      expect(parseNormalizedAmount("299.1234")).toBeNull();
+      expect(parseNormalizedAmount("0")).toBeNull();
+      expect(parseNormalizedAmount("-5000")).toBeNull();
+      expect(parseNormalizedAmount("")).toBeNull();
+
+      // End-to-end rule extraction with dot thousands separator
+      const dotText = "مبلغ: 299.000 تومان\nشماره پیگیری: 11223344";
+      const dotRes = extractPaymentInfoFromRules(dotText);
+      expect(dotRes.data.amount).toBe(299000);
+
+      // End-to-end rule extraction with Arabic digits & Persian thousands separator
+      const arabicText = "مبلغ: ٢٩٩٬٠٠٠ تومان\nشماره پیگیری: ٥٥٦٦٧٧٨٨";
+      const arabicRes = extractPaymentInfoFromRules(arabicText);
+      expect(arabicRes.data.amount).toBe(299000);
+      expect(arabicRes.data.trackingNumber).toBe("55667788");
+    });
+
+    it("handles multi-amount SMS safely by excluding fee/balance and marking ambiguity unknown", () => {
+      // Fee + transfer amount -> picks transfer amount (150,000), ignores fee (600)
+      const feeAndAmount = extractPaymentInfoFromRules(
+        "کارمزد: ۶۰۰ تومان\nمبلغ: ۱۵۰٬۰۰۰ تومان\nشماره پیگیری: 12345678",
+      );
+      expect(feeAndAmount.data.amount).toBe(150000);
+      expect(feeAndAmount.data.ambiguousAmount).toBeUndefined();
+
+      // Transfer amount + balance on separate line -> ignores balance (5,000,000)
+      const amountAndBalance = extractPaymentInfoFromRules(
+        "مبلغ: ۱۵۰٬۰۰۰ تومان\nمانده: ۵٬۰۰۰٬۰۰۰ تومان\nپیگیری: 87654321",
+      );
+      expect(amountAndBalance.data.amount).toBe(150000);
+
+      // Transfer amount + balance on same line -> picks transfer amount
+      const sameLineBalance = extractPaymentInfoFromRules(
+        "مبلغ: ۱۵۰٬۰۰۰ تومان - مانده: ۵٬۰۰۰٬۰۰۰ تومان",
+      );
+      expect(sameLineBalance.data.amount).toBe(150000);
+
+      // Balance only -> MUST NOT be extracted as transfer amount
+      const balanceOnly = extractPaymentInfoFromRules("مانده حساب: ۵٬۰۰۰٬۰۰۰ تومان");
+      expect(balanceOnly.data.amount).toBeNull();
+
+      // Multiple distinct unlabeled amounts -> ambiguous, never blindly picks first
+      const twoUnlabeled = extractPaymentInfoFromRules(
+        "۱۰۰٬۰۰۰ تومان\n۱۵۰٬۰۰۰ تومان\nتراکنش ثبت شد",
+      );
+      expect(twoUnlabeled.data.amount).toBeNull();
+      expect(twoUnlabeled.data.ambiguousAmount).toBe(true);
+      expect(twoUnlabeled.confidence.amount).toBe("low");
     });
   });
 });

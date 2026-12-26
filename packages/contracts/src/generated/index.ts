@@ -695,7 +695,8 @@ export type GeneratedContentType =
   | "lesson"
   | "flashcard"
   | "quiz"
-  | "review_summary";
+  | "review_summary"
+  | "mind_map";
 
 /**
  * AI artifact lifecycle (separate from the document processing lifecycle).

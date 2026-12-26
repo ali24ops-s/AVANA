@@ -1206,3 +1206,339 @@ mark[data-mark-pos="single"] {
 .lesson-callout.callout-ultra .callout-ultra-pip {
   background-color: var(--ultra-accent, #94a3b8) !important;
 }
+
+
+/* ======================================================================
+   AVANA Pack Viewer — Parity with Offline HTML Template
+   ====================================================================== */
+.pack-rich-content {
+  max-width: 100%;
+  overflow-wrap: break-word;
+  word-wrap: break-word;
+}
+.pack-rich-content h1,
+.pack-rich-content .content-h1 {
+  font-size: 19px;
+  font-weight: 800;
+  margin: 22px 0 10px;
+  color: #006666;
+  line-height: 1.45;
+}
+.pack-rich-content h2,
+.pack-rich-content .content-h2 {
+  font-size: 16.5px;
+  font-weight: 800;
+  margin: 20px 0 10px;
+  color: #1a2226;
+  border-bottom: 1px solid #eef1f3;
+  padding-bottom: 5px;
+  line-height: 1.5;
+}
+.pack-rich-content h3,
+.pack-rich-content .content-h3 {
+  font-size: 15px;
+  font-weight: 700;
+  margin: 14px 0 6px;
+  color: #3d4f55;
+  line-height: 1.5;
+}
+.pack-rich-content p,
+.pack-rich-content .content-p {
+  margin-bottom: 12px;
+  font-size: 14.5px;
+  line-height: 1.9;
+  color: #1a2226;
+}
+.pack-rich-content ul,
+.pack-rich-content ol {
+  padding-right: 22px;
+  margin-bottom: 14px;
+  list-style-position: outside;
+}
+.pack-rich-content ul {
+  list-style-type: disc;
+}
+.pack-rich-content ol {
+  list-style-type: decimal;
+}
+.pack-rich-content li {
+  margin-bottom: 6px;
+  font-size: 14.5px;
+  line-height: 1.85;
+}
+.pack-rich-content code {
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 0.88em;
+  background: #f7f9fa;
+  padding: 1px 5px;
+  border-radius: 5px;
+  direction: ltr;
+  unicode-bidi: isolate;
+}
+.pack-rich-content pre {
+  direction: ltr;
+  text-align: left;
+  overflow-x: auto;
+  padding: 12px 14px;
+  border-radius: 10px;
+  background: #f7f9fa;
+  border: 1px solid #e2e7ea;
+  margin: 14px 0;
+}
+.pack-rich-content pre code {
+  background: transparent;
+  padding: 0;
+}
+.pack-rich-content .table-container {
+  overflow-x: auto;
+  margin: 16px 0;
+  border: 1px solid #e2e7ea;
+  border-radius: 12px;
+  max-width: 100%;
+}
+.pack-rich-content table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 13px;
+}
+.pack-rich-content th {
+  background: #f0fafa;
+  color: #006666;
+  font-weight: 700;
+  padding: 10px 12px;
+  border-bottom: 1px solid #e2e7ea;
+  text-align: right;
+}
+.pack-rich-content td {
+  padding: 9px 12px;
+  border-bottom: 1px solid #eef1f3;
+}
+.pack-rich-content img {
+  max-width: 100%;
+  border-radius: 12px;
+}
+.pack-rich-content .katex-display {
+  direction: ltr;
+  overflow-x: auto;
+  max-width: 100%;
+  padding: 6px 0;
+  background: transparent;
+  border: none;
+}
+.pack-rich-content .katex {
+  direction: ltr;
+  unicode-bidi: isolate;
+}
+.pack-rich-content mark.search-hl {
+  background: #fef08a;
+  color: #1a2226;
+  padding: 0 2px;
+  border-radius: 3px;
+}
+.pack-rich-content .lesson-callout.callout-ultra {
+  width: 100%;
+  max-width: 100%;
+  min-width: 0;
+  margin: 14px 0;
+  padding: 4px 16px 4px 4px;
+  overflow-wrap: break-word;
+}
+.pack-rich-content .callout-ultra-header {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  margin-bottom: 6px;
+  user-select: none;
+}
+.pack-rich-content .callout-ultra-icon-wrap {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+}
+.pack-rich-content .callout-ultra-icon {
+  width: 15px;
+  height: 15px;
+  flex-shrink: 0;
+}
+.pack-rich-content .callout-ultra-title {
+  font-weight: 700;
+  font-size: 14px;
+  color: #1a2226;
+  letter-spacing: -0.01em;
+}
+.pack-rich-content .callout-ultra-content {
+  font-size: 14.5px;
+  color: #3d4f55;
+  line-height: 1.95;
+  overflow-wrap: break-word;
+  word-break: break-word;
+  min-width: 0;
+}
+.pack-rich-content .callout-ultra-content > p,
+.pack-rich-content .callout-ultra-content > .content-p {
+  margin-bottom: 6px;
+  color: #3d4f55;
+  line-height: 1.95;
+}
+.pack-rich-content .callout-ultra-content > *:first-child {
+  margin-top: 0;
+}
+.pack-rich-content .callout-ultra-content > *:last-child,
+.pack-rich-content .callout-ultra-content p:last-child {
+  margin-bottom: 0;
+}
+.pack-rich-content .callout-ultra-content ul,
+.pack-rich-content .callout-ultra-content ol {
+  padding-right: 18px;
+  margin: 6px 0;
+}
+.pack-rich-content .callout-ultra-content li {
+  line-height: 1.95;
+  margin-bottom: 4px;
+}
+.pack-rich-content .callout-mistake-pair {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin: 2px 0;
+}
+.pack-rich-content .callout-mistake-row {
+  display: flex;
+  align-items: baseline;
+  gap: 6px;
+  line-height: 1.95;
+  flex-wrap: wrap;
+}
+.pack-rich-content .callout-mistake-label {
+  font-size: 12px;
+  font-weight: 700;
+  flex-shrink: 0;
+  user-select: none;
+}
+.pack-rich-content .callout-mistake-label.is-wrong {
+  color: #e11d48;
+}
+.pack-rich-content .callout-mistake-label.is-right {
+  color: #059669;
+}
+.pack-rich-content .callout-mistake-body {
+  flex: 1;
+  min-width: 0;
+}
+
+/* 3D Flashcard Flip */
+.pack-fc-perspective {
+  perspective: 1200px;
+  cursor: pointer;
+  min-height: 290px;
+}
+.pack-fc-inner {
+  position: relative;
+  width: 100%;
+  min-height: 290px;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  transition: transform 0.55s cubic-bezier(0.22, 1, 0.36, 1);
+  transform-style: preserve-3d;
+}
+.pack-fc-inner.flipped {
+  transform: rotateY(180deg);
+}
+.pack-fc-face {
+  grid-area: 1 / 1;
+  min-height: 290px;
+  min-width: 0;
+  backface-visibility: hidden;
+  -webkit-backface-visibility: hidden;
+  background: #ffffff;
+  border: 1px solid #e2e7ea;
+  border-radius: 20px;
+  padding: 26px;
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+  text-align: center;
+  box-shadow: 0 8px 24px rgba(26, 34, 38, 0.06);
+  overflow-wrap: break-word;
+}
+.pack-fc-face.back {
+  transform: rotateY(180deg);
+  background: linear-gradient(180deg, #f0fafa 0%, #ffffff 100%);
+  border-color: #008080;
+}
+.pack-fc-inner:not(.flipped) .pack-fc-face.back {
+  pointer-events: none;
+}
+.pack-fc-inner.flipped .pack-fc-face.front {
+  pointer-events: none;
+}
+
+/* Prevent iOS Safari auto-zoom on touch devices (including mobile landscape >= 640px)
+   without altering desktop / fine-pointer tablet typography or intentionally larger inputs. */
+@media (pointer: coarse) {
+  input:not([type="checkbox"]):not([type="radio"]):not([type="range"]):not([type="color"]):not([type="file"]):not([type="button"]):not([type="submit"]):not([type="reset"]):not(.text-lg):not(.text-xl):not(.text-2xl),
+  select:not(.text-lg):not(.text-xl):not(.text-2xl),
+  textarea:not(.text-lg):not(.text-xl):not(.text-2xl) {
+    font-size: 16px;
+  }
+}
+
+/* Compact fixed chrome on mobile landscape and short viewports (e.g. open keyboard)
+   without affecting portrait phones (>= 501px tall), tablets, or desktop (>= 768px tall). */
+@media (max-height: 500px) {
+  .avana-shell-header-inner {
+    height: 3.25rem;
+  }
+
+  .avana-shell-logo {
+    height: 2rem !important;
+  }
+
+  .avana-offline-banner {
+    padding-top: 0.25rem;
+    padding-bottom: 0.25rem;
+  }
+
+  .avana-cookie-banner {
+    padding-top: 0.25rem;
+    padding-bottom: 0.25rem;
+  }
+
+  .avana-cookie-banner-inner {
+    flex-direction: row;
+    align-items: center;
+    gap: 0.5rem;
+  }
+
+  .avana-cookie-banner-text > * + * {
+    margin-top: 0.125rem;
+  }
+
+  .avana-cookie-banner-title {
+    font-size: 0.75rem;
+    line-height: 1rem;
+  }
+
+  .avana-cookie-banner-desc {
+    font-size: 0.6875rem;
+    line-height: 1rem;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+
+  .avana-cookie-banner-actions {
+    width: auto;
+    gap: 0.625rem;
+  }
+
+  .avana-cookie-banner-btn {
+    flex: 0 0 auto;
+    height: 2.5rem;
+    min-width: 2.75rem;
+    padding-left: 0.625rem;
+    padding-right: 0.625rem;
+    font-size: 0.75rem;
+  }
+}

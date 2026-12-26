@@ -9,7 +9,13 @@ import { organizationRoutes } from "../modules/organizations/index.js";
 import { courseRoutes } from "../modules/courses/index.js";
 import { learningRoutes } from "../modules/learning/index.js";
 import { documentRoutes } from "../modules/documents/index.js";
-import { generationRoutes, reviewRoutes } from "../modules/generation/index.js";
+import {
+  generationRoutes,
+  protectedPackRoutes,
+  reviewRoutes,
+  type ProtectedPackChallengeStore,
+  type ProtectedPackLicenseStore,
+} from "../modules/generation/index.js";
 import {
   type SourcePackStore,
   SourcePackService,
@@ -292,6 +298,8 @@ export interface V1RouteOptions {
   auditService?: AuditService;
   adminStore?: AdminStore;
   contentPackStore?: ContentPackStore;
+  protectedPackLicenseStore?: ProtectedPackLicenseStore;
+  protectedPackChallengeStore?: ProtectedPackChallengeStore;
   contentPackUsageStore?: ContentPackUsageStore;
   searchStore?: SearchStore;
   commerceStore?: CommerceStore;
@@ -733,9 +741,33 @@ export const v1Routes: FastifyPluginAsync<Partial<V1RouteOptions>> = async (
         : undefined,
       walletService,
       walletStore: opts.walletStore,
-      entitlementService: opts.entitlementService,
+      entitlementService: opts.entitlementService ?? entitlementService,
+      coursePublicationStore: opts.coursePublicationStore,
       questionPatternStore,
       sourcePackStore: opts.sourcePackStore,
+      mindMapService: opts.mindMapService,
+      personalSummaryStore: opts.personalSummaryStore,
+      protectedPackLicenseStore: opts.protectedPackLicenseStore,
+      protectedPackActivationUrl: `${opts.config.appUrl.replace(/\/+$/, "")}/protected-pack/activate`,
+    });
+  }
+
+  if (
+    opts.config &&
+    opts.sessionStore &&
+    opts.userStore &&
+    opts.protectedPackLicenseStore &&
+    opts.protectedPackChallengeStore
+  ) {
+    await app.register(protectedPackRoutes, {
+      sessionService: new SessionService(
+        opts.sessionStore,
+        opts.config.session,
+      ),
+      userStore: opts.userStore,
+      organizationStore: opts.organizationStore,
+      licenseStore: opts.protectedPackLicenseStore,
+      challengeStore: opts.protectedPackChallengeStore,
     });
   }
 
@@ -1338,6 +1370,7 @@ export const v1Routes: FastifyPluginAsync<Partial<V1RouteOptions>> = async (
       userStore: opts.userStore,
       walletStore: opts.walletStore,
       commerceStore: opts.commerceStore,
+      promotionService: opts.promotionService,
       auditService: opts.auditService,
     });
   }
@@ -1822,6 +1855,10 @@ export const v1Routes: FastifyPluginAsync<Partial<V1RouteOptions>> = async (
   // ---------------------------------------------------------------------------
   // Pocket Clinical Reviewer Governance Routes (/v1/pocket/reviewers)
   // ---------------------------------------------------------------------------
+  const avanaPocketEnabled =
+    opts.config?.features?.avanaPocketEnabled ??
+    process.env.FEATURE_AVANA_POCKET === "true";
+
   if (
     (opts.db || opts.pocketReviewerStore || opts.pocketReviewerService) &&
     opts.userStore &&
@@ -1851,6 +1888,7 @@ export const v1Routes: FastifyPluginAsync<Partial<V1RouteOptions>> = async (
         reviewerService: sharedReviewerService,
         sessionService: reviewerSessionService,
         userStore: opts.userStore,
+        avanaPocketEnabled,
       });
     }
 
@@ -1876,6 +1914,7 @@ export const v1Routes: FastifyPluginAsync<Partial<V1RouteOptions>> = async (
         assertionReviewService,
         sessionService: assertionSessionService,
         userStore: opts.userStore,
+        avanaPocketEnabled,
       });
     }
 
@@ -1917,6 +1956,7 @@ export const v1Routes: FastifyPluginAsync<Partial<V1RouteOptions>> = async (
         assertionVerificationService,
         sessionService: verificationSessionService,
         userStore: opts.userStore,
+        avanaPocketEnabled,
       });
     }
 
@@ -1958,6 +1998,7 @@ export const v1Routes: FastifyPluginAsync<Partial<V1RouteOptions>> = async (
         assertionPublishingService,
         sessionService: publishingSessionService,
         userStore: opts.userStore,
+        avanaPocketEnabled,
       });
     }
 
@@ -1981,6 +2022,7 @@ export const v1Routes: FastifyPluginAsync<Partial<V1RouteOptions>> = async (
         assertionConsumptionService,
         sessionService: consumptionSessionService,
         userStore: opts.userStore,
+        avanaPocketEnabled,
       });
     }
 
@@ -2005,6 +2047,7 @@ export const v1Routes: FastifyPluginAsync<Partial<V1RouteOptions>> = async (
         pocketSearchService,
         sessionService: searchSessionService,
         userStore: opts.userStore,
+        avanaPocketEnabled,
       });
     }
 
@@ -2030,6 +2073,7 @@ export const v1Routes: FastifyPluginAsync<Partial<V1RouteOptions>> = async (
         safetyOverrideService,
         sessionService: safetyOverrideSessionService,
         userStore: opts.userStore,
+        avanaPocketEnabled,
       });
     }
 
@@ -2065,6 +2109,7 @@ export const v1Routes: FastifyPluginAsync<Partial<V1RouteOptions>> = async (
         pocketAdminService,
         sessionService: pocketAdminSessionService,
         userStore: opts.userStore,
+        avanaPocketEnabled,
       });
     }
   }

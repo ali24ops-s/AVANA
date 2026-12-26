@@ -127,7 +127,7 @@ describe("DocumentStatusCard after Refresh when extraction succeeded and generat
     );
 
     await waitFor(() => {
-      expect(screen.getByText("استخراج‌شده و آماده")).toBeTruthy();
+      expect(screen.getByText("استخراج‌شده")).toBeTruthy();
       expect(screen.getByText("تلاش مجدد")).toBeTruthy();
     });
 
@@ -179,7 +179,7 @@ describe("DocumentStatusCard after Refresh when extraction succeeded and generat
     );
 
     await waitFor(() => {
-      expect(screen.getByText("استخراج‌شده و آماده")).toBeTruthy();
+      expect(screen.getByText("استخراج‌شده")).toBeTruthy();
     });
 
     expect(screen.queryByText("تلاش مجدد استخراج")).toBeNull();

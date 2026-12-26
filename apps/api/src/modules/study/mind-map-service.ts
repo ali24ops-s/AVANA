@@ -3454,7 +3454,7 @@ ${source.sourceText}
     ) {
       return new DomainError(
         "timeout",
-        `مهلت زمانی ارتباط با مدل هوش مصنوعی در ${operation === "generation" ? "تولید" : "توسعه"} به پایان رسید: ${message}`,
+        `مهلت زمانی ارتباط با مدل هوش مصنوعی در ${operation === "generation" ? "تولید" : "توسعه"} به پایان رسید. لطفاً دوباره تلاش کنید.`,
       );
     }
 
@@ -3469,7 +3469,7 @@ ${source.sourceText}
     ) {
       return new DomainError(
         "service_unavailable",
-        `خطای شبکه در ارتباط با سرویس هوش مصنوعی: ${message}`,
+        "خطای شبکه در ارتباط با سرویس هوش مصنوعی رخ داد. لطفاً دوباره تلاش کنید.",
       );
     }
 
@@ -3483,7 +3483,7 @@ ${source.sourceText}
     ) {
       return new DomainError(
         "rate_limit_exceeded",
-        `محدودیت نرخ درخواست هوش مصنوعی تکمیل شده است: ${message}`,
+        "محدودیت نرخ درخواست هوش مصنوعی تکمیل شده است. لطفاً کمی بعد دوباره تلاش کنید.",
       );
     }
 
@@ -3497,7 +3497,7 @@ ${source.sourceText}
     ) {
       return new DomainError(
         "unauthorized",
-        `خطای احراز هویت سرویس هوش مصنوعی: ${message}`,
+        "خطا در احراز هویت سرویس هوش مصنوعی. موضوع به تیم فنی گزارش شد.",
       );
     }
     if (
@@ -3507,7 +3507,7 @@ ${source.sourceText}
     ) {
       return new DomainError(
         "forbidden",
-        `عدم دسترسی به سرویس هوش مصنوعی: ${message}`,
+        "عدم دسترسی به سرویس هوش مصنوعی.",
       );
     }
 
@@ -3520,7 +3520,7 @@ ${source.sourceText}
     ) {
       return new DomainError(
         "unprocessable",
-        `پاسخ دریافتی از مدل هوش مصنوعی قالب معتبر ندارد: ${message}`,
+        "پاسخ دریافتی از مدل هوش مصنوعی قالب معتبر ندارد. لطفاً دوباره تلاش کنید.",
       );
     }
 
@@ -3532,7 +3532,7 @@ ${source.sourceText}
     );
     return new DomainError(
       "internal_error",
-      `خطای داخلی پیش‌بینی‌نشده در ${operation === "generation" ? "تولید" : "توسعه"} مایندمپ: ${message}`,
+      `خطای داخلی پیش‌بینی‌نشده در ${operation === "generation" ? "تولید" : "توسعه"} نقشه ذهنی رخ داد.`,
     );
   }
 

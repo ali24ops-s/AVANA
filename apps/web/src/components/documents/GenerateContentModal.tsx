@@ -16,6 +16,7 @@ import {
   Coins,
   RefreshCw,
   Wallet,
+  Network,
 } from "lucide-react";
 
 const fallbackQueryClient = new QueryClient({
@@ -48,7 +49,8 @@ export interface GenerateContentModalProps {
     flashcards: DocumentContentStatus;
     exam: DocumentContentStatus;
     review_summary?: DocumentContentStatus;
-    requested_types?: ("lesson" | "flashcard" | "quiz" | "review_summary")[];
+    mind_map?: DocumentContentStatus;
+    requested_types?: ("lesson" | "flashcard" | "quiz" | "review_summary" | "mind_map")[];
     all_generated?: boolean;
     can_generate?: boolean;
   }) | null;
@@ -61,6 +63,7 @@ export interface GenerateContentModalProps {
     flashcards: boolean;
     exam: boolean;
     review_summary: boolean;
+    mind_map?: boolean;
     questionPatternId?: string | null;
     questionPatternVersion?: number | null;
     questionPatternIds?: string[] | null;
@@ -90,6 +93,7 @@ export function GenerateContentModal({
   const [selectedFlashcards, setSelectedFlashcards] = useState(true);
   const [selectedExam, setSelectedExam] = useState(true);
   const [selectedReviewSummary, setSelectedReviewSummary] = useState(false);
+  const [selectedMindMap, setSelectedMindMap] = useState(false);
   const [selectedQuestionPatternId, setSelectedQuestionPatternId] = useState<string>("");
   const [selectedQuestionPatternIds, setSelectedQuestionPatternIds] = useState<string[]>([]);
   const [incompleteRetryWarning, setIncompleteRetryWarning] = useState(false);
@@ -117,10 +121,18 @@ export function GenerateContentModal({
           (!contentStatus?.requested_types || contentStatus.requested_types.length === 0),
       );
 
+      const hasAnyGeneratedContent = Boolean(
+        contentStatus?.lesson?.generated ||
+          contentStatus?.flashcards?.generated ||
+          contentStatus?.exam?.generated ||
+          contentStatus?.review_summary?.generated,
+      );
+
       const hasMissingGenerationJob = Boolean(
         !contentStatus?.active_job_id &&
           contentStatus?.latest_job === null &&
-          (!contentStatus?.requested_types || contentStatus.requested_types.length === 0),
+          (!contentStatus?.requested_types || contentStatus.requested_types.length === 0) &&
+          hasAnyGeneratedContent,
       );
 
       const isRetryProgressFailedOrStopped =
@@ -194,14 +206,16 @@ export function GenerateContentModal({
   const isFlashcardsGenerated = Boolean(contentStatus?.flashcards?.generated);
   const isExamGenerated = Boolean(contentStatus?.exam?.generated);
   const isReviewSummaryGenerated = Boolean(contentStatus?.review_summary?.generated);
+  const isMindMapGenerated = Boolean(contentStatus?.mind_map?.generated);
 
-  // Determine how many NEW (ungenerated) items are selected
+  // Determine how many items are selected to generate (mind_map also supports regeneration)
   const newItemsToGenerate = useMemo(() => {
-    const items: Array<"lesson" | "flashcard" | "quiz" | "review_summary"> = [];
+    const items: Array<"lesson" | "flashcard" | "quiz" | "review_summary" | "mind_map"> = [];
     if (!isLessonGenerated && selectedLesson) items.push("lesson");
     if (!isFlashcardsGenerated && selectedFlashcards) items.push("flashcard");
     if (!isExamGenerated && selectedExam) items.push("quiz");
     if (!isReviewSummaryGenerated && selectedReviewSummary) items.push("review_summary");
+    if (selectedMindMap) items.push("mind_map");
     return items;
   }, [
     isLessonGenerated,
@@ -212,13 +226,15 @@ export function GenerateContentModal({
     selectedExam,
     isReviewSummaryGenerated,
     selectedReviewSummary,
+    selectedMindMap,
   ]);
 
   const allAvailableGenerated =
     isLessonGenerated &&
     isFlashcardsGenerated &&
     isExamGenerated &&
-    isReviewSummaryGenerated;
+    isReviewSummaryGenerated &&
+    isMindMapGenerated;
   const hasNoNewSelection = newItemsToGenerate.length === 0;
 
   const apiClient = useMemo(() => createApiClient({ baseUrl: getApiBaseUrl() }), []);
@@ -446,6 +462,7 @@ export function GenerateContentModal({
       flashcards: !isFlashcardsGenerated && selectedFlashcards,
       exam: willGenerateExam,
       review_summary: !isReviewSummaryGenerated && selectedReviewSummary,
+      mind_map: selectedMindMap,
       ...(selectedPatterns.length > 0 ? {
         questionPatternId: selectedPatterns[0].id,
         questionPatternVersion: selectedPatterns[0].version,
@@ -466,23 +483,23 @@ export function GenerateContentModal({
       }}
     >
       <div
-        className="w-full max-w-xl bg-[var(--color-surface)] border border-[var(--color-border)] rounded-3xl shadow-2xl overflow-hidden font-sans text-[var(--color-text)] space-y-0 relative z-[100000] my-auto"
+        className="w-full max-w-lg bg-[var(--color-surface)] border border-[var(--color-border)] rounded-2xl shadow-2xl overflow-hidden font-sans text-[var(--color-text)] space-y-0 relative z-[100000] my-auto"
         onClick={(e) => e.stopPropagation()}
       >
         {/* Header */}
-        <div className="p-4 sm:p-6 border-b border-[var(--color-border)] flex items-start justify-between gap-4 bg-[var(--color-surface)]">
-          <div className="flex items-center gap-3 min-w-0">
-            <div className="w-10 h-10 rounded-2xl bg-teal-50 border border-teal-200 text-[#008080] flex items-center justify-center shrink-0">
-              <Sparkles className="w-5 h-5" />
+        <div className="px-4 py-3.5 border-b border-[var(--color-border)] flex items-center justify-between gap-3 bg-[var(--color-surface)]">
+          <div className="flex items-center gap-2.5 min-w-0">
+            <div className="w-8 h-8 rounded-xl bg-teal-50 dark:bg-teal-950/40 border border-teal-200/80 dark:border-teal-800/40 text-[#008080] dark:text-teal-400 flex items-center justify-center shrink-0">
+              <Sparkles className="w-4 h-4" />
             </div>
             <div className="min-w-0">
               <h2
                 id="generate-modal-title"
-                className="text-base sm:text-lg font-black text-[var(--color-text)] truncate"
+                className="text-sm sm:text-base font-bold text-[var(--color-text)] truncate"
               >
                 انتخاب محتوای موردنظر
               </h2>
-              <p className="text-xs text-[var(--color-text-muted)] mt-0.5 truncate max-w-xs sm:max-w-md" dir="ltr">
+              <p className="text-[11px] text-[var(--color-text-muted)] truncate max-w-xs sm:max-w-sm" dir="ltr">
                 {documentName}
               </p>
             </div>
@@ -491,11 +508,11 @@ export function GenerateContentModal({
           <button
             type="button"
             onClick={onClose}
-            className="p-2 text-[var(--color-text-muted)] hover:text-[var(--color-text)] hover:bg-[var(--color-surface-warm)] rounded-xl transition-colors shrink-0 min-h-[40px] min-w-[40px] flex items-center justify-center"
+            className="p-1.5 text-[var(--color-text-muted)] hover:text-[var(--color-text)] hover:bg-[var(--color-surface-warm)] rounded-lg transition-colors shrink-0 flex items-center justify-center"
             aria-label="بستن"
             title={isGenerating ? "بستن پنجره (تولید در پس‌زمینه ادامه می‌یابد)" : "بستن"}
           >
-            <X className="w-5 h-5" />
+            <X className="w-4 h-4" />
           </button>
         </div>
 
@@ -530,80 +547,71 @@ export function GenerateContentModal({
             </div>
           </div>
         ) : (
-          <form onSubmit={handleFormSubmit} className="p-4 sm:p-6 space-y-4 sm:space-y-5">
+          <form onSubmit={handleFormSubmit} className="p-4 space-y-3">
           {isLoadingStatus ? (
-            <div className="py-12 flex flex-col items-center justify-center gap-3 text-[var(--color-text-muted)]">
-              <Loader2 className="w-8 h-8 animate-spin text-[#008080]" />
+            <div className="py-10 flex flex-col items-center justify-center gap-2.5 text-[var(--color-text-muted)]">
+              <Loader2 className="w-7 h-7 animate-spin text-[#008080]" />
               <p className="text-xs">در حال بررسی وضعیت محتوای فایل...</p>
             </div>
           ) : allAvailableGenerated ? (
-            <div className="p-5 rounded-2xl bg-teal-50 border border-teal-200 text-center space-y-3">
-              <div className="w-12 h-12 rounded-full bg-teal-100 text-[#008080] flex items-center justify-center mx-auto">
-                <CheckCircle2 className="w-6 h-6" />
+            <div className="p-4 rounded-xl bg-teal-50 border border-teal-200 text-center space-y-2">
+              <div className="w-10 h-10 rounded-full bg-teal-100 text-[#008080] flex items-center justify-center mx-auto">
+                <CheckCircle2 className="w-5 h-5" />
               </div>
               <div>
                 <h3 className="text-sm font-bold text-teal-900">
                   تمام محتوای این فایل تولید شده است
                 </h3>
-                <p className="text-xs text-[var(--color-text-muted)] mt-1">
-                  درس، فلش‌کارت و آزمون برای این فایل از قبل در سیستم تولید شده و
-                  موجود هستند.
+                <p className="text-xs text-[var(--color-text-muted)] mt-0.5">
+                  درس، فلش‌کارت، آزمون و خلاصه مروری قبلاً تولید شده‌اند.
                 </p>
               </div>
             </div>
           ) : (
             <>
               {incompleteRetryWarning && (
-                <div className="flex items-start gap-2.5 p-3 rounded-xl bg-amber-50 dark:bg-amber-950/30 border border-amber-200 dark:border-amber-800 text-amber-800 dark:text-amber-200 text-xs">
+                <div className="flex items-start gap-2 p-2.5 rounded-xl bg-amber-50 dark:bg-amber-950/30 border border-amber-200 dark:border-amber-800 text-amber-800 dark:text-amber-200 text-[11px]">
                   <AlertCircle className="w-4 h-4 shrink-0 mt-0.5 text-amber-600 dark:text-amber-400" />
                   <span>تنظیمات اولیه تولید قبلی ناقص است. برای جلوگیری از تولید خروجی‌های ناخواسته، هیچ گزینه‌ای به‌صورت پیش‌فرض انتخاب نشد؛ لطفاً خروجی‌های موردنظر خود را انتخاب کنید.</span>
                 </div>
               )}
-              <p className="text-xs text-[var(--color-text-muted)]">
-                مشخص کنید برای این فایل چه نوع محتوایی تولید شود. مواردی که از
-                قبل تولید شده‌اند، غیرفعال هستند:
-              </p>
 
-              {/* 3 Content Option Cards */}
-              <div className="space-y-3">
+              {/* Compact Content Option Cards */}
+              <div className="space-y-2">
                 {/* 1. LESSON OPTION */}
                 <label
-                  className={`flex items-start justify-between gap-4 p-4 rounded-2xl border transition-all cursor-pointer select-none ${
+                  className={`flex items-center justify-between gap-3 px-3 py-2.5 rounded-xl border transition-all cursor-pointer select-none ${
                     isLessonGenerated
-                      ? "bg-[var(--color-surface-warm)] border-[var(--color-border)] opacity-80 cursor-not-allowed"
+                      ? "bg-[var(--color-surface-warm)]/60 border-[var(--color-border)] opacity-75 cursor-not-allowed"
                       : selectedLesson
-                      ? "bg-[#008080]/10 border-[#008080] shadow-xs"
-                      : "bg-[var(--color-surface-warm)] border-[var(--color-border)] hover:border-[#008080]/40"
+                      ? "bg-[#008080]/8 border-[#008080]"
+                      : "bg-[var(--color-surface-warm)]/40 border-[var(--color-border)] hover:border-[#008080]/40"
                   }`}
                 >
-                  <div className="flex items-start gap-3.5 min-w-0">
+                  <div className="flex items-center gap-2.5 min-w-0">
                     <div
-                      className={`p-2.5 rounded-xl border shrink-0 mt-0.5 ${
+                      className={`p-1.5 rounded-lg border shrink-0 ${
                         isLessonGenerated
                           ? "bg-emerald-50 border-emerald-200 text-emerald-700"
                           : "bg-teal-50 border-teal-200 text-[#008080]"
                       }`}
                     >
-                      <BookOpen className="w-5 h-5" />
+                      <BookOpen className="w-4 h-4" />
                     </div>
                     <div className="min-w-0">
                       <div className="flex items-center gap-2">
-                        <span className="font-bold text-sm text-[var(--color-text)]">
+                        <span className="font-bold text-xs sm:text-sm text-[var(--color-text)]">
                           درس (Lesson)
                         </span>
-                        {isLessonGenerated ? (
-                          <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-bold bg-emerald-50 text-emerald-700 border border-emerald-200">
-                            <CheckCircle2 className="w-3 h-3" />
+                        {isLessonGenerated && (
+                          <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-full text-[10px] font-bold bg-emerald-50 text-emerald-700 border border-emerald-200">
+                            <CheckCircle2 className="w-2.5 h-2.5" />
                             <span>تولید شده ({toPersianDigits(contentStatus?.lesson?.count || 1)} درس)</span>
-                          </span>
-                        ) : (
-                          <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-bold bg-teal-50 text-[#008080] border border-teal-200">
-                            آماده تولید
                           </span>
                         )}
                       </div>
-                      <p className="text-xs text-[var(--color-text-muted)] mt-1">
-                        محتوای آموزشی ساختاریافته و دسته‌بندی‌شده برای مطالعه عمیق
+                      <p className="text-[11px] text-[var(--color-text-muted)] truncate">
+                        محتوای ساختاریافته برای مطالعه عمیق
                       </p>
                     </div>
                   </div>
@@ -613,51 +621,47 @@ export function GenerateContentModal({
                     checked={isLessonGenerated || selectedLesson}
                     disabled={isLessonGenerated || isGenerating}
                     onChange={(e) => setSelectedLesson(e.target.checked)}
-                    className="w-5 h-5 rounded-lg border-[var(--color-border)] text-[#008080] focus:ring-[#008080] focus:ring-offset-0 cursor-pointer disabled:opacity-60 disabled:cursor-not-allowed mt-1"
+                    className="w-4 h-4 rounded border-[var(--color-border)] text-[#008080] focus:ring-[#008080] focus:ring-offset-0 cursor-pointer disabled:opacity-60 disabled:cursor-not-allowed shrink-0"
                     aria-label="انتخاب درس"
                   />
                 </label>
 
                 {/* 2. FLASHCARDS OPTION */}
                 <label
-                  className={`flex items-start justify-between gap-4 p-4 rounded-2xl border transition-all cursor-pointer select-none ${
+                  className={`flex items-center justify-between gap-3 px-3 py-2.5 rounded-xl border transition-all cursor-pointer select-none ${
                     isFlashcardsGenerated
-                      ? "bg-[var(--color-surface-warm)] border-[var(--color-border)] opacity-80 cursor-not-allowed"
+                      ? "bg-[var(--color-surface-warm)]/60 border-[var(--color-border)] opacity-75 cursor-not-allowed"
                       : selectedFlashcards
-                      ? "bg-[#008080]/10 border-[#008080] shadow-xs"
-                      : "bg-[var(--color-surface-warm)] border-[var(--color-border)] hover:border-[#008080]/40"
+                      ? "bg-[#008080]/8 border-[#008080]"
+                      : "bg-[var(--color-surface-warm)]/40 border-[var(--color-border)] hover:border-[#008080]/40"
                   }`}
                 >
-                  <div className="flex items-start gap-3.5 min-w-0">
+                  <div className="flex items-center gap-2.5 min-w-0">
                     <div
-                      className={`p-2.5 rounded-xl border shrink-0 mt-0.5 ${
+                      className={`p-1.5 rounded-lg border shrink-0 ${
                         isFlashcardsGenerated
                           ? "bg-emerald-50 border-emerald-200 text-emerald-700"
                           : "bg-purple-50 border-purple-200 text-purple-700"
                       }`}
                     >
-                      <Layers className="w-5 h-5" />
+                      <Layers className="w-4 h-4" />
                     </div>
                     <div className="min-w-0">
                       <div className="flex items-center gap-2">
-                        <span className="font-bold text-sm text-[var(--color-text)]">
+                        <span className="font-bold text-xs sm:text-sm text-[var(--color-text)]">
                           فلش‌کارت (Flashcards)
                         </span>
-                        {isFlashcardsGenerated ? (
-                          <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-bold bg-emerald-50 text-emerald-700 border border-emerald-200">
-                            <CheckCircle2 className="w-3 h-3" />
+                        {isFlashcardsGenerated && (
+                          <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-full text-[10px] font-bold bg-emerald-50 text-emerald-700 border border-emerald-200">
+                            <CheckCircle2 className="w-2.5 h-2.5" />
                             <span>
                               تولید شده ({toPersianDigits(contentStatus?.flashcards?.count || 1)} کارت)
                             </span>
                           </span>
-                        ) : (
-                          <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-bold bg-purple-50 text-purple-700 border border-purple-200">
-                            آماده تولید
-                          </span>
                         )}
                       </div>
-                      <p className="text-xs text-[var(--color-text-muted)] mt-1">
-                        کارت‌های مرور اتمیک و یادگیری فاصله‌دار (SRS) برای تثبیت
+                      <p className="text-[11px] text-[var(--color-text-muted)] truncate">
+                        کارت‌های مرور فاصله‌دار (SRS)
                       </p>
                     </div>
                   </div>
@@ -667,54 +671,50 @@ export function GenerateContentModal({
                     checked={isFlashcardsGenerated || selectedFlashcards}
                     disabled={isFlashcardsGenerated || isGenerating}
                     onChange={(e) => setSelectedFlashcards(e.target.checked)}
-                    className="w-5 h-5 rounded-lg border-[var(--color-border)] text-[#008080] focus:ring-[#008080] focus:ring-offset-0 cursor-pointer disabled:opacity-60 disabled:cursor-not-allowed mt-1"
+                    className="w-4 h-4 rounded border-[var(--color-border)] text-[#008080] focus:ring-[#008080] focus:ring-offset-0 cursor-pointer disabled:opacity-60 disabled:cursor-not-allowed shrink-0"
                     aria-label="انتخاب فلش‌کارت"
                   />
                 </label>
 
                 {/* 3. EXAM / QUIZ OPTION */}
                 <div
-                  className={`rounded-2xl border transition-all select-none ${
+                  className={`rounded-xl border transition-all select-none ${
                     isExamGenerated
-                      ? "bg-[var(--color-surface-warm)] border-[var(--color-border)] opacity-80"
+                      ? "bg-[var(--color-surface-warm)]/60 border-[var(--color-border)] opacity-75"
                       : selectedExam
-                      ? "bg-[#008080]/10 border-[#008080] shadow-xs"
-                      : "bg-[var(--color-surface-warm)] border-[var(--color-border)] hover:border-[#008080]/40"
+                      ? "bg-[#008080]/8 border-[#008080]"
+                      : "bg-[var(--color-surface-warm)]/40 border-[var(--color-border)] hover:border-[#008080]/40"
                   }`}
                 >
                   <label
-                    className={`flex items-start justify-between gap-4 p-4 ${
+                    className={`flex items-center justify-between gap-3 px-3 py-2.5 ${
                       isExamGenerated ? "cursor-not-allowed" : "cursor-pointer"
                     }`}
                   >
-                    <div className="flex items-start gap-3.5 min-w-0">
+                    <div className="flex items-center gap-2.5 min-w-0">
                       <div
-                        className={`p-2.5 rounded-xl border shrink-0 mt-0.5 ${
+                        className={`p-1.5 rounded-lg border shrink-0 ${
                           isExamGenerated
                             ? "bg-emerald-50 border-emerald-200 text-emerald-700"
                             : "bg-amber-50 border-amber-200 text-amber-700"
                         }`}
                       >
-                        <HelpCircle className="w-5 h-5" />
+                        <HelpCircle className="w-4 h-4" />
                       </div>
                       <div className="min-w-0">
                         <div className="flex items-center gap-2">
-                          <span className="font-bold text-sm text-[var(--color-text)]">
+                          <span className="font-bold text-xs sm:text-sm text-[var(--color-text)]">
                             آزمون (Exam / Quiz)
                           </span>
-                          {isExamGenerated ? (
-                            <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-bold bg-emerald-50 text-emerald-700 border border-emerald-200">
-                              <CheckCircle2 className="w-3 h-3" />
+                          {isExamGenerated && (
+                            <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-full text-[10px] font-bold bg-emerald-50 text-emerald-700 border border-emerald-200">
+                              <CheckCircle2 className="w-2.5 h-2.5" />
                               <span>تولید شده ({toPersianDigits(contentStatus?.exam?.count || 1)} سؤال)</span>
-                            </span>
-                          ) : (
-                            <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-bold bg-amber-50 text-amber-700 border border-amber-200">
-                              آماده تولید
                             </span>
                           )}
                         </div>
-                        <p className="text-xs text-[var(--color-text-muted)] mt-1">
-                          سؤالات تستی ۴ گزینه‌ای استاندارد همراه با پاسخ تشریحی
+                        <p className="text-[11px] text-[var(--color-text-muted)] truncate">
+                          سؤالات ۴ گزینه‌ای با پاسخ تشریحی
                         </p>
                       </div>
                     </div>
@@ -724,7 +724,7 @@ export function GenerateContentModal({
                       checked={isExamGenerated || selectedExam}
                       disabled={isExamGenerated || isGenerating}
                       onChange={(e) => setSelectedExam(e.target.checked)}
-                      className="w-5 h-5 rounded-lg border-[var(--color-border)] text-[#008080] focus:ring-[#008080] focus:ring-offset-0 cursor-pointer disabled:opacity-60 disabled:cursor-not-allowed mt-1"
+                      className="w-4 h-4 rounded border-[var(--color-border)] text-[#008080] focus:ring-[#008080] focus:ring-offset-0 cursor-pointer disabled:opacity-60 disabled:cursor-not-allowed shrink-0"
                       aria-label="انتخاب آزمون"
                     />
                   </label>
@@ -733,16 +733,16 @@ export function GenerateContentModal({
                   {questionTemplateDoc && !isExamGenerated && selectedExam && (
                     <div
                       data-testid="question-template-notice"
-                      className="px-4 pb-2 pt-2 border-t border-[#008080]/15"
+                      className="px-3 pb-2 pt-2 border-t border-[#008080]/15"
                     >
-                      <div className="flex items-start gap-2.5 p-3 rounded-xl bg-purple-500/10 border border-purple-500/20 text-purple-900 dark:text-purple-200 text-xs">
-                        <Info className="w-4 h-4 text-purple-600 dark:text-purple-400 shrink-0 mt-0.5" />
+                      <div className="flex items-start gap-2 p-2.5 rounded-lg bg-purple-500/10 border border-purple-500/20 text-purple-900 dark:text-purple-200 text-[11px]">
+                        <Info className="w-3.5 h-3.5 text-purple-600 dark:text-purple-400 shrink-0 mt-0.5" />
                         <div>
                           <p className="font-bold">
-                            فایل مرجع سؤال در پک شناسایی شد: {questionTemplateDoc.original_name || "نمونه سؤالات"}
+                            فایل مرجع سؤال: {questionTemplateDoc.original_name || "نمونه سؤالات"}
                           </p>
-                          <p className="text-[11px] opacity-80 leading-relaxed mt-0.5">
-                            سبک، چارچوب و سطح دشواری سؤالات آزمون با الگوگیری از این فایل تنظیم خواهد شد. تمام فکت‌های علمی صرفاً از منابع درسی اصلی استخراج می‌شوند.
+                          <p className="text-[10px] opacity-80 leading-relaxed mt-0.5">
+                            سبک و سطح دشواری سؤالات بر اساس این فایل تنظیم می‌شود.
                           </p>
                         </div>
                       </div>
@@ -753,7 +753,7 @@ export function GenerateContentModal({
                   {!isExamGenerated && selectedExam && (
                     <div
                       data-testid="question-pattern-selector"
-                      className={`px-4 pb-4 ${questionTemplateDoc ? "pt-1" : "pt-3 border-t border-[#008080]/15"} animate-in fade-in duration-150`}
+                      className={`px-3 pb-3 ${questionTemplateDoc ? "pt-1" : "pt-2.5 border-t border-[#008080]/15"} animate-in fade-in duration-150`}
                     >
                       <AvanaSelect
                         id="question-pattern-select"
@@ -777,42 +777,38 @@ export function GenerateContentModal({
 
                 {/* 4. REVIEW SUMMARY OPTION */}
                 <label
-                  className={`flex items-start justify-between gap-4 p-4 rounded-2xl border transition-all cursor-pointer select-none ${
+                  className={`flex items-center justify-between gap-3 px-3 py-2.5 rounded-xl border transition-all cursor-pointer select-none ${
                     isReviewSummaryGenerated
-                      ? "bg-[var(--color-surface-warm)] border-[var(--color-border)] opacity-80 cursor-not-allowed"
+                      ? "bg-[var(--color-surface-warm)]/60 border-[var(--color-border)] opacity-75 cursor-not-allowed"
                       : selectedReviewSummary
-                      ? "bg-[#008080]/10 border-[#008080] shadow-xs"
-                      : "bg-[var(--color-surface-warm)] border-[var(--color-border)] hover:border-[#008080]/40"
+                      ? "bg-[#008080]/8 border-[#008080]"
+                      : "bg-[var(--color-surface-warm)]/40 border-[var(--color-border)] hover:border-[#008080]/40"
                   }`}
                 >
-                  <div className="flex items-start gap-3.5 min-w-0">
+                  <div className="flex items-center gap-2.5 min-w-0">
                     <div
-                      className={`p-2.5 rounded-xl border shrink-0 mt-0.5 ${
+                      className={`p-1.5 rounded-lg border shrink-0 ${
                         isReviewSummaryGenerated
                           ? "bg-emerald-50 border-emerald-200 text-emerald-700"
                           : "bg-teal-50 border-teal-200 text-[#008080]"
                       }`}
                     >
-                      <Zap className="w-5 h-5" />
+                      <Zap className="w-4 h-4" />
                     </div>
                     <div className="min-w-0">
                       <div className="flex items-center gap-2">
-                        <span className="font-bold text-sm text-[var(--color-text)]">
-                          خلاصه مروری (Review Summary)
+                        <span className="font-bold text-xs sm:text-sm text-[var(--color-text)]">
+                          خلاصه مروری
                         </span>
-                        {isReviewSummaryGenerated ? (
-                          <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-bold bg-emerald-50 text-emerald-700 border border-emerald-200">
-                            <CheckCircle2 className="w-3 h-3" />
+                        {isReviewSummaryGenerated && (
+                          <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-full text-[10px] font-bold bg-emerald-50 text-emerald-700 border border-emerald-200">
+                            <CheckCircle2 className="w-2.5 h-2.5" />
                             <span>تولید شده</span>
-                          </span>
-                        ) : (
-                          <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-bold bg-teal-50 text-[#008080] border border-teal-200">
-                            مرور ۱۰–۱۵ دقیقه‌ای
                           </span>
                         )}
                       </div>
-                      <p className="text-xs text-[var(--color-text-muted)] mt-1">
-                        نسخه فوق‌العاده فشرده با حداکثر اطلاعات مهم و نکات کلیدی آزمونی
+                      <p className="text-[11px] text-[var(--color-text-muted)] truncate">
+                        نسخه فشرده نکات کلیدی آزمونی (۱۰–۱۵ دقیقه)
                       </p>
                     </div>
                   </div>
@@ -822,13 +818,59 @@ export function GenerateContentModal({
                     checked={isReviewSummaryGenerated || selectedReviewSummary}
                     disabled={isReviewSummaryGenerated || isGenerating}
                     onChange={(e) => setSelectedReviewSummary(e.target.checked)}
-                    className="w-5 h-5 rounded-lg border-[var(--color-border)] text-[#008080] focus:ring-[#008080] focus:ring-offset-0 cursor-pointer disabled:opacity-60 disabled:cursor-not-allowed mt-1"
+                    className="w-4 h-4 rounded border-[var(--color-border)] text-[#008080] focus:ring-[#008080] focus:ring-offset-0 cursor-pointer disabled:opacity-60 disabled:cursor-not-allowed shrink-0"
                     aria-label="انتخاب خلاصه مروری"
+                  />
+                </label>
+
+                {/* 5. MIND MAP OPTION (supports both generation & regeneration) */}
+                <label
+                  className={`flex items-center justify-between gap-3 px-3 py-2.5 rounded-xl border transition-all cursor-pointer select-none ${
+                    selectedMindMap
+                      ? "bg-[#008080]/8 border-[#008080]"
+                      : "bg-[var(--color-surface-warm)]/40 border-[var(--color-border)] hover:border-[#008080]/40"
+                  }`}
+                >
+                  <div className="flex items-center gap-2.5 min-w-0">
+                    <div
+                      className={`p-1.5 rounded-lg border shrink-0 ${
+                        isMindMapGenerated
+                          ? "bg-emerald-50 border-emerald-200 text-emerald-700"
+                          : "bg-sky-50 border-sky-200 text-sky-700"
+                      }`}
+                    >
+                      <Network className="w-4 h-4" />
+                    </div>
+                    <div className="min-w-0">
+                      <div className="flex items-center gap-2">
+                        <span className="font-bold text-xs sm:text-sm text-[var(--color-text)]">
+                          نقشه ذهنی (Mind Map)
+                        </span>
+                        {isMindMapGenerated && (
+                          <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-full text-[10px] font-bold bg-emerald-50 text-emerald-700 border border-emerald-200">
+                            <CheckCircle2 className="w-2.5 h-2.5" />
+                            <span>تولید شده · قابل تولید مجدد</span>
+                          </span>
+                        )}
+                      </div>
+                      <p className="text-[11px] text-[var(--color-text-muted)] truncate">
+                        درخت مفهومی سلسله‌مراتبی از ساختار فایل
+                      </p>
+                    </div>
+                  </div>
+
+                  <input
+                    type="checkbox"
+                    checked={selectedMindMap}
+                    disabled={isGenerating}
+                    onChange={(e) => setSelectedMindMap(e.target.checked)}
+                    className="w-4 h-4 rounded border-[var(--color-border)] text-[#008080] focus:ring-[#008080] focus:ring-offset-0 cursor-pointer disabled:opacity-60 disabled:cursor-not-allowed shrink-0"
+                    aria-label="انتخاب نقشه ذهنی"
                   />
                 </label>
               </div>
 
-              {/* Cost Estimation Box */}
+              {/* Compact Cost Estimation Bar */}
               {!hideCostEstimate &&
                 Boolean(
                   organizationId &&
@@ -836,65 +878,56 @@ export function GenerateContentModal({
                     newItemsToGenerate.length > 0,
                 ) && (
                   <div
-                  data-testid="cost-estimation-box"
-                  className="p-3.5 sm:p-4 rounded-2xl bg-teal-500/5 border border-teal-500/20 space-y-1.5"
-                >
-                  <div className="flex items-center justify-between gap-2">
-                    <div className="flex items-center gap-2 text-xs font-bold text-[var(--color-text)]">
-                      <Coins className="w-4 h-4 text-[#008080]" />
-                      <span>هزینه تقریبی تولید محتوا</span>
-                    </div>
-                    {isCostLoading ? (
-                      <div className="flex items-center gap-1.5 text-xs text-[var(--color-text-muted)] font-medium">
-                        <Loader2 className="w-3.5 h-3.5 animate-spin text-[#008080]" />
-                        <span>در حال برآورد هزینه...</span>
+                    data-testid="cost-estimation-box"
+                    className="px-3 py-2.5 rounded-xl bg-teal-500/5 border border-teal-500/20 space-y-1"
+                  >
+                    <div className="flex items-center justify-between gap-2">
+                      <div className="flex items-center gap-1.5 text-xs font-semibold text-[var(--color-text)]">
+                        <Coins className="w-3.5 h-3.5 text-[#008080]" />
+                        <span>هزینه تقریبی</span>
                       </div>
-                    ) : isPackSourcesUnready ? (
-                      <div className="flex items-center gap-1 text-xs text-amber-600 font-medium">
-                        <Clock className="w-3.5 h-3.5" />
-                        <span>در انتظار آماده‌سازی منابع</span>
-                      </div>
-                    ) : isCostError ? (
-                      <div className="flex items-center gap-2">
-                        <span className="text-xs text-rose-600 font-bold">خطا در برآورد</span>
-                        <button
-                          type="button"
-                          onClick={() => void refetchCost()}
-                          className="px-2 py-0.5 rounded-lg bg-rose-50 border border-rose-200 text-[11px] text-rose-700 hover:bg-rose-100 flex items-center gap-1 cursor-pointer font-bold transition-colors"
+                      {isCostLoading ? (
+                        <div className="flex items-center gap-1.5 text-[11px] text-[var(--color-text-muted)]">
+                          <Loader2 className="w-3 h-3 animate-spin text-[#008080]" />
+                          <span>در حال برآورد...</span>
+                        </div>
+                      ) : isPackSourcesUnready ? (
+                        <span className="text-[11px] text-amber-600 font-medium">
+                          در انتظار آماده‌سازی منابع
+                        </span>
+                      ) : isCostError ? (
+                        <div className="flex items-center gap-2">
+                          <span className="text-[11px] text-rose-600 font-bold">خطا در برآورد</span>
+                          <button
+                            type="button"
+                            onClick={() => void refetchCost()}
+                            className="px-2 py-0.5 rounded-lg bg-rose-50 border border-rose-200 text-[11px] text-rose-700 hover:bg-rose-100 flex items-center gap-1 cursor-pointer font-bold transition-colors"
+                          >
+                            <RefreshCw className="w-3 h-3" />
+                            <span>تلاش مجدد</span>
+                          </button>
+                        </div>
+                      ) : costEstimate ? (
+                        <span
+                          className="text-xs sm:text-sm font-black text-[#008080]"
+                          data-testid="estimated-cost-display"
                         >
-                          <RefreshCw className="w-3 h-3" />
-                          <span>تلاش مجدد</span>
-                        </button>
-                      </div>
-                    ) : costEstimate ? (
-                      <span
-                        className="text-sm font-black text-[#008080]"
-                        data-testid="estimated-cost-display"
-                      >
-                        حدود {toPersianDigits(costEstimate.formatted_price)}
-                      </span>
-                    ) : null}
+                          حدود {toPersianDigits(costEstimate.formatted_price)}
+                        </span>
+                      ) : null}
+                    </div>
+                    {isEstimateFailed && (
+                      <p className="text-[10px] text-rose-600">
+                        دریافت برآورد هزینه ناموفق بود. لطفاً روی «تلاش مجدد» کلیک کنید.
+                      </p>
+                    )}
                   </div>
-                  {isPackSourcesUnready ? (
-                    <p className="text-[11px] text-amber-700 font-medium leading-relaxed">
-                      هزینه پس از آماده‌شدن همه منابع قابل برآورد است.
-                    </p>
-                  ) : isEstimateFailed ? (
-                    <p className="text-[11px] text-rose-600 font-medium">
-                      دریافت برآورد هزینه ناموفق بود. برای فعال‌شدن تولید محتوا، لطفاً روی «تلاش مجدد» کلیک کنید.
-                    </p>
-                  ) : (
-                    <p className="text-[11px] text-[var(--color-text-muted)] leading-relaxed">
-                      {costEstimate?.disclaimer || "هزینه نهایی ممکن است بر اساس خروجی واقعی کمی متفاوت باشد."}
-                    </p>
-                  )}
-                </div>
-              )}
+                )}
 
               {/* Validation Warning when 0 ungenerated items selected */}
               {hasNoNewSelection && !allAvailableGenerated && (
-                <div className="flex items-center gap-2 p-3 rounded-xl bg-amber-50 border border-amber-200 text-amber-800 text-xs">
-                  <AlertCircle className="w-4 h-4 shrink-0" />
+                <div className="flex items-center gap-2 p-2.5 rounded-xl bg-amber-50 border border-amber-200 text-amber-800 text-[11px]">
+                  <AlertCircle className="w-3.5 h-3.5 shrink-0" />
                   <span>حداقل یک نوع محتوا را برای تولید انتخاب کنید.</span>
                 </div>
               )}
@@ -903,13 +936,13 @@ export function GenerateContentModal({
               {isBalanceInsufficient && (
                 <div
                   data-testid="insufficient-balance-warning"
-                  className="flex items-center gap-2 p-3.5 rounded-xl bg-rose-50 border border-rose-200 text-rose-800 text-xs"
+                  className="flex items-center gap-2 p-2.5 rounded-xl bg-rose-50 border border-rose-200 text-rose-800 text-[11px]"
                 >
                   <Wallet className="w-4 h-4 shrink-0 text-rose-600" />
                   <div className="flex-1">
-                    <span className="font-bold">موجودی کیف پول شما کافی نیست.</span>{" "}
+                    <span className="font-bold">موجودی کیف پول کافی نیست.</span>{" "}
                     <span>
-                      هزینه این عملیات {toPersianDigits(estimatedPriceToman.toLocaleString("fa-IR"))} تومان است (موجودی فعلی شما: {toPersianDigits((walletData?.balance ?? 0).toLocaleString("fa-IR"))} تومان).
+                      ({toPersianDigits(estimatedPriceToman.toLocaleString("fa-IR"))} تومان، موجودی: {toPersianDigits((walletData?.balance ?? 0).toLocaleString("fa-IR"))} تومان)
                     </span>
                   </div>
                 </div>
@@ -918,24 +951,21 @@ export function GenerateContentModal({
           )}
 
           {/* Footer Actions */}
-          <div className="pt-3 border-t border-[var(--color-border)] flex flex-col sm:flex-row items-stretch sm:items-center justify-between gap-3">
-            <div className="text-[11px] text-[var(--color-text-muted)] flex items-center gap-1.5 justify-center sm:justify-start">
-              <Info className="w-3.5 h-3.5 shrink-0" />
-              <span>
-                {newItemsToGenerate.length > 0
-                  ? `${toPersianDigits(newItemsToGenerate.length)} نوع محتوا برای تولید در صف قرار خواهد گرفت.`
-                  : "موردی برای تولید انتخاب نشده است."}
-              </span>
-            </div>
+          <div className="pt-2.5 border-t border-[var(--color-border)] flex items-center justify-between gap-2.5">
+            <span className="text-[11px] text-[var(--color-text-muted)]">
+              {newItemsToGenerate.length > 0
+                ? `${toPersianDigits(newItemsToGenerate.length)} مورد انتخاب شده`
+                : "موردی انتخاب نشده"}
+            </span>
 
             <div className="flex items-center gap-2">
               <button
                 type="button"
                 onClick={onClose}
-                className="flex-1 sm:flex-initial px-4 py-2.5 rounded-xl border border-[var(--color-border)] bg-[var(--color-surface)] hover:bg-[var(--color-surface-warm)] text-[var(--color-text-muted)] hover:text-[var(--color-text)] text-xs font-bold transition-colors text-center"
+                className="px-3.5 py-2 rounded-xl border border-[var(--color-border)] bg-[var(--color-surface)] hover:bg-[var(--color-surface-warm)] text-[var(--color-text-muted)] hover:text-[var(--color-text)] text-xs font-bold transition-colors"
                 title={isGenerating ? "بستن پنجره (تولید در پس‌زمینه ادامه می‌یابد)" : "انصراف"}
               >
-                {isGenerating ? "بستن پنجره" : "انصراف"}
+                {isGenerating ? "بستن" : "انصراف"}
               </button>
 
               {!allAvailableGenerated && (
@@ -950,7 +980,7 @@ export function GenerateContentModal({
                     isEstimateFailed ||
                     isBalanceInsufficient
                   }
-                  className="flex-1 sm:flex-initial px-5 py-2.5 rounded-xl bg-[#008080] hover:bg-[#007575] active:bg-[#006060] disabled:opacity-50 disabled:cursor-not-allowed text-white text-xs font-bold transition-all shadow-xs flex items-center justify-center gap-2"
+                  className="px-4 py-2 rounded-xl bg-[#008080] hover:bg-[#007575] active:bg-[#006060] disabled:opacity-50 disabled:cursor-not-allowed text-white text-xs font-bold transition-all shadow-xs flex items-center justify-center gap-1.5"
                 >
                   {isGenerating ? (
                     <>

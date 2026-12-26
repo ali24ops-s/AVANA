@@ -4,7 +4,7 @@ import { createRequire } from "node:module";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import React from "react";
 import ReactDOMServer from "react-dom/server";
-import ReactMarkdown from "react-markdown";
+import ReactMarkdown, { defaultUrlTransform } from "react-markdown";
 import remarkGfm from "remark-gfm";
 import remarkMath from "remark-math";
 import rehypeKatex from "rehype-katex";
@@ -328,6 +328,17 @@ export function escapeHtml(str: unknown): string {
     .replace(/'/g, "&#39;");
 }
 
+const MAX_SAFE_DATA_IMAGE_LENGTH = 2_800_000; // ~2 MB decoded image payload
+const SAFE_DATA_IMAGE_URI_RE =
+  /^data:image\/(?:png|jpeg|jpg|webp|gif);base64,[a-z0-9+/=]+$/i;
+
+function isSafeDataImageUrl(url?: string): boolean {
+  if (!url || typeof url !== "string") return false;
+  const compact = url.replace(/[\s\u0000-\u001f]+/g, "");
+  if (compact.length > MAX_SAFE_DATA_IMAGE_LENGTH) return false;
+  return SAFE_DATA_IMAGE_URI_RE.test(compact);
+}
+
 function isSafeHref(href?: string): boolean {
   if (!href) return false;
   const trimmed = href.trim();
@@ -539,13 +550,101 @@ const CALLOUT_THEMES: Record<CalloutType, CalloutTheme> = {
   },
 };
 
+function extractPdfChildText(node: React.ReactNode): string {
+  if (typeof node === "string" || typeof node === "number") {
+    return String(node);
+  }
+  if (Array.isArray(node)) {
+    return node.map(extractPdfChildText).join("");
+  }
+  if (React.isValidElement<{ children?: React.ReactNode }>(node)) {
+    return extractPdfChildText(node.props.children);
+  }
+  return "";
+}
+
+function stripPdfMistakePrefix(node: React.ReactNode): React.ReactNode {
+  const prefixRegex =
+    /^(?:✕|✓)?\s*(?:برداشت\s*اشتباه|اشتباه\s*رایج|اشتباه|باور\s*غلط|توضیح\s*صحیح|پاسخ\s*صحیح|توضیح|اصلاحیه|صحیح|درست)\s*[:：]?\s*/i;
+  if (Array.isArray(node)) {
+    if (node.length === 0) return node;
+    const first = node[0];
+    if (typeof first === "string") {
+      return [first.replace(prefixRegex, ""), ...node.slice(1)];
+    }
+    if (React.isValidElement<{ children?: React.ReactNode }>(first)) {
+      const innerText = extractPdfChildText(first);
+      if (
+        /^(?:✕|✓)?\s*(?:برداشت\s*اشتباه|اشتباه\s*رایج|اشتباه|باور\s*غلط|توضیح\s*صحیح|پاسخ\s*صحیح|توضیح|اصلاحیه|صحیح|درست)\s*[:：]?\s*$/i.test(
+          innerText.trim(),
+        )
+      ) {
+        return node.slice(1);
+      }
+    }
+    return node;
+  }
+  if (typeof node === "string") {
+    return node.replace(prefixRegex, "");
+  }
+  return node;
+}
+
+function enhanceUltraCalloutChildren(type: CalloutType, children: React.ReactNode): React.ReactNode {
+  if (type !== "common-mistake") {
+    return children;
+  }
+  return React.Children.map(children, (child) => {
+    if (!React.isValidElement<{ children?: React.ReactNode }>(child)) {
+      return child;
+    }
+    const childNodes = React.Children.toArray(child.props.children);
+    let splitIndex = -1;
+    for (let i = 0; i < childNodes.length; i++) {
+      const text = extractPdfChildText(childNodes[i]).trim();
+      if (i > 0 && /^(?:✓\s*)?(?:توضیح\s*صحیح|پاسخ\s*صحیح|اصلاحیه|صحیح|درست)\s*[:：]?$/i.test(text)) {
+        splitIndex = i;
+        break;
+      }
+    }
+    if (splitIndex > 0) {
+      const mistakePart = childNodes.slice(0, splitIndex);
+      const correctionPart = childNodes.slice(splitIndex);
+      return React.createElement("div", { className: "callout-mistake-pair" }, [
+        React.createElement("div", { className: "callout-mistake-row", key: "m" }, [
+          React.createElement("span", { className: "callout-mistake-label is-wrong", key: "ml" }, "✕ برداشت اشتباه:"),
+          React.createElement("span", { className: "callout-mistake-body", key: "mb" }, stripPdfMistakePrefix(mistakePart)),
+        ]),
+        React.createElement("div", { className: "callout-mistake-row", key: "c" }, [
+          React.createElement("span", { className: "callout-mistake-label is-right", key: "cl" }, "✓ توضیح صحیح:"),
+          React.createElement("span", { className: "callout-mistake-body", key: "cb" }, stripPdfMistakePrefix(correctionPart)),
+        ]),
+      ]);
+    }
+    const text = extractPdfChildText(child.props.children).trim();
+    const isMistake = /^(?:✕\s*)?(?:برداشت\s*اشتباه|اشتباه\s*رایج|اشتباه|باور\s*غلط)\s*[:：]/i.test(text);
+    const isCorrection = /^(?:✓\s*)?(?:توضیح\s*صحیح|پاسخ\s*صحیح|توضیح|اصلاحیه|صحیح|درست)\s*[:：]/i.test(text);
+    if (isMistake || isCorrection) {
+      return React.createElement("div", { className: "callout-mistake-row" }, [
+        React.createElement(
+          "span",
+          { className: `callout-mistake-label ${isMistake ? "is-wrong" : "is-right"}`, key: "lbl" },
+          isMistake ? "✕ برداشت اشتباه:" : "✓ توضیح صحیح:",
+        ),
+        React.createElement("span", { className: "callout-mistake-body", key: "bdy" }, stripPdfMistakePrefix(child.props.children)),
+      ]);
+    }
+    return child;
+  });
+}
+
 /**
  * Renders rich educational markdown into high-fidelity, print-optimized HTML.
  * Supports: GFM tables, KaTeX math, AVANA 11 callouts, chemical structures, charts, lists, and safe HTML.
  */
 export function markdownToSafeHtml(
   markdown: string,
-  options?: { enableCallouts?: boolean },
+  options?: { enableCallouts?: boolean; calloutVariant?: "pdf" | "ultra" },
 ): string {
   if (!markdown || typeof markdown !== "string") return "";
 
@@ -559,17 +658,56 @@ export function markdownToSafeHtml(
       : [remarkGfm, remarkMath, remarkLessonCallouts];
   const rehypePlugins: any[] = [[rehypeKatex, { output: "html", throwOnError: false, strict: false }]];
 
+  const calloutVariant = options?.calloutVariant ?? "pdf";
+
   const element = React.createElement(ReactMarkdown as any, {
     remarkPlugins,
     rehypePlugins,
+    urlTransform: (url: string, key: string) => {
+      if (key === "src" && isSafeDataImageUrl(url)) {
+        return url.replace(/[\s\u0000-\u001f]+/g, "");
+      }
+      return defaultUrlTransform(url);
+    },
     components: {
       callout: ({ type, title, children }: { type?: CalloutType; title?: string; children?: React.ReactNode }) => {
-        const theme = CALLOUT_THEMES[type || "tip"] || CALLOUT_THEMES.tip;
+        const calloutType = type || "tip";
+        const theme = CALLOUT_THEMES[calloutType] || CALLOUT_THEMES.tip;
         const displayTitle = title || "نکته آموزشی";
+        if (calloutVariant === "ultra") {
+          const ultraIconSvg = theme.iconSvg
+            .replace(/class="callout-icon"/g, 'class="callout-ultra-icon"')
+            .replace(/stroke="[^"]+"/g, 'stroke="currentColor"');
+          return React.createElement(
+            "div",
+            {
+              className: "lesson-callout callout-ultra",
+              dir: "rtl",
+              "data-testid": `callout-${calloutType}`,
+              "data-callout-type": calloutType,
+            },
+            [
+              React.createElement("div", { className: "callout-ultra-header", key: "header" }, [
+                React.createElement("span", {
+                  className: "callout-ultra-icon-wrap",
+                  dangerouslySetInnerHTML: { __html: ultraIconSvg },
+                  key: "icon",
+                }),
+                React.createElement("span", { className: "callout-ultra-title", key: "title" }, displayTitle),
+                React.createElement("span", { className: "callout-ultra-pip", "aria-hidden": "true", key: "pip" }),
+              ]),
+              React.createElement(
+                "div",
+                { className: "callout-ultra-content", key: "content" },
+                enhanceUltraCalloutChildren(calloutType, children),
+              ),
+            ],
+          );
+        }
         return React.createElement(
           "div",
           {
-            className: `callout callout-${type || "tip"}`,
+            className: `callout callout-${calloutType}`,
             style: {
               borderRightColor: theme.borderColor,
               backgroundColor: theme.bgColor,
@@ -654,11 +792,15 @@ export function markdownToSafeHtml(
       blockquote: ({ children, node, ...props }: any) => React.createElement("blockquote", { className: "content-blockquote", ...props }, children),
       hr: ({ node, ...props }: any) => React.createElement("hr", { className: "content-hr", ...props }),
       img: ({ alt, src, ...props }: any) => {
-        if (!src) return null;
+        if (!src || typeof src !== "string") return null;
+        const compactSrc = src.replace(/[\s\u0000-\u001f]+/g, "");
+        if (/^data:/i.test(compactSrc) && !isSafeDataImageUrl(compactSrc)) {
+          return null;
+        }
         return React.createElement("figure", { className: "content-figure" }, [
           React.createElement("img", {
             className: "content-img",
-            src,
+            src: /^data:/i.test(compactSrc) ? compactSrc : src,
             alt: alt || "تصویر آموزشی",
             key: "img",
             ...props,
@@ -767,7 +909,7 @@ export function markdownToSafeHtml(
                       : null,
                     parsedStructure.smiles && svgString
                       ? React.createElement("div", { className: "chem-field chem-smiles-badge-field", key: "s-badge" }, [
-                          React.createElement("span", { className: "chem-label", key: "sl" }, "SMILES:"),
+                          React.createElement("span", { className: "chem-label", dir: "ltr", key: "sl" }, "SMILES:"),
                           React.createElement("code", { className: "chem-smiles-badge", dir: "ltr", key: "sc" }, parsedStructure.smiles),
                         ])
                       : null,

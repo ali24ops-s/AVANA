@@ -1,0 +1,752 @@
+/* ======================================================================
+   @avana/pack-renderer — Foundation CSS Tokens & Base Scope
+   Light-first, RTL, Estedad typography. No glassmorphism.
+   ====================================================================== */
+
+.avana-pack-renderer {
+  /* Typography */
+  --apr-font-sans: "Estedad", system-ui, -apple-system, BlinkMacSystemFont,
+    "Segoe UI", Roboto, sans-serif;
+  --apr-font-mono: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas,
+    monospace;
+
+  /* Light-first AVANA Surface & Background Palette */
+  --apr-bg-default: var(--avana-bg-default, #f7f9fa);
+  --apr-bg-subtle: var(--avana-bg-subtle, #eef1f3);
+  --apr-surface: var(--avana-surface-1, #ffffff);
+  --apr-surface-soft: var(--avana-surface-2, #f7f9fa);
+
+  /* Brand Accent Tokens */
+  --apr-primary: var(--color-primary, #008080);
+  --apr-primary-dark: var(--color-primary-dark, #006666);
+  --apr-primary-light: var(--color-primary-light, #e0f2f2);
+  --apr-primary-soft: var(--color-primary-soft, #f0fafa);
+  --apr-warm: var(--avana-warm, #f0e6d2);
+  --apr-info-accent: var(--avana-blue-dark, #5ba0c4);
+
+  /* Text Tokens */
+  --apr-text-primary: var(--avana-text-primary, #1a2226);
+  --apr-text-secondary: var(--avana-text-secondary, #3d4f55);
+  --apr-text-muted: var(--avana-text-muted, #5b6268);
+
+  /* Border Tokens */
+  --apr-border: var(--avana-border-default, #e2e7ea);
+  --apr-border-subtle: var(--avana-border-subtle, #eef1f3);
+
+  /* Semantic Feedback Tokens */
+  --apr-success: var(--avana-success, #3d8f6e);
+  --apr-success-bg: var(--avana-success-bg, #e4f4ec);
+  --apr-success-border: var(--avana-success-border, #9ed4bb);
+
+  --apr-warning: var(--avana-warning, #c2853f);
+  --apr-warning-bg: var(--avana-warning-bg, #fdf2e4);
+  --apr-warning-border: var(--avana-warning-border, #e8c18a);
+
+  --apr-error: var(--avana-error, #b84c4c);
+  --apr-error-bg: var(--avana-error-bg, #fde8e8);
+  --apr-error-border: var(--avana-error-border, #e8a0a0);
+
+  /* Spacing & Radii Tokens for Future Renderers */
+  --apr-radius-sm: 10px;
+  --apr-radius-md: 12px;
+  --apr-radius-lg: 16px;
+  --apr-radius-xl: 20px;
+
+  --apr-shadow-card: 0 2px 8px rgba(26, 34, 38, 0.04);
+
+  /* Base Scope Styles */
+  direction: rtl;
+  font-family: var(--apr-font-sans);
+  color: var(--apr-text-primary);
+  background-color: var(--apr-bg-default);
+  line-height: 1.9;
+  box-sizing: border-box;
+}
+
+.avana-pack-renderer *,
+.avana-pack-renderer *::before,
+.avana-pack-renderer *::after {
+  box-sizing: border-box;
+}
+
+/* ======================================================================
+   Scoped Rich Lesson & Callout Styles
+   All rules are strictly scoped under .avana-pack-renderer.
+   ====================================================================== */
+
+.avana-pack-renderer .pack-rich-content {
+  max-width: 100%;
+  overflow-wrap: break-word;
+  word-wrap: break-word;
+  color: var(--apr-text-primary);
+  direction: rtl;
+  text-align: right;
+}
+
+.avana-pack-renderer .pack-rich-content h1,
+.avana-pack-renderer .pack-rich-content .content-h1 {
+  font-size: 19px;
+  font-weight: 800;
+  margin: 22px 0 10px;
+  color: var(--apr-primary-dark);
+  line-height: 1.45;
+}
+
+.avana-pack-renderer .pack-rich-content h2,
+.avana-pack-renderer .pack-rich-content .content-h2 {
+  font-size: 16.5px;
+  font-weight: 800;
+  margin: 20px 0 10px;
+  color: var(--apr-text-primary);
+  border-bottom: 1px solid var(--apr-border-subtle);
+  padding-bottom: 5px;
+  line-height: 1.5;
+}
+
+.avana-pack-renderer .pack-rich-content h3,
+.avana-pack-renderer .pack-rich-content .content-h3 {
+  font-size: 15px;
+  font-weight: 700;
+  margin: 14px 0 6px;
+  color: var(--apr-text-secondary);
+  line-height: 1.5;
+}
+
+.avana-pack-renderer .pack-rich-content p,
+.avana-pack-renderer .pack-rich-content .content-p {
+  margin-bottom: 12px;
+  font-size: 14.5px;
+  line-height: 1.9;
+  color: var(--apr-text-primary);
+}
+
+.avana-pack-renderer .pack-rich-content ul,
+.avana-pack-renderer .pack-rich-content ol {
+  padding-right: 22px;
+  margin-bottom: 14px;
+  list-style-position: outside;
+}
+
+.avana-pack-renderer .pack-rich-content ul {
+  list-style-type: disc;
+}
+
+.avana-pack-renderer .pack-rich-content ol {
+  list-style-type: decimal;
+}
+
+.avana-pack-renderer .pack-rich-content li {
+  margin-bottom: 6px;
+  font-size: 14.5px;
+  line-height: 1.85;
+}
+
+.avana-pack-renderer .pack-rich-content blockquote {
+  margin: 14px 0;
+  padding: 10px 16px;
+  border-right: 3px solid var(--apr-primary);
+  background: var(--apr-primary-soft);
+  border-radius: 0 var(--apr-radius-md) var(--apr-radius-md) 0;
+  color: var(--apr-text-primary);
+  line-height: 1.95;
+}
+
+.avana-pack-renderer .pack-rich-content a {
+  color: var(--apr-primary-dark);
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}
+
+.avana-pack-renderer .pack-rich-content code {
+  font-family: var(--apr-font-mono);
+  font-size: 0.88em;
+  background: var(--apr-surface-soft);
+  padding: 1px 5px;
+  border-radius: 5px;
+  direction: ltr;
+  unicode-bidi: isolate;
+}
+
+.avana-pack-renderer .pack-rich-content pre {
+  direction: ltr;
+  text-align: left;
+  overflow-x: auto;
+  padding: 12px 14px;
+  border-radius: var(--apr-radius-sm);
+  background: var(--apr-surface-soft);
+  border: 1px solid var(--apr-border);
+  margin: 14px 0;
+}
+
+.avana-pack-renderer .pack-rich-content pre code {
+  background: transparent;
+  padding: 0;
+}
+
+.avana-pack-renderer .pack-rich-content .table-container {
+  overflow-x: auto;
+  margin: 16px 0;
+  border: 1px solid var(--apr-border);
+  border-radius: var(--apr-radius-md);
+  max-width: 100%;
+}
+
+.avana-pack-renderer .pack-rich-content table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 13px;
+}
+
+.avana-pack-renderer .pack-rich-content th {
+  background: var(--apr-primary-soft);
+  color: var(--apr-primary-dark);
+  font-weight: 700;
+  padding: 10px 12px;
+  border-bottom: 1px solid var(--apr-border);
+  text-align: right;
+}
+
+.avana-pack-renderer .pack-rich-content td {
+  padding: 9px 12px;
+  border-bottom: 1px solid var(--apr-border-subtle);
+}
+
+.avana-pack-renderer .pack-rich-content img {
+  max-width: 100%;
+  border-radius: var(--apr-radius-md);
+}
+
+.avana-pack-renderer .pack-rich-content .katex-display {
+  direction: ltr;
+  overflow-x: auto;
+  max-width: 100%;
+  padding: 6px 0;
+  background: transparent;
+  border: none;
+}
+
+.avana-pack-renderer .pack-rich-content .katex {
+  direction: ltr;
+  unicode-bidi: isolate;
+}
+
+.avana-pack-renderer .pack-rich-content mark.search-hl {
+  background: #fef08a;
+  color: var(--apr-text-primary);
+  padding: 0 2px;
+  border-radius: 3px;
+}
+
+.avana-pack-renderer .pack-rich-content .lesson-callout.callout-ultra {
+  width: 100%;
+  max-width: 100%;
+  min-width: 0;
+  margin: 14px 0;
+  padding: 4px 16px 4px 4px;
+  border-right-width: 2.5px;
+  border-right-style: solid;
+  background: transparent;
+  overflow-wrap: break-word;
+}
+
+.avana-pack-renderer .pack-rich-content .callout-ultra-header {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  margin-bottom: 6px;
+  user-select: none;
+}
+
+.avana-pack-renderer .pack-rich-content .callout-ultra-icon-wrap {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+}
+
+.avana-pack-renderer .pack-rich-content .callout-ultra-icon {
+  width: 15px;
+  height: 15px;
+  flex-shrink: 0;
+}
+
+.avana-pack-renderer .pack-rich-content .callout-ultra-title {
+  font-weight: 700;
+  font-size: 14px;
+  color: var(--apr-text-primary);
+  letter-spacing: -0.01em;
+}
+
+.avana-pack-renderer .pack-rich-content .callout-ultra-content {
+  font-size: 14.5px;
+  color: var(--apr-text-secondary);
+  line-height: 1.95;
+  overflow-wrap: break-word;
+  word-break: break-word;
+  min-width: 0;
+}
+
+.avana-pack-renderer .pack-rich-content .callout-ultra-content > p,
+.avana-pack-renderer .pack-rich-content .callout-ultra-content > .content-p {
+  margin-bottom: 6px;
+  color: var(--apr-text-secondary);
+  line-height: 1.95;
+}
+
+.avana-pack-renderer .pack-rich-content .callout-ultra-content > *:first-child {
+  margin-top: 0;
+}
+
+.avana-pack-renderer .pack-rich-content .callout-ultra-content > *:last-child,
+.avana-pack-renderer .pack-rich-content .callout-ultra-content p:last-child {
+  margin-bottom: 0;
+}
+
+.avana-pack-renderer .pack-rich-content .callout-ultra-content ul,
+.avana-pack-renderer .pack-rich-content .callout-ultra-content ol {
+  padding-right: 18px;
+  margin: 6px 0;
+}
+
+.avana-pack-renderer .pack-rich-content .callout-ultra-content li {
+  line-height: 1.95;
+  margin-bottom: 4px;
+}
+
+.avana-pack-renderer .pack-rich-content .callout-mistake-pair {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin: 2px 0;
+}
+
+.avana-pack-renderer .pack-rich-content .callout-mistake-row {
+  display: flex;
+  align-items: baseline;
+  gap: 6px;
+  line-height: 1.95;
+  flex-wrap: wrap;
+}
+
+.avana-pack-renderer .pack-rich-content .callout-mistake-label {
+  font-size: 12px;
+  font-weight: 700;
+  flex-shrink: 0;
+  user-select: none;
+}
+
+.avana-pack-renderer .pack-rich-content .callout-mistake-label.is-wrong {
+  color: #e11d48;
+}
+
+.avana-pack-renderer .pack-rich-content .callout-mistake-label.is-right {
+  color: #059669;
+}
+
+.avana-pack-renderer .pack-rich-content .callout-mistake-body {
+  flex: 1;
+  min-width: 0;
+}
+
+/* Canonical per-type accent parity for all 11 CalloutType values (Offline HTML & Online React) */
+.avana-pack-renderer .lesson-callout.callout-ultra[data-callout-type="warning"] {
+  border-right-color: #f59e0b;
+}
+.avana-pack-renderer .lesson-callout.callout-ultra[data-callout-type="warning"] .callout-ultra-icon-wrap {
+  color: #f59e0b;
+}
+.avana-pack-renderer .lesson-callout.callout-ultra[data-callout-type="warning"] .callout-ultra-pip {
+  background-color: #f59e0b;
+}
+
+.avana-pack-renderer .lesson-callout.callout-ultra[data-callout-type="common-mistake"] {
+  border-right-color: #f43f5e;
+}
+.avana-pack-renderer .lesson-callout.callout-ultra[data-callout-type="common-mistake"] .callout-ultra-icon-wrap {
+  color: #f43f5e;
+}
+.avana-pack-renderer .lesson-callout.callout-ultra[data-callout-type="common-mistake"] .callout-ultra-pip {
+  background-color: #f43f5e;
+}
+
+.avana-pack-renderer .lesson-callout.callout-ultra[data-callout-type="important"] {
+  border-right-color: #8b5cf6;
+}
+.avana-pack-renderer .lesson-callout.callout-ultra[data-callout-type="important"] .callout-ultra-icon-wrap {
+  color: #8b5cf6;
+}
+.avana-pack-renderer .lesson-callout.callout-ultra[data-callout-type="important"] .callout-ultra-pip {
+  background-color: #8b5cf6;
+}
+
+.avana-pack-renderer .lesson-callout.callout-ultra[data-callout-type="tip"],
+.avana-pack-renderer .lesson-callout.callout-ultra[data-callout-type="educational-tip"] {
+  border-right-color: #f59e0b;
+}
+.avana-pack-renderer .lesson-callout.callout-ultra[data-callout-type="tip"] .callout-ultra-icon-wrap,
+.avana-pack-renderer .lesson-callout.callout-ultra[data-callout-type="educational-tip"] .callout-ultra-icon-wrap {
+  color: #f59e0b;
+}
+.avana-pack-renderer .lesson-callout.callout-ultra[data-callout-type="tip"] .callout-ultra-pip,
+.avana-pack-renderer .lesson-callout.callout-ultra[data-callout-type="educational-tip"] .callout-ultra-pip {
+  background-color: #f59e0b;
+}
+
+.avana-pack-renderer .lesson-callout.callout-ultra[data-callout-type="clinical-point"] {
+  border-right-color: #10b981;
+}
+.avana-pack-renderer .lesson-callout.callout-ultra[data-callout-type="clinical-point"] .callout-ultra-icon-wrap {
+  color: #10b981;
+}
+.avana-pack-renderer .lesson-callout.callout-ultra[data-callout-type="clinical-point"] .callout-ultra-pip {
+  background-color: #10b981;
+}
+
+.avana-pack-renderer .lesson-callout.callout-ultra[data-callout-type="drug-application"] {
+  border-right-color: #0ea5e9;
+}
+.avana-pack-renderer .lesson-callout.callout-ultra[data-callout-type="drug-application"] .callout-ultra-icon-wrap {
+  color: #0ea5e9;
+}
+.avana-pack-renderer .lesson-callout.callout-ultra[data-callout-type="drug-application"] .callout-ultra-pip {
+  background-color: #0ea5e9;
+}
+
+.avana-pack-renderer .lesson-callout.callout-ultra[data-callout-type="contraindication"] {
+  border-right-color: #ef4444;
+}
+.avana-pack-renderer .lesson-callout.callout-ultra[data-callout-type="contraindication"] .callout-ultra-icon-wrap {
+  color: #ef4444;
+}
+.avana-pack-renderer .lesson-callout.callout-ultra[data-callout-type="contraindication"] .callout-ultra-pip {
+  background-color: #ef4444;
+}
+
+.avana-pack-renderer .lesson-callout.callout-ultra[data-callout-type="key-point"] {
+  border-right-color: #14b8a6;
+}
+.avana-pack-renderer .lesson-callout.callout-ultra[data-callout-type="key-point"] .callout-ultra-icon-wrap {
+  color: #14b8a6;
+}
+.avana-pack-renderer .lesson-callout.callout-ultra[data-callout-type="key-point"] .callout-ultra-pip {
+  background-color: #14b8a6;
+}
+
+.avana-pack-renderer .lesson-callout.callout-ultra[data-callout-type="understanding"] {
+  border-right-color: #0ea5e9;
+}
+.avana-pack-renderer .lesson-callout.callout-ultra[data-callout-type="understanding"] .callout-ultra-icon-wrap {
+  color: #0ea5e9;
+}
+.avana-pack-renderer .lesson-callout.callout-ultra[data-callout-type="understanding"] .callout-ultra-pip {
+  background-color: #0ea5e9;
+}
+
+.avana-pack-renderer .lesson-callout.callout-ultra[data-callout-type="supplementary"] {
+  border-right-color: #6366f1;
+}
+.avana-pack-renderer .lesson-callout.callout-ultra[data-callout-type="supplementary"] .callout-ultra-icon-wrap {
+  color: #6366f1;
+}
+.avana-pack-renderer .lesson-callout.callout-ultra[data-callout-type="supplementary"] .callout-ultra-pip {
+  background-color: #6366f1;
+}
+
+/* ======================================================================
+   Academic Chemical Structure, Reaction & Chart Cards (Mobile & RTL-safe)
+   ====================================================================== */
+
+.avana-pack-renderer .pack-rich-content .academic-chem-card,
+.avana-pack-renderer .pack-rich-content .academic-chart-card {
+  margin: 16px 0;
+  border: 1px solid #ccfbf1;
+  border-right: 4px solid #0d9488;
+  background: #f0fdfa;
+  border-radius: 12px;
+  padding: 12px 14px;
+  max-width: 100%;
+  min-width: 0;
+}
+
+.avana-pack-renderer .pack-rich-content .academic-chart-card {
+  border-color: #e2e8f0;
+  border-right-color: #6366f1;
+  background: #f8fafc;
+}
+
+.avana-pack-renderer .pack-rich-content .chem-header,
+.avana-pack-renderer .pack-rich-content .chart-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 6px 10px;
+  border-bottom: 1px solid rgba(13, 148, 136, 0.2);
+  padding-bottom: 8px;
+  margin-bottom: 10px;
+  font-weight: 700;
+  color: #0f766e;
+  font-size: 13.5px;
+}
+
+.avana-pack-renderer .pack-rich-content .chem-title-wrap {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  flex: 1 1 auto;
+}
+
+.avana-pack-renderer .pack-rich-content .chem-icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+}
+
+.avana-pack-renderer .pack-rich-content .chem-title {
+  min-width: 0;
+  overflow-wrap: break-word;
+}
+
+.avana-pack-renderer .pack-rich-content .chem-badge,
+.avana-pack-renderer .pack-rich-content .chart-badge {
+  font-size: 11px;
+  font-weight: 600;
+  padding: 2px 8px;
+  border-radius: 6px;
+  background: rgba(13, 148, 136, 0.1);
+  color: #0f766e;
+  border: 1px solid rgba(13, 148, 136, 0.2);
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+
+.avana-pack-renderer .pack-rich-content .chem-body {
+  font-size: 13px;
+  min-width: 0;
+}
+
+.avana-pack-renderer .pack-rich-content .chem-structure-viewport {
+  background: #ffffff;
+  border: 1px solid #ccfbf1;
+  border-radius: 8px;
+  padding: 10px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  margin: 8px 0;
+  min-height: 110px;
+  overflow-x: auto;
+  direction: ltr;
+  unicode-bidi: isolate;
+}
+
+.avana-pack-renderer .pack-rich-content .chem-structure-viewport svg {
+  max-width: 100%;
+  max-height: 240px;
+  height: auto;
+  display: block;
+}
+
+.avana-pack-renderer .pack-rich-content .reaction-scheme-viewport {
+  background: #ffffff;
+  border: 1px solid #ccfbf1;
+  border-radius: 8px;
+  padding: 10px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  margin: 8px 0;
+  overflow-x: auto;
+  direction: ltr;
+  unicode-bidi: isolate;
+}
+
+.avana-pack-renderer .pack-rich-content .reaction-scheme-viewport svg {
+  max-width: 100%;
+  height: auto;
+  display: block;
+}
+
+.avana-pack-renderer .pack-rich-content .reaction-equation-text {
+  font-size: 13.5px;
+  font-weight: 600;
+  color: #0f766e;
+  direction: ltr;
+  unicode-bidi: isolate;
+  text-align: center;
+  padding: 10px 12px;
+  background: #ffffff;
+  border: 1px solid #ccfbf1;
+  border-radius: 8px;
+  margin: 6px 0;
+  width: 100%;
+  overflow-x: auto;
+}
+
+.avana-pack-renderer .pack-rich-content .reaction-participants-row {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 10px;
+  flex-wrap: wrap;
+  direction: ltr;
+  unicode-bidi: isolate;
+  padding: 8px;
+  background: #ffffff;
+  border: 1px solid #ccfbf1;
+  border-radius: 8px;
+  margin: 6px 0;
+}
+
+.avana-pack-renderer .pack-rich-content .reaction-participant-item {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  text-align: center;
+  padding: 6px 8px;
+  min-width: 84px;
+}
+
+.avana-pack-renderer .pack-rich-content .reaction-participant-item svg {
+  max-width: 130px;
+  max-height: 85px;
+  height: auto;
+}
+
+.avana-pack-renderer .pack-rich-content .reaction-participant-name {
+  font-size: 11.5px;
+  color: #475569;
+  margin-top: 4px;
+  direction: rtl;
+}
+
+.avana-pack-renderer .pack-rich-content .reaction-symbol {
+  font-size: 18px;
+  font-weight: 700;
+  color: #0d9488;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  padding: 0 4px;
+}
+
+.avana-pack-renderer .pack-rich-content .reaction-reagent-label {
+  font-size: 11px;
+  color: #64748b;
+  margin-bottom: 2px;
+  font-weight: 400;
+}
+
+.avana-pack-renderer .pack-rich-content .chem-meta-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 8px 14px;
+  margin-top: 8px;
+  padding-top: 8px;
+  border-top: 1px dashed rgba(13, 148, 136, 0.25);
+  min-width: 0;
+}
+
+.avana-pack-renderer .pack-rich-content .chem-field {
+  margin: 2px 0;
+  display: flex;
+  align-items: baseline;
+  flex-wrap: wrap;
+  gap: 6px;
+  min-width: 0;
+  max-width: 100%;
+}
+
+.avana-pack-renderer .pack-rich-content .chem-label {
+  color: #475569;
+  font-weight: 600;
+  font-size: 12px;
+  flex-shrink: 0;
+}
+
+.avana-pack-renderer .pack-rich-content .chem-formula {
+  font-weight: 700;
+  color: #0f766e;
+  direction: ltr;
+  unicode-bidi: isolate;
+  font-size: 13px;
+}
+
+.avana-pack-renderer .pack-rich-content .chem-value {
+  font-weight: 600;
+  color: #334155;
+  direction: ltr;
+  unicode-bidi: isolate;
+  font-size: 12.5px;
+}
+
+.avana-pack-renderer .pack-rich-content .chem-fallback-notice {
+  margin: 8px 0;
+  padding: 8px 12px;
+  background: #ffffff;
+  border: 1px solid #fed7aa;
+  border-radius: 8px;
+  display: flex;
+  align-items: baseline;
+  flex-wrap: wrap;
+  gap: 6px 8px;
+  min-width: 0;
+}
+
+.avana-pack-renderer .pack-rich-content .chem-smiles-badge,
+.avana-pack-renderer .pack-rich-content .chem-smiles-code {
+  background: #ffffff;
+  border: 1px solid #ccfbf1;
+  padding: 2px 6px;
+  border-radius: 5px;
+  color: #475569;
+  font-size: 11.5px;
+  font-family: var(--apr-font-mono);
+  direction: ltr;
+  unicode-bidi: isolate;
+  text-align: left;
+  overflow-wrap: anywhere;
+  word-break: break-all;
+  max-width: 100%;
+}
+
+.avana-pack-renderer .pack-rich-content .chem-smiles-code {
+  color: #0f766e;
+  font-size: 12px;
+}
+
+.avana-pack-renderer .pack-rich-content .chem-sar-box {
+  margin-top: 8px;
+  border-top: 1px dashed rgba(13, 148, 136, 0.25);
+  padding-top: 8px;
+}
+
+.avana-pack-renderer .pack-rich-content .chem-sar-title {
+  font-weight: 700;
+  color: #0f766e;
+  font-size: 12.5px;
+  margin-bottom: 4px;
+}
+
+.avana-pack-renderer .pack-rich-content .content-figure {
+  margin: 14px 0;
+  text-align: center;
+  max-width: 100%;
+}
+
+.avana-pack-renderer .pack-rich-content .content-figure figcaption {
+  font-size: 12px;
+  color: var(--apr-text-muted);
+  margin-top: 6px;
+}
+
+.avana-pack-renderer .pack-rich-content .content-img {
+  max-width: 100%;
+  height: auto;
+  display: inline-block;
+  border-radius: var(--apr-radius-md);
+}

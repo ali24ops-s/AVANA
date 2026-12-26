@@ -186,6 +186,7 @@ export function CourseDocumentsView({
       });
       return courseRes.items;
     },
+    enabled: Boolean(organizationId && courseId),
     refetchInterval: 3000,
   });
 
@@ -195,6 +196,7 @@ export function CourseDocumentsView({
     queryFn: async () => {
       return await packApi.listSourcePacks(organizationId, courseId);
     },
+    enabled: Boolean(organizationId && courseId),
     refetchInterval: 5000,
   });
 
@@ -942,7 +944,7 @@ export function CourseDocumentsView({
                 <DocumentStatusCard
                   key={doc.id}
                   document={doc}
-                  organizationId={organizationId}
+                  organizationId={doc.organization_id || organizationId}
                   courseId={courseId}
                   onNavigateToReview={onNavigateToReview}
                   isSelectable={isSelectable}

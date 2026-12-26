@@ -536,4 +536,278 @@ describe("Stale Generation Recovery & Lease Architecture (Regression Test Suite)
     expect(jobs[0].status).toBe("failed");
     expect(jobs[0].errorCode).toBe("STALE_LEASE_EXPIRED");
   });
+
+  it("Scenario 9: Reconciler does not alter a published course status", async () => {
+    const { course } = await setupCourseAndDocument({
+      courseStatus: "published",
+      docStatus: "ready",
+    });
+
+    const result = await recoveryService.reconcileStaleCourse(course.id, {
+      actorId: adminActor.userId,
+      organizationId: officialOrgId,
+    });
+
+    expect(result.recovered).toBe(false);
+    expect(result.currentStatus).toBe("published");
+    const after = await courseStore.findById(course.id);
+    expect(after?.status).toBe("published");
+  });
+
+  it("Scenario 10: Reconciler restores 'published' when generating course has active publication or product and emits audit log", async () => {
+    const { course } = await setupCourseAndDocument({
+      courseStatus: "generating",
+      docStatus: "generating",
+    });
+
+    let updatedCourseStatus: string | undefined;
+    let lockedWithForUpdate = false;
+    let auditLogsInserted = 0;
+    let selectCallCount = 0;
+
+    const fakeTx = {
+      update: () => ({
+        set: (payload: { status?: string }) => ({
+          where: () => {
+            const isCourseStatusUpdate =
+              payload.status === "published" ||
+              payload.status === "review" ||
+              payload.status === "draft";
+            if (isCourseStatusUpdate) {
+              updatedCourseStatus = payload.status;
+            }
+            return {
+              returning: async () =>
+                isCourseStatusUpdate ? [{ id: course.id, status: payload.status }] : [],
+            };
+          },
+        }),
+      }),
+      select: () => ({
+        from: () => ({
+          where: () => {
+            selectCallCount++;
+            // Call 1: currentCourseRows (FOR UPDATE) -> [{ status: "generating" }]
+            // Call 2: courseDocs -> []
+            // Call 3: publishedPublicationRows -> [{ id: "pub-1" }]
+            // Call 4: activeProductRows -> []
+            const rowsByCall: Record<number, Array<{ id?: string; status?: string }>> = {
+              1: [{ status: "generating" }],
+              2: [],
+              3: [{ id: "pub-1" }],
+              4: [],
+            };
+            const rows = rowsByCall[selectCallCount] ?? [];
+            const promise = Promise.resolve(rows);
+            return Object.assign(promise, {
+              limit: () =>
+                Object.assign(Promise.resolve(rows), {
+                  for: async (mode: string) => {
+                    if (mode === "update") lockedWithForUpdate = true;
+                    return rows;
+                  },
+                }),
+            });
+          },
+        }),
+      }),
+      insert: () => ({
+        values: async () => {
+          auditLogsInserted++;
+          return [];
+        },
+      }),
+    };
+
+    const dbWithTx = {
+      select: () => ({
+        from: () => ({
+          where: async () => [],
+        }),
+      }),
+      transaction: async <T>(fn: (tx: typeof fakeTx) => Promise<T>) => fn(fakeTx),
+    };
+
+    const txRecoveryService = new GenerationRecoveryService(
+      dbWithTx as unknown as ConstructorParameters<typeof GenerationRecoveryService>[0],
+      courseStore,
+      documentStore,
+      generatedContentStore,
+      documentChunkStore,
+      generationJobStore,
+      generationChunkStore,
+    );
+
+    const res = await txRecoveryService.reconcileStaleCourse(course.id, {
+      actorId: adminActor.userId,
+      organizationId: officialOrgId,
+    });
+
+    expect(lockedWithForUpdate).toBe(true);
+    expect(res.recovered).toBe(true);
+    expect(res.newStatus).toBe("published");
+    expect(updatedCourseStatus).toBe("published");
+    expect(auditLogsInserted).toBe(1);
+  });
+
+  it("Scenario 11: Reconciler skips recovery and audit log when course already left 'generating' inside tx", async () => {
+    const { course } = await setupCourseAndDocument({
+      courseStatus: "generating",
+      docStatus: "extracted",
+    });
+
+    let courseUpdateAttempted = false;
+    let auditLogsInserted = 0;
+    let selectCallCount = 0;
+
+    const fakeTx = {
+      update: () => ({
+        set: (payload: { status?: string }) => ({
+          where: () => {
+            if (payload.status === "review" || payload.status === "draft" || payload.status === "published") {
+              courseUpdateAttempted = true;
+            }
+            return {
+              returning: async () => [],
+            };
+          },
+        }),
+      }),
+      select: () => ({
+        from: () => ({
+          where: () => {
+            selectCallCount++;
+            // Call 1: currentCourseRows (FOR UPDATE) -> [{ status: "published" }] (already left generating)
+            const rows = selectCallCount === 1 ? [{ status: "published" }] : [];
+            const promise = Promise.resolve(rows);
+            return Object.assign(promise, {
+              limit: () =>
+                Object.assign(Promise.resolve(rows), {
+                  for: async () => rows,
+                }),
+            });
+          },
+        }),
+      }),
+      insert: () => ({
+        values: async () => {
+          auditLogsInserted++;
+          return [];
+        },
+      }),
+    };
+
+    const dbWithTx = {
+      select: () => ({
+        from: () => ({
+          where: async () => [],
+        }),
+      }),
+      transaction: async <T>(fn: (tx: typeof fakeTx) => Promise<T>) => fn(fakeTx),
+    };
+
+    const txRecoveryService = new GenerationRecoveryService(
+      dbWithTx as unknown as ConstructorParameters<typeof GenerationRecoveryService>[0],
+      courseStore,
+      documentStore,
+      generatedContentStore,
+      documentChunkStore,
+      generationJobStore,
+      generationChunkStore,
+    );
+
+    const res = await txRecoveryService.reconcileStaleCourse(course.id, {
+      actorId: adminActor.userId,
+      organizationId: officialOrgId,
+    });
+
+    expect(res.recovered).toBe(false);
+    expect(res.currentStatus).toBe("published");
+    expect(courseUpdateAttempted).toBe(false);
+    expect(auditLogsInserted).toBe(0);
+  });
+
+  it("Scenario 12: Reconciler returns recovered:false and skips audit log when conditional UPDATE affects 0 rows", async () => {
+    const { course } = await setupCourseAndDocument({
+      courseStatus: "generating",
+      docStatus: "extracted",
+    });
+
+    let auditLogsInserted = 0;
+    let selectCallCount = 0;
+
+    const fakeTx = {
+      update: () => ({
+        set: () => ({
+          where: () => ({
+            // Simulate concurrent publish winning the race so UPDATE ... WHERE status='generating' updates 0 rows
+            returning: async () => [],
+          }),
+        }),
+      }),
+      select: () => ({
+        from: () => ({
+          where: () => {
+            selectCallCount++;
+            // Call 1: currentCourseRows -> [{ status: "generating" }]
+            // Call 2: courseDocs -> []
+            // Call 3: publishedPublicationRows -> []
+            // Call 4: activeProductRows -> []
+            // Call 5: allCourseDrafts -> []
+            // Call 6: afterCourseRows (re-read after 0-row update) -> [{ status: "published" }]
+            const rowsByCall: Record<number, Array<{ id?: string; status?: string }>> = {
+              1: [{ status: "generating" }],
+              2: [],
+              3: [],
+              4: [],
+              5: [],
+              6: [{ status: "published" }],
+            };
+            const rows = rowsByCall[selectCallCount] ?? [];
+            const promise = Promise.resolve(rows);
+            return Object.assign(promise, {
+              limit: () =>
+                Object.assign(Promise.resolve(rows), {
+                  for: async () => rows,
+                }),
+            });
+          },
+        }),
+      }),
+      insert: () => ({
+        values: async () => {
+          auditLogsInserted++;
+          return [];
+        },
+      }),
+    };
+
+    const dbWithTx = {
+      select: () => ({
+        from: () => ({
+          where: async () => [],
+        }),
+      }),
+      transaction: async <T>(fn: (tx: typeof fakeTx) => Promise<T>) => fn(fakeTx),
+    };
+
+    const txRecoveryService = new GenerationRecoveryService(
+      dbWithTx as unknown as ConstructorParameters<typeof GenerationRecoveryService>[0],
+      courseStore,
+      documentStore,
+      generatedContentStore,
+      documentChunkStore,
+      generationJobStore,
+      generationChunkStore,
+    );
+
+    const res = await txRecoveryService.reconcileStaleCourse(course.id, {
+      actorId: adminActor.userId,
+      organizationId: officialOrgId,
+    });
+
+    expect(res.recovered).toBe(false);
+    expect(res.currentStatus).toBe("published");
+    expect(auditLogsInserted).toBe(0);
+  });
 });

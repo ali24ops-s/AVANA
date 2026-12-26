@@ -68,6 +68,11 @@ import {
   DrizzleGenerationJobStore,
   DrizzleGenerationChunkStore,
 } from "../modules/generation/drizzle-stores.js";
+import {
+  createProtectedPackRedisClientOptions,
+  DrizzleProtectedPackLicenseStore,
+  resolveProtectedPackChallengeStore,
+} from "../modules/generation/index.js";
 import { DrizzleGenerationProgressStore } from "../modules/generation/generation-progress-store.js";
 import { GenerationProgressService } from "../modules/generation/generation-progress-service.js";
 import {
@@ -908,6 +913,18 @@ export async function composeProduction(
   });
   presentationRecoveryWorker.start();
 
+  const protectedPackLicenseStore = new DrizzleProtectedPackLicenseStore(db);
+  const protectedPackRedisConfig = config.redis.url
+    ? createProtectedPackRedisClientOptions(config.redis.url)
+    : undefined;
+  const protectedPackRedis = protectedPackRedisConfig
+    ? new Redis(protectedPackRedisConfig.url, protectedPackRedisConfig.options)
+    : undefined;
+  const protectedPackChallengeStore = resolveProtectedPackChallengeStore({
+    nodeEnv: config.nodeEnv,
+    redisClient: protectedPackRedis,
+  });
+
   const v1Options: V1RouteOptions = {
     config,
     sessionStore,
@@ -955,6 +972,8 @@ export async function composeProduction(
     reportStore,
     auditService,
     adminStore,
+    protectedPackLicenseStore,
+    protectedPackChallengeStore,
     questionPatternStore,
     contentPackStore,
     contentPackUsageStore,
@@ -1181,7 +1200,18 @@ export async function composeProduction(
       adminGateway.destroy();
     }
     if (geminiRedis) {
-      await geminiRedis.quit().catch(() => {});
+      if (geminiRedis.status === "ready") {
+        await geminiRedis.quit().catch(() => {});
+      } else {
+        geminiRedis.disconnect();
+      }
+    }
+    if (protectedPackRedis) {
+      if (protectedPackRedis.status === "ready") {
+        await protectedPackRedis.quit().catch(() => {});
+      } else {
+        protectedPackRedis.disconnect();
+      }
     }
     telegramClient.destroy();
     await close();

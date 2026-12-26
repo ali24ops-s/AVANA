@@ -43,6 +43,11 @@ export function AdminPromotionFormModal({
   const [benefitValue, setBenefitValue] = useState<number | "">("");
   const [maxDiscountAmount, setMaxDiscountAmount] = useState<number | "">("");
   const [minOrderAmount, setMinOrderAmount] = useState<number | "">("");
+  const [maxEligibleAmount, setMaxEligibleAmount] = useState<number | "">("");
+  const [perUserCashbackLimit, setPerUserCashbackLimit] = useState<number | "">("");
+  const [totalCashbackBudget, setTotalCashbackBudget] = useState<number | "">("");
+  const [triggerType, setTriggerType] = useState<"coupon" | "auto">("coupon");
+  const [priority, setPriority] = useState<number | "">(0);
   const [totalUsageLimit, setTotalUsageLimit] = useState<number | "">("");
   const [perUserUsageLimit, setPerUserUsageLimit] = useState<number | "">("");
   const [active, setActive] = useState(true);
@@ -78,6 +83,11 @@ export function AdminPromotionFormModal({
       setBenefitValue(p.benefitValue ?? "");
       setMaxDiscountAmount(p.maxDiscountAmount ?? "");
       setMinOrderAmount(p.minOrderAmount ?? "");
+      setMaxEligibleAmount(p.maxEligibleAmount ?? "");
+      setPerUserCashbackLimit(p.perUserCashbackLimit ?? "");
+      setTotalCashbackBudget(p.totalCashbackBudget ?? "");
+      setTriggerType(p.triggerType === "auto" ? "auto" : "coupon");
+      setPriority(p.priority ?? 0);
       setTotalUsageLimit(p.totalUsageLimit ?? "");
       setPerUserUsageLimit(p.perUserUsageLimit ?? "");
       setActive(Boolean(p.active));
@@ -112,6 +122,11 @@ export function AdminPromotionFormModal({
       setBenefitValue(20);
       setMaxDiscountAmount("");
       setMinOrderAmount("");
+      setMaxEligibleAmount("");
+      setPerUserCashbackLimit("");
+      setTotalCashbackBudget("");
+      setTriggerType("coupon");
+      setPriority(0);
       setTotalUsageLimit("");
       setPerUserUsageLimit(1);
       setActive(true);
@@ -192,6 +207,11 @@ export function AdminPromotionFormModal({
           benefitValue: Number(benefitValue),
           maxDiscountAmount: maxDiscountAmount !== "" ? Number(maxDiscountAmount) : null,
           minOrderAmount: minOrderAmount !== "" ? Number(minOrderAmount) : null,
+          maxEligibleAmount: maxEligibleAmount !== "" ? Number(maxEligibleAmount) : null,
+          perUserCashbackLimit: perUserCashbackLimit !== "" ? Number(perUserCashbackLimit) : null,
+          totalCashbackBudget: totalCashbackBudget !== "" ? Number(totalCashbackBudget) : null,
+          triggerType,
+          priority: priority !== "" ? Number(priority) : 0,
           totalUsageLimit: totalUsageLimit !== "" ? Number(totalUsageLimit) : null,
           perUserUsageLimit: perUserUsageLimit !== "" ? Number(perUserUsageLimit) : null,
           active,
@@ -209,6 +229,11 @@ export function AdminPromotionFormModal({
           benefitValue: Number(benefitValue),
           maxDiscountAmount: maxDiscountAmount !== "" ? Number(maxDiscountAmount) : null,
           minOrderAmount: minOrderAmount !== "" ? Number(minOrderAmount) : null,
+          maxEligibleAmount: maxEligibleAmount !== "" ? Number(maxEligibleAmount) : null,
+          perUserCashbackLimit: perUserCashbackLimit !== "" ? Number(perUserCashbackLimit) : null,
+          totalCashbackBudget: totalCashbackBudget !== "" ? Number(totalCashbackBudget) : null,
+          triggerType,
+          priority: priority !== "" ? Number(priority) : 0,
           totalUsageLimit: totalUsageLimit !== "" ? Number(totalUsageLimit) : null,
           perUserUsageLimit: perUserUsageLimit !== "" ? Number(perUserUsageLimit) : null,
           active,
@@ -288,12 +313,12 @@ export function AdminPromotionFormModal({
                   value={name}
                   onChange={(e) => setName(e.target.value)}
                   placeholder="مثال: تخفیف نوروزی ۱۴۰۵"
-                  className="w-full px-3.5 py-2.5 bg-[var(--color-surface-subtle)] border border-[var(--color-border)] rounded-xl text-xs text-[var(--color-text)] focus:outline-none focus:ring-2 focus:ring-[var(--color-primary-default)]"
+                  className="w-full px-3.5 py-2.5 bg-[var(--color-surface-subtle)] border border-[var(--color-border)] rounded-xl text-base md:text-xs text-[var(--color-text)] focus:outline-none focus:ring-2 focus:ring-[var(--color-primary-default)]"
                   required
                 />
               </div>
 
-              {!isEdit && (
+              {!isEdit && triggerType === "coupon" && (
                 <div>
                   <label className="block text-xs font-semibold text-[var(--color-text)] mb-1.5">
                     کد کوپن اولیه (اختیاری)
@@ -303,7 +328,7 @@ export function AdminPromotionFormModal({
                     value={initialCode}
                     onChange={(e) => setInitialCode(e.target.value.toUpperCase())}
                     placeholder="مثال: NOWRUZ1405"
-                    className="w-full px-3.5 py-2.5 bg-[var(--color-surface-subtle)] border border-[var(--color-border)] rounded-xl text-xs font-mono text-[var(--color-text)] focus:outline-none focus:ring-2 focus:ring-[var(--color-primary-default)] text-left"
+                    className="w-full px-3.5 py-2.5 bg-[var(--color-surface-subtle)] border border-[var(--color-border)] rounded-xl text-base md:text-xs font-mono text-[var(--color-text)] focus:outline-none focus:ring-2 focus:ring-[var(--color-primary-default)] text-left"
                     dir="ltr"
                   />
                 </div>
@@ -319,7 +344,7 @@ export function AdminPromotionFormModal({
                 onChange={(e) => setDescription(e.target.value)}
                 rows={2}
                 placeholder="توضیحات داخلی یا توضیحات نمایش به کاربران..."
-                className="w-full px-3.5 py-2 bg-[var(--color-surface-subtle)] border border-[var(--color-border)] rounded-xl text-xs text-[var(--color-text)] focus:outline-none focus:ring-2 focus:ring-[var(--color-primary-default)]"
+                className="w-full px-3.5 py-2 bg-[var(--color-surface-subtle)] border border-[var(--color-border)] rounded-xl text-base md:text-xs text-[var(--color-text)] focus:outline-none focus:ring-2 focus:ring-[var(--color-primary-default)]"
               />
             </div>
           </div>
@@ -403,17 +428,19 @@ export function AdminPromotionFormModal({
                     setBenefitValue(e.target.value === "" ? "" : Number(e.target.value))
                   }
                   placeholder={benefitType.includes("percentage") ? "مثال: ۲۵" : "مثال: ۵۰۰۰۰"}
-                  className="w-full px-3.5 py-2.5 bg-[var(--color-surface-subtle)] border border-[var(--color-border)] rounded-xl text-xs text-[var(--color-text)] focus:outline-none focus:ring-2 focus:ring-[var(--color-primary-default)]"
+                  className="w-full px-3.5 py-2.5 bg-[var(--color-surface-subtle)] border border-[var(--color-border)] rounded-xl text-base md:text-xs text-[var(--color-text)] focus:outline-none focus:ring-2 focus:ring-[var(--color-primary-default)]"
                   required
                   min={1}
                   max={benefitType.includes("percentage") ? 100 : undefined}
                 />
               </div>
 
-              {benefitType === "percentage_discount" && (
+              {(benefitType === "percentage_discount" || benefitType === "percentage_cashback") && (
                 <div>
                   <label className="block text-xs font-semibold text-[var(--color-text)] mb-1.5">
-                    سقف حداکثر تخفیف (تومان - اختیاری)
+                    {benefitType === "percentage_cashback"
+                      ? "سقف مبلغ کش‌بک هر تراکنش (تومان - اختیاری)"
+                      : "سقف حداکثر تخفیف (تومان - اختیاری)"}
                   </label>
                   <input
                     type="number"
@@ -424,12 +451,118 @@ export function AdminPromotionFormModal({
                       )
                     }
                     placeholder="مثال: ۱۵۰۰۰۰ (بدون سقف اگر خالی باشد)"
-                    className="w-full px-3.5 py-2.5 bg-[var(--color-surface-subtle)] border border-[var(--color-border)] rounded-xl text-xs text-[var(--color-text)] focus:outline-none focus:ring-2 focus:ring-[var(--color-primary-default)]"
+                    className="w-full px-3.5 py-2.5 bg-[var(--color-surface-subtle)] border border-[var(--color-border)] rounded-xl text-base md:text-xs text-[var(--color-text)] focus:outline-none focus:ring-2 focus:ring-[var(--color-primary-default)]"
                     min={0}
                   />
                 </div>
               )}
             </div>
+
+            {(benefitType === "percentage_cashback" || benefitType === "fixed_cashback") && (
+              <div className="p-4 rounded-xl bg-amber-500/5 border border-amber-500/20 space-y-4">
+                <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+                  <div>
+                    <span className="text-xs font-bold text-[var(--color-text)]">
+                      نحوه اعمال کمپین کش‌بک
+                    </span>
+                    <p className="text-[11px] text-[var(--color-text-muted)]">
+                      در حالت خودکار، کاربر هنگام شارژ کیف پول بدون نیاز به وارد کردن کد، اعتبار هدیه دریافت می‌کند.
+                    </p>
+                  </div>
+                  <div className="inline-flex rounded-lg border border-[var(--color-border)] overflow-hidden shrink-0">
+                    <button
+                      type="button"
+                      onClick={() => setTriggerType("coupon")}
+                      className={`px-3 py-1.5 text-xs font-bold cursor-pointer ${
+                        triggerType === "coupon"
+                          ? "bg-[var(--color-primary-default)] text-[var(--color-primary-contrast)]"
+                          : "bg-[var(--color-surface)] text-[var(--color-text-muted)]"
+                      }`}
+                    >
+                      کد کوپن
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setTriggerType("auto");
+                        if (productTypeRestriction === "all") {
+                          setProductTypeRestriction("wallet_topup");
+                        }
+                      }}
+                      className={`px-3 py-1.5 text-xs font-bold cursor-pointer ${
+                        triggerType === "auto"
+                          ? "bg-amber-500 text-white"
+                          : "bg-[var(--color-surface)] text-[var(--color-text-muted)]"
+                      }`}
+                    >
+                      اعمال خودکار
+                    </button>
+                  </div>
+                </div>
+
+                <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                  <div>
+                    <label className="block text-xs font-semibold text-[var(--color-text)] mb-1.5">
+                      حداکثر مبلغ شارژ مشمول کش‌بک (تومان)
+                    </label>
+                    <input
+                      type="number"
+                      value={maxEligibleAmount}
+                      onChange={(e) =>
+                        setMaxEligibleAmount(e.target.value === "" ? "" : Number(e.target.value))
+                      }
+                      placeholder="نامحدود اگر خالی باشد"
+                      className="w-full px-3.5 py-2.5 bg-[var(--color-surface)] border border-[var(--color-border)] rounded-xl text-base md:text-xs text-[var(--color-text)] focus:outline-none focus:ring-2 focus:ring-[var(--color-primary-default)]"
+                      min={0}
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-xs font-semibold text-[var(--color-text)] mb-1.5">
+                      سقف مجموع کش‌بک هر کاربر (تومان)
+                    </label>
+                    <input
+                      type="number"
+                      value={perUserCashbackLimit}
+                      onChange={(e) =>
+                        setPerUserCashbackLimit(e.target.value === "" ? "" : Number(e.target.value))
+                      }
+                      placeholder="نامحدود اگر خالی باشد"
+                      className="w-full px-3.5 py-2.5 bg-[var(--color-surface)] border border-[var(--color-border)] rounded-xl text-base md:text-xs text-[var(--color-text)] focus:outline-none focus:ring-2 focus:ring-[var(--color-primary-default)]"
+                      min={0}
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-xs font-semibold text-[var(--color-text)] mb-1.5">
+                      بودجه کل کش‌بک کمپین (تومان)
+                    </label>
+                    <input
+                      type="number"
+                      value={totalCashbackBudget}
+                      onChange={(e) =>
+                        setTotalCashbackBudget(e.target.value === "" ? "" : Number(e.target.value))
+                      }
+                      placeholder="نامحدود اگر خالی باشد"
+                      className="w-full px-3.5 py-2.5 bg-[var(--color-surface)] border border-[var(--color-border)] rounded-xl text-base md:text-xs text-[var(--color-text)] focus:outline-none focus:ring-2 focus:ring-[var(--color-primary-default)]"
+                      min={0}
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-xs font-semibold text-[var(--color-text)] mb-1.5">
+                      اولویت کمپین (عدد بالاتر = اولویت بیشتر)
+                    </label>
+                    <input
+                      type="number"
+                      value={priority}
+                      onChange={(e) =>
+                        setPriority(e.target.value === "" ? "" : Number(e.target.value))
+                      }
+                      placeholder="۰"
+                      className="w-full px-3.5 py-2.5 bg-[var(--color-surface)] border border-[var(--color-border)] rounded-xl text-base md:text-xs text-[var(--color-text)] focus:outline-none focus:ring-2 focus:ring-[var(--color-primary-default)]"
+                    />
+                  </div>
+                </div>
+              </div>
+            )}
           </div>
 
           {/* 3. Usage Limits & Orders */}
@@ -449,7 +582,7 @@ export function AdminPromotionFormModal({
                     setMinOrderAmount(e.target.value === "" ? "" : Number(e.target.value))
                   }
                   placeholder="بدون حداقل اگر خالی باشد"
-                  className="w-full px-3.5 py-2.5 bg-[var(--color-surface-subtle)] border border-[var(--color-border)] rounded-xl text-xs text-[var(--color-text)] focus:outline-none focus:ring-2 focus:ring-[var(--color-primary-default)]"
+                  className="w-full px-3.5 py-2.5 bg-[var(--color-surface-subtle)] border border-[var(--color-border)] rounded-xl text-base md:text-xs text-[var(--color-text)] focus:outline-none focus:ring-2 focus:ring-[var(--color-primary-default)]"
                   min={0}
                 />
               </div>
@@ -467,7 +600,7 @@ export function AdminPromotionFormModal({
                     )
                   }
                   placeholder="نامحدود اگر خالی باشد"
-                  className="w-full px-3.5 py-2.5 bg-[var(--color-surface-subtle)] border border-[var(--color-border)] rounded-xl text-xs text-[var(--color-text)] focus:outline-none focus:ring-2 focus:ring-[var(--color-primary-default)]"
+                  className="w-full px-3.5 py-2.5 bg-[var(--color-surface-subtle)] border border-[var(--color-border)] rounded-xl text-base md:text-xs text-[var(--color-text)] focus:outline-none focus:ring-2 focus:ring-[var(--color-primary-default)]"
                   min={1}
                 />
               </div>
@@ -485,7 +618,7 @@ export function AdminPromotionFormModal({
                     )
                   }
                   placeholder="پیش‌فرض: ۱ بار"
-                  className="w-full px-3.5 py-2.5 bg-[var(--color-surface-subtle)] border border-[var(--color-border)] rounded-xl text-xs text-[var(--color-text)] focus:outline-none focus:ring-2 focus:ring-[var(--color-primary-default)]"
+                  className="w-full px-3.5 py-2.5 bg-[var(--color-surface-subtle)] border border-[var(--color-border)] rounded-xl text-base md:text-xs text-[var(--color-text)] focus:outline-none focus:ring-2 focus:ring-[var(--color-primary-default)]"
                   min={1}
                 />
               </div>
@@ -500,7 +633,7 @@ export function AdminPromotionFormModal({
                   type="date"
                   value={startsAt}
                   onChange={(e) => setStartsAt(e.target.value)}
-                  className="w-full px-3.5 py-2.5 bg-[var(--color-surface-subtle)] border border-[var(--color-border)] rounded-xl text-xs text-[var(--color-text)] focus:outline-none focus:ring-2 focus:ring-[var(--color-primary-default)]"
+                  className="w-full px-3.5 py-2.5 bg-[var(--color-surface-subtle)] border border-[var(--color-border)] rounded-xl text-base md:text-xs text-[var(--color-text)] focus:outline-none focus:ring-2 focus:ring-[var(--color-primary-default)]"
                 />
               </div>
 
@@ -512,7 +645,7 @@ export function AdminPromotionFormModal({
                   type="date"
                   value={endsAt}
                   onChange={(e) => setEndsAt(e.target.value)}
-                  className="w-full px-3.5 py-2.5 bg-[var(--color-surface-subtle)] border border-[var(--color-border)] rounded-xl text-xs text-[var(--color-text)] focus:outline-none focus:ring-2 focus:ring-[var(--color-primary-default)]"
+                  className="w-full px-3.5 py-2.5 bg-[var(--color-surface-subtle)] border border-[var(--color-border)] rounded-xl text-base md:text-xs text-[var(--color-text)] focus:outline-none focus:ring-2 focus:ring-[var(--color-primary-default)]"
                 />
               </div>
             </div>
@@ -533,9 +666,10 @@ export function AdminPromotionFormModal({
                 <select
                   value={productTypeRestriction}
                   onChange={(e) => setProductTypeRestriction(e.target.value)}
-                  className="w-full px-3.5 py-2.5 bg-[var(--color-surface-subtle)] border border-[var(--color-border)] rounded-xl text-xs text-[var(--color-text)] focus:outline-none focus:ring-2 focus:ring-[var(--color-primary-default)]"
+                  className="w-full px-3.5 py-2.5 bg-[var(--color-surface-subtle)] border border-[var(--color-border)] rounded-xl text-base md:text-xs text-[var(--color-text)] focus:outline-none focus:ring-2 focus:ring-[var(--color-primary-default)]"
                 >
                   <option value="all">همه محصولات (به جز شارژ کیف پول)</option>
+                  <option value="wallet_topup">فقط شارژ کیف پول (کش‌بک)</option>
                   <option value="subscription">فقط پلن‌های اشتراک</option>
                   <option value="course">فقط دوره‌های آموزشی</option>
                   <option value="content_pack">فقط بسته‌های محتوایی</option>
@@ -553,7 +687,7 @@ export function AdminPromotionFormModal({
                   onChange={(e) => setUserRestrictionsText(e.target.value)}
                   rows={2}
                   placeholder="UUID کاربران مجاز (خالی = همه کاربران)..."
-                  className="w-full px-3.5 py-2 bg-[var(--color-surface-subtle)] border border-[var(--color-border)] rounded-xl text-xs font-mono text-[var(--color-text)] focus:outline-none focus:ring-2 focus:ring-[var(--color-primary-default)] text-left"
+                  className="w-full px-3.5 py-2 bg-[var(--color-surface-subtle)] border border-[var(--color-border)] rounded-xl text-base md:text-xs font-mono text-[var(--color-text)] focus:outline-none focus:ring-2 focus:ring-[var(--color-primary-default)] text-left"
                   dir="ltr"
                 />
               </div>

@@ -698,215 +698,172 @@ export function FlashcardsPage() {
           />
         </section>
 
-        {/* Section 2: Full-Width Study Settings Summary & Actions (Aligned with Exam Settings Box 2) */}
-        <section className="bg-[var(--color-surface)] rounded-2xl p-6 md:p-8 border-t-4 border-t-[var(--color-primary)] border border-[var(--color-border)] shadow-xs space-y-6">
-          {/* Header */}
-          <div className="flex items-center justify-between border-b border-[var(--color-border)] pb-4">
-            <div className="flex items-center gap-2.5">
+        {/* Section 2: Compact Study Settings Summary & Actions */}
+        <section className="bg-[var(--color-surface)] rounded-2xl p-4 sm:p-5 border-t-4 border-t-[var(--color-primary)] border border-[var(--color-border)] shadow-xs space-y-3">
+          {/* Header + Inline Stats */}
+          <div className="flex flex-wrap items-center justify-between gap-2.5 border-b border-[var(--color-border)] pb-3">
+            <div className="flex items-center gap-2">
               <span className="p-1.5 rounded-lg bg-[var(--color-primary-soft)] text-[var(--color-primary)]">
-                <Sliders className="w-5 h-5" />
+                <Sliders className="w-4 h-4" />
               </span>
-              <h3 className="text-base sm:text-lg font-bold text-[var(--color-text)]">
+              <h3 className="text-sm sm:text-base font-bold text-[var(--color-text)]">
                 خلاصه انتخاب و کارت‌های آماده مطالعه
               </h3>
             </div>
-            <div className="flex items-center gap-2">
+            <div className="flex flex-wrap items-center gap-1.5 text-xs font-bold font-mono">
+              <span className="px-2 py-0.5 rounded-lg bg-[var(--color-background)] border border-[var(--color-border)] text-[var(--color-text)]">
+                {toPersianDigits(selectedCoursesList.length > 0 ? selectedCoursesList.length : validCourses.length)} دوره
+              </span>
+              <span className="px-2 py-0.5 rounded-lg bg-[var(--color-background)] border border-[var(--color-border)] text-[var(--color-primary)]">
+                {toPersianDigits(selectedModules.size > 0 ? selectedModules.size : allModuleIds.size)} فصل
+              </span>
+              <span className="px-2 py-0.5 rounded-lg bg-[var(--color-background)] border border-[var(--color-border)] text-[#2a624b]">
+                {toPersianDigits(activeSelectedCardCount)} کارت
+              </span>
+              <span className="px-2 py-0.5 rounded-lg bg-[var(--color-background)] border border-[var(--color-border)] text-[var(--color-text)]">
+                ⏱ {toPersianDigits(estimatedMinutes)} دقیقه
+              </span>
               <button
                 type="button"
                 onClick={() => {
                   setReviewAheadDays(3);
                   startCustomStudy("review_ahead");
                 }}
-                className="text-xs text-[var(--color-text-muted)] hover:text-[var(--color-text)] underline cursor-pointer"
+                className="text-[11px] font-sans font-semibold text-[var(--color-text-muted)] hover:text-[var(--color-text)] underline cursor-pointer ms-1"
               >
                 مرور {toPersianDigits(reviewAheadDays)} روز بعد
               </button>
             </div>
           </div>
 
-          {/* Part A: Summary Stats Badges */}
-          <div className="space-y-3">
-            <div className="grid grid-cols-2 lg:grid-cols-4 gap-2.5 sm:gap-3">
-              <div className="py-2.5 px-3 rounded-xl bg-[var(--color-background)] border border-[var(--color-border)] text-center flex items-center justify-center">
-                <span className="text-sm sm:text-base font-bold font-mono text-[var(--color-text)]">
-                  {toPersianDigits(selectedCoursesList.length > 0 ? selectedCoursesList.length : validCourses.length)} دوره
-                </span>
-              </div>
-              <div className="py-2.5 px-3 rounded-xl bg-[var(--color-background)] border border-[var(--color-border)] text-center flex items-center justify-center">
-                <span className="text-sm sm:text-base font-bold font-mono text-[var(--color-primary)]">
-                  {toPersianDigits(selectedModules.size > 0 ? selectedModules.size : allModuleIds.size)} فصل
-                </span>
-              </div>
-              <div className="py-2.5 px-3 rounded-xl bg-[var(--color-background)] border border-[var(--color-border)] text-center flex items-center justify-center">
-                <span className="text-sm sm:text-base font-bold font-mono text-[#2a624b]">
-                  {toPersianDigits(activeSelectedCardCount)} کارت
-                </span>
-              </div>
-              <div className="py-2.5 px-3 rounded-xl bg-[var(--color-background)] border border-[var(--color-border)] text-center flex items-center justify-center">
-                <span className="text-sm sm:text-base font-bold font-mono text-[var(--color-text)]">
-                  ⏱ {toPersianDigits(estimatedMinutes)} دقیقه
-                </span>
-              </div>
-            </div>
-
-            {/* Direct Topics Display */}
-            {selectedCoursesList.length > 0 ? (
-              <div className="flex flex-wrap items-center gap-1.5 pt-1">
-                {selectedCoursesList.map((c) => {
-                  const count = c.modules.filter((m) => selectedModules.has(m.id)).length;
-                  return (
-                    <span
-                      key={c.id}
-                      className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-[var(--color-background)] border border-[var(--color-border)] text-xs font-medium text-[var(--color-text)]"
-                    >
-                      <span className="w-1.5 h-1.5 rounded-full bg-[var(--color-primary)] shrink-0" />
-                      <span className="font-semibold">{c.title}:</span>
-                      <span className="text-[var(--color-primary)] font-bold font-mono">
-                        {c.modules.length > 0
-                          ? `${toPersianDigits(count)} از ${toPersianDigits(c.modules.length)} فصل`
-                          : "کل دوره"}
-                      </span>
+          {/* Direct Topics Display (only when filtered) */}
+          {selectedCoursesList.length > 0 ? (
+            <div className="flex flex-wrap items-center gap-1.5">
+              {selectedCoursesList.map((c) => {
+                const count = c.modules.filter((m) => selectedModules.has(m.id)).length;
+                return (
+                  <span
+                    key={c.id}
+                    className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-[var(--color-background)] border border-[var(--color-border)] text-[11px] font-medium text-[var(--color-text)]"
+                  >
+                    <span className="w-1.5 h-1.5 rounded-full bg-[var(--color-primary)] shrink-0" />
+                    <span className="font-semibold">{c.title}:</span>
+                    <span className="text-[var(--color-primary)] font-bold font-mono">
+                      {c.modules.length > 0
+                        ? `${toPersianDigits(count)}/${toPersianDigits(c.modules.length)}`
+                        : "کل دوره"}
                     </span>
-                  );
-                })}
-              </div>
-            ) : (
-              <p className="text-xs text-[var(--color-text-muted)] pt-1">
-                همه مباحث به صورت پیش‌فرض فعال هستند (مطالعه جامع).
-              </p>
-            )}
+                  </span>
+                );
+              })}
+            </div>
+          ) : (
+            <div className="flex items-center gap-1.5 text-[11px] text-[var(--color-text-muted)]">
+              <Info className="w-3.5 h-3.5 shrink-0" />
+              <span>همه مباحث به صورت پیش‌فرض فعال هستند (مطالعه جامع).</span>
+            </div>
+          )}
 
-            <div className="flex items-center gap-2 text-xs text-[var(--color-text-muted)] pt-1">
-              <Info className="w-4 h-4 text-[var(--color-text-muted)] shrink-0" />
-              <span>
-                {selectedModules.size > 0
-                  ? `${toPersianDigits(selectedModules.size)} مبحث انتخاب شده است.`
-                  : selectedCourses.size > 0
-                  ? `${toPersianDigits(selectedCourses.size)} دوره انتخاب شده است.`
-                  : "همه مباحث به صورت پیش‌فرض فعال هستند."}
-              </span>
+          {/* Compact SRS Status Breakdown (Interactive Study Launchers) */}
+          <div className="grid grid-cols-2 md:grid-cols-4 gap-2">
+            {/* Forgotten Cards */}
+            <div
+              onClick={() => {
+                if (scopedStats.overdue > 0) startCustomStudy("overdue");
+              }}
+              role="button"
+              tabIndex={scopedStats.overdue > 0 ? 0 : -1}
+              aria-disabled={scopedStats.overdue === 0}
+              className={`bg-[var(--color-warning-soft)] border border-[var(--color-warning-muted)] rounded-xl px-3 py-2 flex items-center justify-between gap-2 transition-all ${
+                scopedStats.overdue > 0 ? "cursor-pointer hover:shadow-xs" : "opacity-60 cursor-not-allowed"
+              }`}
+            >
+              <span className="text-[11px] font-bold text-[var(--color-text)] truncate">کارت فراموش شده</span>
+              <h3 className="text-base sm:text-lg font-black font-mono text-[var(--color-warning)] shrink-0">
+                {toPersianDigits(scopedStats.overdue)}
+              </h3>
+            </div>
+
+            {/* New Cards */}
+            <div
+              onClick={() => {
+                if (scopedStats.newCards > 0) startCustomStudy("new");
+              }}
+              role="button"
+              tabIndex={scopedStats.newCards > 0 ? 0 : -1}
+              aria-disabled={scopedStats.newCards === 0}
+              className={`bg-[var(--color-primary-soft)] border border-[var(--color-primary-muted)] rounded-xl px-3 py-2 flex items-center justify-between gap-2 transition-all ${
+                scopedStats.newCards > 0 ? "cursor-pointer hover:shadow-xs" : "opacity-60 cursor-not-allowed"
+              }`}
+            >
+              <span className="text-[11px] font-bold text-[var(--color-text)] truncate">کارت‌های جدید</span>
+              <h3 className="text-base sm:text-lg font-black font-mono text-[var(--color-primary)] shrink-0">
+                {toPersianDigits(scopedStats.newCards)}
+              </h3>
+            </div>
+
+            {/* Needs Review */}
+            <div
+              onClick={() => {
+                if (scopedStats.due > 0) startCustomStudy("due");
+              }}
+              role="button"
+              tabIndex={scopedStats.due > 0 ? 0 : -1}
+              aria-disabled={scopedStats.due === 0}
+              className={`bg-[var(--color-error-soft)] border border-[var(--color-error-muted)] rounded-xl px-3 py-2 flex items-center justify-between gap-2 transition-all ${
+                scopedStats.due > 0 ? "cursor-pointer hover:shadow-xs" : "opacity-60 cursor-not-allowed"
+              }`}
+            >
+              <span className="text-[11px] font-bold text-[var(--color-text)] truncate">نیاز به مرور</span>
+              <h3 className="text-base sm:text-lg font-black font-mono text-[var(--color-error)] shrink-0">
+                {toPersianDigits(scopedStats.due)}
+              </h3>
+            </div>
+
+            {/* Learned */}
+            <div
+              onClick={() => {
+                if (scopedStats.learned > 0) startCustomStudy("learned");
+              }}
+              role="button"
+              tabIndex={scopedStats.learned > 0 ? 0 : -1}
+              aria-disabled={scopedStats.learned === 0}
+              className={`bg-[var(--color-success-soft)] border border-[var(--color-success-muted)] rounded-xl px-3 py-2 flex items-center justify-between gap-2 transition-all ${
+                scopedStats.learned > 0 ? "cursor-pointer hover:shadow-xs" : "opacity-60 cursor-not-allowed"
+              }`}
+            >
+              <span className="text-[11px] font-bold text-[var(--color-text)] truncate">یادگرفته شده</span>
+              <h3 className="text-base sm:text-lg font-black font-mono text-[var(--color-success)] shrink-0">
+                {toPersianDigits(learnedCardsCount)}
+              </h3>
             </div>
           </div>
 
-          {/* Part B: Micro-Insight SRS Status Breakdown (Interactive Study Launchers) */}
-          <div className="space-y-3 pt-5 border-t border-[var(--color-border)]">
-            <h4 className="text-xs font-bold text-[var(--color-text-secondary)]">
-              تفکیک وضعیت کارت‌ها در مباحث انتخابی (برای مطالعه اختصاصی هر گروه کلیک کنید):
-            </h4>
-            <div className="grid grid-cols-2 md:grid-cols-4 gap-3">
-              {/* Tile 5: Forgotten Cards */}
-              <div
-                onClick={() => {
-                  if (scopedStats.overdue > 0) {
-                    startCustomStudy("overdue");
-                  }
-                }}
-                role="button"
-                tabIndex={scopedStats.overdue > 0 ? 0 : -1}
-                aria-disabled={scopedStats.overdue === 0}
-                className={`bg-[var(--color-warning-soft)] border border-[var(--color-warning-muted)] rounded-[14px] p-4 flex flex-col justify-center relative overflow-hidden transition-all duration-300 group shadow-[var(--shadow-subtle)] ${
-                  scopedStats.overdue > 0 ? "cursor-pointer hover:shadow-md" : "opacity-60 cursor-not-allowed"
-                }`}
-              >
-                <h3 className="text-2xl font-black text-[var(--color-warning)] mb-0.5 relative z-10">
-                  {toPersianDigits(scopedStats.overdue)}
-                </h3>
-                <p className="text-xs font-bold text-[var(--color-text)] relative z-10">کارت فراموش شده</p>
-                <p className="text-[10px] text-[var(--color-text-muted)] mt-0.5 relative z-10">
-                  بیایید این‌ها را برطرف کنیم
-                </p>
-              </div>
-
-              {/* Tile 6: New Cards */}
-              <div
-                onClick={() => {
-                  if (scopedStats.newCards > 0) {
-                    startCustomStudy("new");
-                  }
-                }}
-                role="button"
-                tabIndex={scopedStats.newCards > 0 ? 0 : -1}
-                aria-disabled={scopedStats.newCards === 0}
-                className={`bg-[var(--color-primary-soft)] border border-[var(--color-primary-muted)] rounded-[14px] p-4 flex flex-col justify-center relative overflow-hidden transition-all duration-300 group shadow-[var(--shadow-subtle)] ${
-                  scopedStats.newCards > 0 ? "cursor-pointer hover:shadow-md" : "opacity-60 cursor-not-allowed"
-                }`}
-              >
-                <h3 className="text-2xl font-black text-[var(--color-primary)] mb-0.5 relative z-10">
-                  {toPersianDigits(scopedStats.newCards)}
-                </h3>
-                <p className="text-xs font-bold text-[var(--color-text)] relative z-10">کارت‌های جدید</p>
-                <p className="text-[10px] text-[var(--color-text-muted)] mt-0.5 relative z-10">آماده یادگیری</p>
-              </div>
-
-              {/* Tile 7: Needs Review */}
-              <div
-                onClick={() => {
-                  if (scopedStats.due > 0) {
-                    startCustomStudy("due");
-                  }
-                }}
-                role="button"
-                tabIndex={scopedStats.due > 0 ? 0 : -1}
-                aria-disabled={scopedStats.due === 0}
-                className={`bg-[var(--color-error-soft)] border border-[var(--color-error-muted)] rounded-[14px] p-4 flex flex-col justify-center relative overflow-hidden transition-all duration-300 group shadow-[var(--shadow-subtle)] ${
-                  scopedStats.due > 0 ? "cursor-pointer hover:shadow-md" : "opacity-60 cursor-not-allowed"
-                }`}
-              >
-                <h3 className="text-2xl font-black text-[var(--color-error)] mb-0.5 relative z-10">
-                  {toPersianDigits(scopedStats.due)}
-                </h3>
-                <p className="text-xs font-bold text-[var(--color-text)] relative z-10">نیاز به مرور</p>
-                <p className="text-[10px] text-[var(--color-text-muted)] mt-0.5 relative z-10">زمان یادآوری</p>
-              </div>
-
-              {/* Tile 8: Learned */}
-              <div
-                onClick={() => {
-                  if (scopedStats.learned > 0) {
-                    startCustomStudy("learned");
-                  }
-                }}
-                role="button"
-                tabIndex={scopedStats.learned > 0 ? 0 : -1}
-                aria-disabled={scopedStats.learned === 0}
-                className={`bg-[var(--color-success-soft)] border border-[var(--color-success-muted)] rounded-[14px] p-4 flex flex-col justify-center relative overflow-hidden transition-all duration-300 group shadow-[var(--shadow-subtle)] ${
-                  scopedStats.learned > 0 ? "cursor-pointer hover:shadow-md" : "opacity-60 cursor-not-allowed"
-                }`}
-              >
-                <h3 className="text-2xl font-black text-[var(--color-success)] mb-0.5 relative z-10">
-                  {toPersianDigits(learnedCardsCount)}
-                </h3>
-                <p className="text-xs font-bold text-[var(--color-text)] relative z-10">یادگرفته شده</p>
-                <p className="text-[10px] text-[var(--color-success)] mt-0.5 relative z-10">تثبیت‌شده</p>
-              </div>
-            </div>
-          </div>
-
-          {/* Part C: Massive Start Button */}
+          {/* Compact Start Study CTA */}
           <button
             type="button"
             onClick={handleStartStudy}
             disabled={activeSelectedCardCount === 0}
-            className="w-full rounded-[16px] bg-[var(--color-primary)] hover:bg-[var(--color-primary-hover)] active:bg-[var(--color-primary-active)] text-white relative overflow-hidden group shadow-[var(--shadow-card)] hover:shadow-lg transition-all duration-300 h-20 sm:h-24 p-4 disabled:opacity-50 disabled:cursor-not-allowed cursor-pointer"
+            className="w-full rounded-xl bg-[var(--color-primary)] hover:bg-[var(--color-primary-hover)] active:bg-[var(--color-primary-active)] text-white relative overflow-hidden group shadow-xs transition-all duration-200 h-14 px-4 disabled:opacity-50 disabled:cursor-not-allowed cursor-pointer"
           >
-            <div className="relative z-10 w-full h-full flex items-center justify-between px-4 sm:px-6">
-              <div className="flex items-center gap-4 sm:gap-6">
-                <div className="w-12 h-12 sm:w-14 sm:h-14 rounded-[10px] bg-white/20 flex items-center justify-center backdrop-blur-xs group-hover:scale-110 transition-transform duration-300 shrink-0">
-                  <Play className="w-7 h-7 sm:w-8 sm:h-8 text-white fill-white me-1" />
+            <div className="relative z-10 w-full h-full flex items-center justify-between">
+              <div className="flex items-center gap-3">
+                <div className="w-9 h-9 rounded-lg bg-white/20 flex items-center justify-center shrink-0">
+                  <Play className="w-4.5 h-4.5 text-white fill-white me-0.5" />
                 </div>
                 <div className="text-right">
-                  <h2 className="text-lg sm:text-2xl font-black mb-1 text-white">
+                  <h2 className="text-sm sm:text-base font-black text-white leading-tight">
                     {selectedGoal === "exam" ? "شروع مرور فشرده امتحان" : "شروع مطالعه"}
                   </h2>
-                  <p className="text-white/80 text-xs sm:text-sm font-semibold">
+                  <p className="text-white/80 text-[11px] font-medium">
                     ~{toPersianDigits(estimatedMinutes)} دقیقه زمان تخمینی
                   </p>
                 </div>
               </div>
 
-              <div className="hidden sm:flex flex-col text-left opacity-90">
-                <span className="text-xs text-white/80">کل کارت‌های انتخاب شده</span>
-                <span className="text-xl sm:text-2xl font-black text-white">{toPersianDigits(activeSelectedCardCount)}</span>
+              <div className="hidden sm:flex items-center gap-2 text-left">
+                <span className="text-[11px] text-white/80">کل کارت‌های انتخاب شده</span>
+                <span className="text-lg font-black font-mono text-white">{toPersianDigits(activeSelectedCardCount)}</span>
               </div>
             </div>
           </button>

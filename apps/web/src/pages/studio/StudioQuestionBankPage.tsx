@@ -141,13 +141,13 @@ export function StudioQuestionBankPage() {
               placeholder="جستجو در متن سؤال یا موضوع..."
               value={search}
               onChange={(e) => setSearch(e.target.value)}
-              className="w-full text-xs sm:text-sm pr-9 pl-3 py-2 bg-[var(--color-surface)] border border-[var(--color-border)] rounded-[10px] focus:outline-none focus:border-[#008080] focus:ring-2 focus:ring-[#008080]/15 text-[var(--color-text)]"
+              className="w-full min-h-[44px] sm:min-h-0 text-base sm:text-sm pr-9 pl-3 py-2 bg-[var(--color-surface)] border border-[var(--color-border)] rounded-[10px] focus:outline-none focus:border-[#008080] focus:ring-2 focus:ring-[#008080]/15 text-[var(--color-text)]"
             />
           </div>
           <select
             value={difficultyFilter}
             onChange={(e) => setDifficultyFilter(e.target.value)}
-            className="text-xs sm:text-sm px-3 py-2 bg-[var(--color-surface)] border border-[var(--color-border)] rounded-[10px] focus:outline-none focus:border-[#008080] focus:ring-2 focus:ring-[#008080]/15 text-[var(--color-text)]"
+            className="min-h-[44px] sm:min-h-0 text-base sm:text-sm px-3 py-2 bg-[var(--color-surface)] border border-[var(--color-border)] rounded-[10px] focus:outline-none focus:border-[#008080] focus:ring-2 focus:ring-[#008080]/15 text-[var(--color-text)]"
           >
             <option value="">همه سطوح دشواری</option>
             <option value="easy">آسان</option>
@@ -278,7 +278,7 @@ export function StudioQuestionBankPage() {
                 value={newQuestion}
                 onChange={(e) => setNewQuestion(e.target.value)}
                 placeholder="متن سؤال چهارگزینه‌ای..."
-                className="w-full text-xs px-3 py-2 bg-[var(--color-surface)] border border-[var(--color-border)] rounded-[10px] focus:outline-none focus:border-[#008080] focus:ring-2 focus:ring-[#008080]/15 text-[var(--color-text)] resize-none"
+                className="w-full text-base sm:text-xs px-3 py-2 bg-[var(--color-surface)] border border-[var(--color-border)] rounded-[10px] focus:outline-none focus:border-[#008080] focus:ring-2 focus:ring-[#008080]/15 text-[var(--color-text)] resize-none"
                 required
               />
             </div>
@@ -305,7 +305,7 @@ export function StudioQuestionBankPage() {
                       updated[idx].text = e.target.value;
                       setNewChoices(updated);
                     }}
-                    className="flex-1 text-xs px-3 py-2 bg-[var(--color-surface)] border border-[var(--color-border)] rounded-[10px] focus:outline-none focus:border-[#008080] focus:ring-2 focus:ring-[#008080]/15 text-[var(--color-text)]"
+                    className="flex-1 min-h-[44px] sm:min-h-0 text-base sm:text-xs px-3 py-2 bg-[var(--color-surface)] border border-[var(--color-border)] rounded-[10px] focus:outline-none focus:border-[#008080] focus:ring-2 focus:ring-[#008080]/15 text-[var(--color-text)]"
                     required={idx < 2}
                   />
                 </div>
@@ -353,7 +353,7 @@ export function StudioQuestionBankPage() {
                 value={newExplanation}
                 onChange={(e) => setNewExplanation(e.target.value)}
                 placeholder="توضیح کوتاه درباره دلیل درستی گزینه..."
-                className="w-full text-xs px-3 py-2 bg-[var(--color-surface)] border border-[var(--color-border)] rounded-[10px] focus:outline-none focus:border-[#008080] focus:ring-2 focus:ring-[#008080]/15 text-[var(--color-text)] resize-none"
+                className="w-full text-base sm:text-xs px-3 py-2 bg-[var(--color-surface)] border border-[var(--color-border)] rounded-[10px] focus:outline-none focus:border-[#008080] focus:ring-2 focus:ring-[#008080]/15 text-[var(--color-text)] resize-none"
               />
             </div>
           </form>

@@ -680,8 +680,8 @@ export function StudyAssistantChat({
     >
       {/* Header */}
       {!hideHeader && (
-        <div className="flex items-center justify-between px-5 py-3.5 border-b border-[var(--color-border)] bg-[var(--color-surface-warm)] shrink-0">
-          <div className="flex items-center gap-2.5 min-w-0">
+        <div className="flex items-center justify-between gap-2 px-4 sm:px-5 py-3 sm:py-3.5 border-b border-[var(--color-border)] bg-[var(--color-surface-warm)] shrink-0">
+          <div className="flex items-center gap-2.5 min-w-0 flex-1">
             <div className="w-8 h-8 rounded-button bg-primary/10 border border-primary/20 flex items-center justify-center text-primary shrink-0 shadow-xs">
               <Sparkles className="w-4 h-4" />
             </div>
@@ -707,9 +707,9 @@ export function StudyAssistantChat({
                 )}
               </div>
               {contextType === "exam_question" || contextType === "exam_analysis" ? null : contextType === "lesson" && lessonTitle ? (
-                <p className="text-[11px] text-primary truncate font-medium flex items-center gap-1 mt-0.5">
+                <p className="text-[11px] text-primary font-medium flex items-center gap-1 mt-0.5 min-w-0">
                   <BookOpen className="w-3 h-3 shrink-0" />
-                  <span>درس: {lessonTitle}{moduleTitle ? ` (${moduleTitle})` : ""}</span>
+                  <span className="truncate">درس: {lessonTitle}{moduleTitle ? ` (${moduleTitle})` : ""}</span>
                 </p>
               ) : contextType === "lesson" && courseTitle ? (
                 <p className="text-[11px] text-primary truncate mt-0.5 font-medium">
@@ -741,7 +741,7 @@ export function StudyAssistantChat({
                 onClick={onClose}
                 title="بستن"
                 aria-label="بستن دستیار"
-                className="p-1.5 rounded-button text-[var(--color-text-muted)] hover:text-[var(--color-text)] hover:bg-[var(--color-surface)] transition-colors cursor-pointer focus:outline-none focus-visible:ring-2 focus-visible:ring-primary"
+                className="w-10 h-10 sm:w-auto sm:h-auto sm:p-1.5 flex items-center justify-center rounded-button text-[var(--color-text-muted)] hover:text-[var(--color-text)] hover:bg-[var(--color-surface)] transition-colors cursor-pointer focus:outline-none focus-visible:ring-2 focus-visible:ring-primary"
               >
                 <X className="w-4 h-4" />
               </button>
@@ -954,7 +954,7 @@ export function StudyAssistantChat({
       </div>
 
       {/* Input Area */}
-      <div className="p-3 sm:p-4 border-t border-[var(--color-border)] bg-[var(--color-surface-warm)] shrink-0">
+      <div className="p-3 pb-[calc(0.75rem+env(safe-area-inset-bottom,0px))] sm:p-4 sm:pb-4 border-t border-[var(--color-border)] bg-[var(--color-surface-warm)] shrink-0">
         <form
           onSubmit={(e) => {
             e.preventDefault();
@@ -978,7 +978,7 @@ export function StudyAssistantChat({
               }
               rows={compact ? 1 : 2}
               maxLength={4000}
-              className="w-full min-h-[52px] sm:min-h-[64px] max-h-[190px] custom-scrollbar bg-[var(--color-surface)] border border-[var(--color-border)] focus:border-primary focus:ring-1 focus:ring-primary rounded-input pe-12 ps-3.5 sm:ps-4 py-3 text-xs sm:text-sm text-[var(--color-text)] placeholder-[var(--color-text-muted)] resize-none outline-none transition-[border-color,box-shadow] leading-relaxed"
+              className="w-full min-h-[52px] sm:min-h-[64px] max-h-[190px] custom-scrollbar bg-[var(--color-surface)] border border-[var(--color-border)] focus:border-primary focus:ring-1 focus:ring-primary rounded-input pe-14 sm:pe-12 ps-3.5 sm:ps-4 py-3 text-base sm:text-sm text-[var(--color-text)] placeholder-[var(--color-text-muted)] resize-none outline-none transition-[border-color,box-shadow] leading-relaxed"
             />
 
             <button
@@ -986,7 +986,7 @@ export function StudyAssistantChat({
               disabled={!inputMessage.trim() || isLoading}
               aria-label="ارسال پیام"
               title="ارسال پیام"
-              className={`absolute end-2.5 bottom-2.5 w-8 h-8 sm:w-9 sm:h-9 rounded-button flex items-center justify-center transition-all duration-200 focus:outline-none focus-visible:ring-2 focus-visible:ring-primary ${
+              className={`absolute end-2 bottom-2 sm:end-2.5 sm:bottom-2.5 w-10 h-10 sm:w-9 sm:h-9 rounded-button flex items-center justify-center transition-all duration-200 focus:outline-none focus-visible:ring-2 focus-visible:ring-primary ${
                 inputMessage.trim() && !isLoading
                   ? "bg-primary hover:bg-primary-hover text-white shadow-sm active:scale-95 cursor-pointer opacity-100"
                   : "bg-[var(--color-surface-hover)] text-[var(--color-text-muted)] opacity-40 cursor-not-allowed"

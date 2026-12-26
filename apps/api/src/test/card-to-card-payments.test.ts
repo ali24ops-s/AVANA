@@ -724,5 +724,92 @@ describe("Card-to-Card Payment System (کارت‌به‌کارت با فعال�
       expect(result.success).toBe(true);
       expect(result.subscriptionStatus).toBe("active_pending_payment_review");
     });
+
+    it("accepts pasted SMS text only and extracts tracking/last4 best-effort while saving sanitized text", async () => {
+      const monthlyProduct = await commerceStore.findProductById(monthlyPlanId);
+      const price = monthlyProduct!.price;
+
+      const newUser: Actor = {
+        userId: asUserId(randomUUID() as any),
+        role: "student",
+      };
+
+      const result = await commerceService.submitCardToCardPayment(
+        newUser,
+        {
+          productId: monthlyPlanId,
+          amount: price,
+          rawPaymentText:
+            "بانک ملت\nبرداشت از: 6037991234564321\nمبلغ: 99,000 تومان\nشماره پیگیری: 987654321",
+        },
+        "req-paste-only-1",
+      );
+
+      expect(result.success).toBe(true);
+      const savedPayment = await commerceStore.findPaymentById(result.paymentId);
+      expect(savedPayment?.trackingNumber).toBe("987654321");
+      expect(savedPayment?.sourceCardLast4).toBe("4321");
+      expect(
+        (savedPayment?.initialValidationResult as any)?.paymentExtraction?.sanitizedPaymentText,
+      ).toContain("**** **** **** 4321");
+    });
+
+    it("accepts unstructured pasted text without tracking number or card last 4", async () => {
+      const monthlyProduct = await commerceStore.findProductById(monthlyPlanId);
+      const price = monthlyProduct!.price;
+
+      const newUser: Actor = {
+        userId: asUserId(randomUUID() as any),
+        role: "student",
+      };
+
+      const result = await commerceService.submitCardToCardPayment(
+        newUser,
+        {
+          productId: monthlyPlanId,
+          amount: price,
+          rawPaymentText: "سلام مبلغ را همین الان از همراه بانک واریز کردم",
+        },
+        "req-paste-unstructured-1",
+      );
+
+      expect(result.success).toBe(true);
+      const savedPayment = await commerceStore.findPaymentById(result.paymentId);
+      expect(savedPayment?.trackingNumber).toBeNull();
+      expect(savedPayment?.sourceCardLast4).toBeNull();
+      expect(
+        (savedPayment?.initialValidationResult as any)?.paymentExtraction?.sanitizedPaymentText,
+      ).toContain("همراه بانک");
+    });
+
+    it("accepts receipt image only without text, tracking number, or card last 4", async () => {
+      const monthlyProduct = await commerceStore.findProductById(monthlyPlanId);
+      const price = monthlyProduct!.price;
+      const userUuid = randomUUID();
+
+      const newUser: Actor = {
+        userId: asUserId(userUuid as any),
+        role: "student",
+      };
+
+      const receiptStorageKey = `receipts/${userUuid}/${randomUUID()}.jpg`;
+      const result = await commerceService.submitCardToCardPayment(
+        newUser,
+        {
+          productId: monthlyPlanId,
+          amount: price,
+          receiptUrl: `/v1/commerce/receipts/${encodeURIComponent(receiptStorageKey)}`,
+        },
+        "req-receipt-only-1",
+      );
+
+      expect(result.success).toBe(true);
+      const savedPayment = await commerceStore.findPaymentById(result.paymentId);
+      expect(savedPayment?.trackingNumber).toBeNull();
+      expect(savedPayment?.sourceCardLast4).toBeNull();
+      expect(savedPayment?.receiptUrl).toBe(
+        `/v1/commerce/receipts/${encodeURIComponent(receiptStorageKey)}`,
+      );
+    });
   });
 });

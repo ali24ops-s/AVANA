@@ -14,11 +14,13 @@ import type { FastifyPluginAsync, FastifyRequest, FastifyReply } from "fastify";
 import { DomainError, type Actor } from "@avana/domain";
 import type { ReviewerService } from "./reviewer-service.js";
 import { makeAuthMiddleware, type AuthMiddlewareDeps } from "../../http/authMiddleware.js";
+import { registerPocketFeatureGate } from "./pocket-feature-flag.js";
 
 export interface ReviewerRouteOptions {
   reviewerService: ReviewerService;
   sessionService: AuthMiddlewareDeps["sessionService"];
   userStore: AuthMiddlewareDeps["userStore"];
+  avanaPocketEnabled?: boolean;
 }
 
 interface GrantBody {
@@ -88,6 +90,8 @@ export const pocketReviewerRoutes: FastifyPluginAsync<ReviewerRouteOptions> = as
     reply.header("Cache-Control", "private, no-cache, no-store, must-revalidate");
     reply.header("Pragma", "no-cache");
   });
+
+  registerPocketFeatureGate(app, opts.avanaPocketEnabled);
 
   // ---------------------------------------------------------------------------
   // POST /v1/pocket/reviewers/credentials (Grant - platform_admin only)

@@ -509,4 +509,217 @@ describe("My Courses (دوره‌های من) Complete Frontend Flow", () => {
       expect(await screen.findByText("فارماکولوژی ۱")).toBeDefined();
     });
   });
+
+  it("excludes hidden/inaccessible courses from PUT payload, allows adding multiple valid courses, and updates exact my-courses cache key", async () => {
+    const queryClient = createTestQueryClient();
+    const hiddenLegacyCourse = {
+      id: "00000000-0000-4000-8000-000000000099",
+      organization_id: "system-org",
+      title: "فارماکولوژی ۲",
+      subject: "داروسازی",
+      exam_at: null,
+      created_at: new Date().toISOString(),
+      updated_at: new Date().toISOString(),
+      archived: false,
+    };
+
+    let putCourseIds: string[] | null = null;
+    let myCoursesList = [course1, hiddenLegacyCourse];
+
+    vi.spyOn(globalThis, "fetch").mockImplementation((url, init) => {
+      const urlStr = url.toString();
+      const method = init?.method || "GET";
+
+      if (urlStr.includes("/v1/me")) {
+        return Promise.resolve({
+          ok: true,
+          status: 200,
+          json: () =>
+            Promise.resolve({
+              user: { id: "user-1", email: "student@example.com", name: "دانشجو" },
+              memberships: [{ organization_id: orgId, role: "student" }],
+            }),
+        } as Response);
+      }
+
+      if (urlStr.includes("/v1/organizations") && !urlStr.includes("/courses")) {
+        return Promise.resolve({
+          ok: true,
+          status: 200,
+          json: () => Promise.resolve({ items: [{ id: orgId, name: "دانشکده پزشکی" }] }),
+        } as Response);
+      }
+
+      if (urlStr.includes(`/v1/organizations/${orgId}/courses/my`)) {
+        if (method === "PUT") {
+          const bodyObj = JSON.parse(String(init?.body ?? "{}")) as { course_ids?: string[] };
+          putCourseIds = bodyObj.course_ids ?? [];
+          myCoursesList = [course1, course2].filter((c) => putCourseIds!.includes(c.id));
+          return Promise.resolve({
+            ok: true,
+            status: 200,
+            json: () => Promise.resolve({ items: myCoursesList }),
+          } as Response);
+        }
+        return Promise.resolve({
+          ok: true,
+          status: 200,
+          json: () => Promise.resolve({ items: myCoursesList }),
+        } as Response);
+      }
+
+      if (urlStr.includes(`/v1/organizations/${orgId}/courses`)) {
+        // Hidden legacy course is NOT in availableCourses
+        return Promise.resolve({
+          ok: true,
+          status: 200,
+          json: () => Promise.resolve({ items: [course1, course2] }),
+        } as Response);
+      }
+
+      if (urlStr.includes("/progress")) {
+        return Promise.resolve({
+          ok: true,
+          status: 200,
+          json: () => Promise.resolve({ total_lessons: 5, completed_lessons: 2, percentage: 40 }),
+        } as Response);
+      }
+
+      return Promise.resolve({ ok: true, status: 200, json: () => Promise.resolve({}) } as Response);
+    });
+
+    render(
+      <QueryClientProvider client={queryClient}>
+        <MemoryRouter initialEntries={["/courses"]}>
+          <AuthProvider>
+            <CourseListPage />
+          </AuthProvider>
+        </MemoryRouter>
+      </QueryClientProvider>,
+    );
+
+    expect(await screen.findByText("فارماکولوژی ۱")).toBeDefined();
+
+    const addCourseBtns = screen.getAllByRole("button", { name: /افزودن دوره/ });
+    fireEvent.click(addCourseBtns[0]);
+
+    expect(await screen.findByText("دوره‌های مورد علاقه‌ات را انتخاب کن")).toBeDefined();
+
+    // Select course2 in addition to preselected course1
+    const course2Btn = screen.getByRole("button", { name: /فیزیولوژی ۱/ });
+    fireEvent.click(course2Btn);
+
+    const confirmBtn = screen.getByRole("button", { name: "تأیید و ادامه" });
+    fireEvent.click(confirmBtn);
+
+    await waitFor(() => {
+      expect(putCourseIds).not.toBeNull();
+    });
+
+    expect(putCourseIds!.slice().sort()).toEqual([course1.id, course2.id].sort());
+    expect(putCourseIds).not.toContain(hiddenLegacyCourse.id);
+
+    await waitFor(() => {
+      expect(screen.queryByText("دوره‌های مورد علاقه‌ات را انتخاب کن")).toBeNull();
+    });
+
+    const cached = queryClient.getQueryData<{ items: Array<{ id: string }> }>([
+      "my-courses",
+      orgId,
+      "user-1",
+    ]);
+    expect(cached?.items.map((c) => c.id).sort()).toEqual([course1.id, course2.id].sort());
+  });
+
+  it("displays a clear Persian error message inside CourseSelectionModal when sync fails", async () => {
+    const queryClient = createTestQueryClient();
+
+    vi.spyOn(globalThis, "fetch").mockImplementation((url, init) => {
+      const urlStr = url.toString();
+      const method = init?.method || "GET";
+
+      if (urlStr.includes("/v1/me")) {
+        return Promise.resolve({
+          ok: true,
+          status: 200,
+          json: () =>
+            Promise.resolve({
+              user: { id: "user-1", email: "student@example.com", name: "دانشجو" },
+              memberships: [{ organization_id: orgId, role: "student" }],
+            }),
+        } as Response);
+      }
+
+      if (urlStr.includes("/v1/organizations") && !urlStr.includes("/courses")) {
+        return Promise.resolve({
+          ok: true,
+          status: 200,
+          json: () => Promise.resolve({ items: [{ id: orgId, name: "دانشکده پزشکی" }] }),
+        } as Response);
+      }
+
+      if (urlStr.includes(`/v1/organizations/${orgId}/courses/my`)) {
+        if (method === "PUT") {
+          return Promise.resolve({
+            ok: false,
+            status: 404,
+            json: () =>
+              Promise.resolve({
+                request_id: "req-sync-fail",
+                error: { code: "not_found", message: "Course not found" },
+              }),
+          } as Response);
+        }
+        return Promise.resolve({
+          ok: true,
+          status: 200,
+          json: () => Promise.resolve({ items: [course1] }),
+        } as Response);
+      }
+
+      if (urlStr.includes(`/v1/organizations/${orgId}/courses`)) {
+        return Promise.resolve({
+          ok: true,
+          status: 200,
+          json: () => Promise.resolve({ items: [course1, course2] }),
+        } as Response);
+      }
+
+      if (urlStr.includes("/progress")) {
+        return Promise.resolve({
+          ok: true,
+          status: 200,
+          json: () => Promise.resolve({ total_lessons: 5, completed_lessons: 2, percentage: 40 }),
+        } as Response);
+      }
+
+      return Promise.resolve({ ok: true, status: 200, json: () => Promise.resolve({}) } as Response);
+    });
+
+    render(
+      <QueryClientProvider client={queryClient}>
+        <MemoryRouter initialEntries={["/courses"]}>
+          <AuthProvider>
+            <CourseListPage />
+          </AuthProvider>
+        </MemoryRouter>
+      </QueryClientProvider>,
+    );
+
+    expect(await screen.findByText("فارماکولوژی ۱")).toBeDefined();
+
+    const addCourseBtns = screen.getAllByRole("button", { name: /افزودن دوره/ });
+    fireEvent.click(addCourseBtns[0]);
+
+    expect(await screen.findByText("دوره‌های مورد علاقه‌ات را انتخاب کن")).toBeDefined();
+
+    fireEvent.click(screen.getByRole("button", { name: /فیزیولوژی ۱/ }));
+    fireEvent.click(screen.getByRole("button", { name: "تأیید و ادامه" }));
+
+    const alert = await screen.findByRole("alert");
+    expect(alert.textContent).toBeTruthy();
+    expect(alert.textContent).not.toContain("Course not found");
+    // Modal stays open so user can retry or adjust selection
+    expect(screen.getByText("دوره‌های مورد علاقه‌ات را انتخاب کن")).toBeDefined();
+  });
 });

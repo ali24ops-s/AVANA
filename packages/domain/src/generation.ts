@@ -83,7 +83,8 @@ export type GenerationChunkStage =
   | "lesson"
   | "flashcard"
   | "quiz"
-  | "review_summary";
+  | "review_summary"
+  | "mind_map";
 
 export type GenerationChunkStatus =
   | "pending"
@@ -285,7 +286,8 @@ export type GeneratedContentType =
   | "lesson"
   | "flashcard"
   | "quiz"
-  | "review_summary";
+  | "review_summary"
+  | "mind_map";
 
 /**
  * AI artifact lifecycle (separate from the document processing lifecycle).
@@ -1328,6 +1330,7 @@ export const ALL_GENERATION_TYPES: readonly GeneratedContentType[] = [
   "flashcard",
   "quiz",
   "review_summary",
+  "mind_map",
 ];
 
 /**
@@ -1338,6 +1341,7 @@ export const ENABLED_GENERATION_TYPES: readonly GeneratedContentType[] = [
   "flashcard",
   "quiz",
   "review_summary",
+  "mind_map",
 ];
 
 /**
@@ -1359,6 +1363,7 @@ export function normalizeRequestedContentTypes(
     "flashcard",
     "quiz",
     "review_summary",
+    "mind_map",
   ];
   const validSet = new Set<string>(canonicalOrder);
   const items = Array.isArray(raw) ? raw : raw.split(",");

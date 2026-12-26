@@ -298,7 +298,7 @@ export function TeacherMessagesPage() {
               aria-label="انتخاب موضوع"
               value={selectedCategory}
               onChange={(e) => setSelectedCategory(e.target.value)}
-              className="text-xs font-semibold rounded-xl bg-[var(--color-surface-warm)] border border-[var(--color-border)] px-2.5 py-1.5 text-[var(--color-text)] focus:outline-none focus:ring-2 focus:ring-[#008080]/30 shrink-0 cursor-pointer"
+              className="min-h-[44px] sm:min-h-0 text-base sm:text-xs font-semibold rounded-xl bg-[var(--color-surface-warm)] border border-[var(--color-border)] px-2.5 py-1.5 text-[var(--color-text)] focus:outline-none focus:ring-2 focus:ring-[#008080]/30 shrink-0 cursor-pointer"
             >
               <option value="all">همه موضوعات</option>
               {Object.entries(TEACHER_MESSAGE_CATEGORY_LABELS).map(([cat, label]) => (
@@ -314,7 +314,7 @@ export function TeacherMessagesPage() {
                 aria-label="انتخاب کلاس"
                 value={selectedClassroomId}
                 onChange={(e) => setSelectedClassroomId(e.target.value)}
-                className="text-xs font-semibold rounded-xl bg-[var(--color-surface-warm)] border border-[var(--color-border)] px-2.5 py-1.5 text-[var(--color-text)] focus:outline-none focus:ring-2 focus:ring-[#008080]/30 shrink-0 max-w-[150px] truncate cursor-pointer"
+                className="min-h-[44px] sm:min-h-0 text-base sm:text-xs font-semibold rounded-xl bg-[var(--color-surface-warm)] border border-[var(--color-border)] px-2.5 py-1.5 text-[var(--color-text)] focus:outline-none focus:ring-2 focus:ring-[#008080]/30 shrink-0 max-w-[150px] truncate cursor-pointer"
               >
                 <option value="all">همه کلاس‌ها</option>
                 {classrooms.map((cls) => (
@@ -333,7 +333,7 @@ export function TeacherMessagesPage() {
                 value={searchQuery}
                 onChange={(e) => setSearchQuery(e.target.value)}
                 placeholder="جستجو در پیام‌ها..."
-                className="w-full text-xs rounded-xl bg-[var(--color-surface-warm)] border border-[var(--color-border)] ps-8 pe-3 py-1.5 text-[var(--color-text)] placeholder:text-[var(--color-text-muted)] focus:outline-none focus:ring-2 focus:ring-[#008080]/30"
+                className="w-full min-h-[44px] sm:min-h-0 text-base sm:text-xs rounded-xl bg-[var(--color-surface-warm)] border border-[var(--color-border)] ps-8 pe-3 py-1.5 text-[var(--color-text)] placeholder:text-[var(--color-text-muted)] focus:outline-none focus:ring-2 focus:ring-[#008080]/30"
               />
             </div>
           </div>

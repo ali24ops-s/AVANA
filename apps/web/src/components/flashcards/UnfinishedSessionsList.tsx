@@ -1,4 +1,4 @@
-import React from "react";
+import React, { useState } from "react";
 import { useNavigate } from "react-router-dom";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { Play, Trash2, Clock, BookOpen, Layers, AlertCircle } from "lucide-react";
@@ -72,6 +72,9 @@ export const UnfinishedSessionsList: React.FC<UnfinishedSessionsListProps> = ({
   });
 
   const sessions = (data?.sessions || []) as FlashcardStudySessionSummary[];
+  const [showAllSessions, setShowAllSessions] = useState(false);
+  const visibleSessions = showAllSessions ? sessions : sessions.slice(0, 4);
+  const hasMoreSessions = sessions.length > 4;
 
   return (
     <section
@@ -94,9 +97,23 @@ export const UnfinishedSessionsList: React.FC<UnfinishedSessionsListProps> = ({
             </h2>
           </div>
         </div>
-        <p className="text-xs text-[var(--color-text-muted)] hidden sm:block">
-          می‌توانید مطالعه‌های قبلی را از همان کارت متوقف‌شده ادامه دهید
-        </p>
+        <div className="flex items-center gap-3">
+          <p className="text-xs text-[var(--color-text-muted)] hidden sm:block">
+            می‌توانید مطالعه‌های قبلی را از همان کارت متوقف‌شده ادامه دهید
+          </p>
+          {!isLoading && !isError && hasMoreSessions && (
+            <button
+              type="button"
+              onClick={() => setShowAllSessions((prev) => !prev)}
+              data-testid="toggle-all-unfinished-sessions"
+              className="text-xs font-bold text-[var(--color-primary)] hover:underline whitespace-nowrap cursor-pointer"
+            >
+              {showAllSessions
+                ? "نمایش کمتر"
+                : `مشاهده همه (${toPersianDigits(sessions.length)})`}
+            </button>
+          )}
+        </div>
       </div>
 
       {isLoading ? (
@@ -172,7 +189,7 @@ export const UnfinishedSessionsList: React.FC<UnfinishedSessionsListProps> = ({
         </div>
       ) : (
         <div className="grid grid-cols-1 md:grid-cols-2 gap-3.5">
-        {sessions.map((session) => {
+        {visibleSessions.map((session) => {
           type SessionCamelCase = {
             totalCards?: number;
             completedCards?: number;

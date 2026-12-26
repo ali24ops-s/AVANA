@@ -7,9 +7,6 @@ import {
   type GeneratedContentType,
   type GenerationProgress,
   type DocumentGenerationProgressResource,
-  type LessonPayload,
-  type FlashcardPayload,
-  type QuizPayload,
   type OrganizationId,
   type ResourceContext,
   buildActor,
@@ -22,7 +19,13 @@ import type { GeneratedContentStore } from "../generation-store.js";
 import type { GenerationProgressService } from "../generation-progress-service.js";
 import type { FlashcardStore, QuizStore, QuizQuestionStore, FlashcardRecord, QuizRecord } from "../../study/study-store.js";
 import type { OrganizationStore } from "../../organizations/organization-store.js";
+import type { PersonalSummaryStore } from "../../study/personal-summary-store.js";
 import type { GenerationQueryService } from "./generation-query-service.js";
+import {
+  extractValidFlashcardsFromDraft,
+  extractValidLessonSessionsFromDraft,
+  extractValidQuizQuestionsFromDraft,
+} from "../pack-content-helpers.js";
 
 export type DocumentContentStatusResource = {
   request_id: string;
@@ -45,6 +48,7 @@ export type DocumentContentStatusResource = {
   flashcards: { generated: boolean; count: number; accepted?: boolean };
   exam: { generated: boolean; count: number; accepted?: boolean };
   review_summary?: { generated: boolean; count: number; accepted?: boolean };
+  mind_map?: { generated: boolean; count: number };
   progress?: GenerationProgress;
   generationProgress?: DocumentGenerationProgressResource;
   can_generate: boolean;
@@ -70,7 +74,12 @@ export class GenerationContentStatusService {
     private readonly quizQuestionStore?: QuizQuestionStore,
     private readonly policy: AuthorizationPolicy = defaultPolicy,
     private readonly generationJobStore?: GenerationJobStore,
+    private personalSummaryStore?: PersonalSummaryStore,
   ) {}
+
+  setPersonalSummaryStore(store?: PersonalSummaryStore): void {
+    this.personalSummaryStore = store;
+  }
 
   async authorize(
     actor: Actor,
@@ -176,33 +185,39 @@ export class GenerationContentStatusService {
         (c.status === "draft" || c.status === "edited"),
     );
 
-    // 2. Calculate Lesson Status from DB & Drafts
-    let lessonCount = 0;
-    if (this.moduleStore && this.lessonStore) {
-      let moduleRecord: ModuleRecord | undefined;
+    // 2. Resolve module record & calculate Lesson Status from DB & Drafts
+    let moduleRecord: ModuleRecord | undefined;
+    if (this.moduleStore) {
       if (courseId) {
         const courseModules = await this.moduleStore.listByCourse(courseId);
         moduleRecord = courseModules.find(
           (m) => m.documentId === documentId && m.deletedAt === null,
         );
       } else {
-        moduleRecord = await this.moduleStore.findByDocument(documentId);
+        const found = await this.moduleStore.findByDocument(documentId);
+        if (found && !found.deletedAt) {
+          moduleRecord = found;
+        }
       }
-      if (moduleRecord) {
-        const lessons = await this.lessonStore.listByModule(moduleRecord.id);
-        lessonCount = lessons.filter((l) => l.deletedAt === null).length;
-      }
+    }
+
+    let lessonCount = 0;
+    if (moduleRecord && this.lessonStore) {
+      const lessons = await this.lessonStore.listByModule(moduleRecord.id);
+      lessonCount = lessons.filter(
+        (l) => l.deletedAt === null && Boolean(l.contentMarkdown && l.contentMarkdown.trim().length > 0),
+      ).length;
     }
 
     let draftLessonCount = 0;
     for (const draft of activeDrafts) {
       if (draft.type === "lesson") {
-        const payload = draft.payload as LessonPayload | undefined;
-        if (Array.isArray(payload?.sessions) && payload.sessions.length > 0) {
-          draftLessonCount += payload.sessions.length;
-        } else {
-          draftLessonCount += 1;
-        }
+        const { sessions } = extractValidLessonSessionsFromDraft(
+          draft.id,
+          draft.payload,
+          doc.originalName,
+        );
+        draftLessonCount += sessions.length;
       }
     }
 
@@ -216,6 +231,7 @@ export class GenerationContentStatusService {
         (f: FlashcardRecord) =>
           (f.documentId === documentId || (f.generatedContentId && docContentIds.has(f.generatedContentId))) &&
           f.deletedAt === null &&
+          Boolean(f.question && f.question.trim().length > 0 && f.answer && f.answer.trim().length > 0) &&
           (!courseId || !f.courseId || f.courseId === courseId),
       ).length;
     }
@@ -223,20 +239,11 @@ export class GenerationContentStatusService {
     let draftFlashcardCount = 0;
     for (const draft of activeDrafts) {
       if (draft.type === "flashcard") {
-        type FlashcardShape = FlashcardPayload & { flashcards?: unknown[]; question?: unknown; answer?: unknown };
-        const payload = draft.payload as FlashcardShape | undefined;
-        if (Array.isArray(payload?.cards) && payload.cards.length > 0) {
-          draftFlashcardCount += payload.cards.length;
-        } else if (Array.isArray(payload?.flashcards) && payload.flashcards.length > 0) {
-          draftFlashcardCount += payload.flashcards.length;
-        } else if (payload?.question && payload?.answer) {
-          draftFlashcardCount += 1;
-        }
+        draftFlashcardCount += extractValidFlashcardsFromDraft(draft.id, draft.payload).length;
       }
     }
 
     // 4. Calculate Quizzes/Exam Status from DB & Drafts
-    let quizCount = 0;
     let quizQuestionCount = 0;
     if (this.quizStore) {
       const allQuizzes = courseId
@@ -249,29 +256,29 @@ export class GenerationContentStatusService {
           q.deletedAt === null &&
           (!courseId || !q.courseId || q.courseId === courseId),
       );
-      quizCount = docQuizzes.length;
       if (this.quizQuestionStore) {
         for (const q of docQuizzes) {
           const questions = await this.quizQuestionStore.listByQuiz(q.id);
           quizQuestionCount += questions.filter(
-            (qq) => qq.deletedAt === null || qq.deletedAt === undefined,
+            (qq) =>
+              (qq.deletedAt === null || qq.deletedAt === undefined) &&
+              Boolean(qq.question && qq.question.trim().length > 0),
           ).length;
         }
+      } else {
+        quizQuestionCount = docQuizzes.length;
       }
     }
 
     let draftQuizQuestionCount = 0;
     for (const draft of activeDrafts) {
       if (draft.type === "quiz") {
-        type QuizDraftShape = QuizPayload & { quiz?: { questions?: unknown[] } };
-        const payload = draft.payload as QuizDraftShape | undefined;
-        if (Array.isArray(payload?.questions) && payload.questions.length > 0) {
-          draftQuizQuestionCount += payload.questions.length;
-        } else if (Array.isArray(payload?.quiz?.questions) && payload.quiz.questions.length > 0) {
-          draftQuizQuestionCount += payload.quiz.questions.length;
-        } else {
-          draftQuizQuestionCount += 1;
-        }
+        const { questions } = extractValidQuizQuestionsFromDraft(
+          draft.id,
+          draft.payload,
+          doc.originalName,
+        );
+        draftQuizQuestionCount += questions.length;
       }
     }
 
@@ -281,19 +288,50 @@ export class GenerationContentStatusService {
       (c) =>
         c.type === "review_summary" &&
         c.deletedAt === null &&
-        (c.status === "draft" || c.status === "edited" || c.status === "accepted"),
+        (c.status === "draft" || c.status === "edited" || c.status === "accepted") &&
+        Boolean(c.payload && typeof c.payload === "object"),
     );
     if (reviewSummaryItem) {
       reviewSummaryCount = 1;
     }
     const reviewSummaryGenerated = reviewSummaryCount > 0;
 
+    // 5b. Calculate MindMap Status from BOTH document-level generated_contents
+    //     and module-level personalSummaryStore (preserving Module-level behavior)
+    let mindMapGenerated = false;
+    const docMindMapItem = docContents.find(
+      (c) =>
+        c.type === "mind_map" &&
+        c.deletedAt === null &&
+        (c.status === "draft" || c.status === "edited" || c.status === "accepted") &&
+        Boolean(c.payload && typeof c.payload === "object"),
+    );
+    if (docMindMapItem) {
+      const docAiBase = (docMindMapItem.payload as { aiBase?: { nodes?: Record<string, unknown> } })
+        .aiBase;
+      if (docAiBase?.nodes && Object.keys(docAiBase.nodes).length > 0) {
+        mindMapGenerated = true;
+      }
+    }
+    if (!mindMapGenerated && moduleRecord && this.personalSummaryStore && actor.userId) {
+      const latestMindMap = await this.personalSummaryStore.findLatestCompleted(
+        actor.userId,
+        moduleRecord.id,
+        "mind_map",
+      );
+      if (latestMindMap && latestMindMap.payload && typeof latestMindMap.payload === "object") {
+        const aiBase = (latestMindMap.payload as { aiBase?: { nodes?: Record<string, unknown> } })
+          .aiBase;
+        if (aiBase?.nodes && Object.keys(aiBase.nodes).length > 0) {
+          mindMapGenerated = true;
+        }
+      }
+    }
+
     const totalLessonCount = lessonCount > 0 ? lessonCount : draftLessonCount;
     const totalFlashcardCount = flashcardCount > 0 ? flashcardCount : draftFlashcardCount;
     const totalExamCount =
-      quizQuestionCount > 0
-        ? quizQuestionCount
-        : (quizCount > 0 ? quizCount : draftQuizQuestionCount);
+      quizQuestionCount > 0 ? quizQuestionCount : draftQuizQuestionCount;
 
     const lessonGenerated = totalLessonCount > 0;
     const flashcardsGenerated = totalFlashcardCount > 0;
@@ -366,6 +404,7 @@ export class GenerationContentStatusService {
       if (t === "flashcard") return flashcardsGenerated;
       if (t === "quiz") return examGenerated;
       if (t === "review_summary") return reviewSummaryGenerated;
+      if (t === "mind_map") return mindMapGenerated;
       return false;
     };
 
@@ -407,7 +446,7 @@ export class GenerationContentStatusService {
     const flashcardsAccepted =
       activeAcceptedContents.some((c) => c.type === "flashcard") || flashcardCount > 0;
     const examAccepted =
-      activeAcceptedContents.some((c) => c.type === "quiz") || quizCount > 0;
+      activeAcceptedContents.some((c) => c.type === "quiz") || quizQuestionCount > 0;
     const reviewSummaryAccepted = activeAcceptedContents.some(
       (c) => c.type === "review_summary",
     );
@@ -458,6 +497,10 @@ export class GenerationContentStatusService {
         generated: reviewSummaryGenerated,
         count: reviewSummaryCount,
         accepted: reviewSummaryAccepted,
+      },
+      mind_map: {
+        generated: mindMapGenerated,
+        count: mindMapGenerated ? 1 : 0,
       },
       progress,
       generationProgress,

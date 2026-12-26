@@ -4,6 +4,7 @@ import {
   type Actor,
   type CourseId,
   type DocumentId,
+  DomainError,
   type LessonId,
   type ModuleId,
   type OrganizationId,
@@ -728,7 +729,11 @@ describe("AI Provider Architecture & Request-Path Isolation Tests", () => {
           documentId: docId,
           correlationId: "corr-fail-test",
         }),
-      ).rejects.toThrow(/Gemini API service unavailable/i);
+      ).rejects.toSatisfy((err: unknown) => {
+        expect(err).toBeInstanceOf(DomainError);
+        expect((err as DomainError).code).toBe("AI_SERVICE_TEMPORARILY_UNAVAILABLE");
+        return true;
+      });
 
       expect(gapGptCalled).toBe(false);
     });

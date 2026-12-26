@@ -64,8 +64,8 @@ describe("GenerationContentStatusService (Unit Tests)", () => {
       listByModule: async (mId: string) => {
         if (mId === "mod-1") {
           return [
-            { id: "les-1", moduleId: "mod-1", deletedAt: null },
-            { id: "les-2", moduleId: "mod-1", deletedAt: null },
+            { id: "les-1", moduleId: "mod-1", contentMarkdown: "Lesson 1 content", deletedAt: null },
+            { id: "les-2", moduleId: "mod-1", contentMarkdown: "Lesson 2 content", deletedAt: null },
           ];
         }
         return [];
@@ -76,9 +76,9 @@ describe("GenerationContentStatusService (Unit Tests)", () => {
       listByOrganization: async (oId: string) => {
         if (oId === orgId) {
           return [
-            { id: "fc-1", documentId: docId, deletedAt: null },
-            { id: "fc-2", documentId: docId, deletedAt: null },
-            { id: "fc-3", documentId: docId, deletedAt: null },
+            { id: "fc-1", documentId: docId, question: "Q1", answer: "A1", deletedAt: null },
+            { id: "fc-2", documentId: docId, question: "Q2", answer: "A2", deletedAt: null },
+            { id: "fc-3", documentId: docId, question: "Q3", answer: "A3", deletedAt: null },
           ];
         }
         return [];
@@ -100,8 +100,8 @@ describe("GenerationContentStatusService (Unit Tests)", () => {
       listByQuiz: async (qId: string) => {
         if (qId === "quiz-1") {
           return [
-            { id: "qq-1", quizId: "quiz-1", deletedAt: null },
-            { id: "qq-2", quizId: "quiz-1", deletedAt: null },
+            { id: "qq-1", quizId: "quiz-1", question: "Question 1?", deletedAt: null },
+            { id: "qq-2", quizId: "quiz-1", question: "Question 2?", deletedAt: null },
           ];
         }
         return [];
@@ -199,7 +199,11 @@ describe("GenerationContentStatusService (Unit Tests)", () => {
       type: "lesson",
       status: "draft",
       payload: {
-        sessions: [{ title: "S1" }, { title: "S2" }, { title: "S3" }],
+        sessions: [
+          { title: "S1", contentMarkdown: "Session 1 content" },
+          { title: "S2", contentMarkdown: "Session 2 content" },
+          { title: "S3", contentMarkdown: "Session 3 content" },
+        ],
       } as unknown as GeneratedContentPayload,
       confidenceScore: 0.9,
       reviewNotes: null,
@@ -217,7 +221,7 @@ describe("GenerationContentStatusService (Unit Tests)", () => {
       type: "flashcard",
       status: "draft",
       payload: {
-        cards: [{ front: "Q1", back: "A1" }, { front: "Q2", back: "A2" }],
+        cards: [{ question: "Q1", answer: "A1" }, { question: "Q2", answer: "A2" }],
       } as unknown as GeneratedContentPayload,
       confidenceScore: 0.9,
       reviewNotes: null,
@@ -366,6 +370,63 @@ describe("GenerationContentStatusService (Unit Tests)", () => {
     expect(status.all_generated).toBe(false);
     // User must be able to generate the remaining items
     expect(status.can_generate).toBe(true);
+  });
+
+  it("allows platform_admin to read content-status for an official course document when given the course's real organizationId", async () => {
+    const platformAdmin: Actor = {
+      userId: "admin-1",
+      role: "platform_admin",
+      globalRole: "platform_admin",
+      memberships: [
+        { organizationId: "personal-org" as OrganizationId, role: "organization_admin" },
+      ],
+    };
+
+    const status = await contentStatusService.getDocumentContentStatus(
+      platformAdmin,
+      orgId,
+      docId,
+    );
+    expect(status.document_id).toBe(docId);
+  });
+
+  it("rejects content-status with not_found when wrong organizationId is passed (even for platform_admin)", async () => {
+    const platformAdmin: Actor = {
+      userId: "admin-1",
+      role: "platform_admin",
+      globalRole: "platform_admin",
+      memberships: [
+        { organizationId: "personal-org" as OrganizationId, role: "organization_admin" },
+      ],
+    };
+
+    await expect(
+      contentStatusService.getDocumentContentStatus(
+        platformAdmin,
+        "personal-org" as OrganizationId,
+        docId,
+        courseId,
+      ),
+    ).rejects.toMatchObject({ code: "not_found" });
+  });
+
+  it("denies a non-admin user from another organization (RBAC preserved)", async () => {
+    const foreignUser: Actor = {
+      userId: "user-foreign",
+      role: "student",
+      memberships: [
+        { organizationId: "other-org" as OrganizationId, role: "organization_admin" },
+      ],
+    };
+
+    await expect(
+      contentStatusService.getDocumentContentStatus(
+        foreignUser,
+        orgId,
+        docId,
+        courseId,
+      ),
+    ).rejects.toMatchObject({ code: "not_found" });
   });
 });
 

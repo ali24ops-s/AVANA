@@ -10,7 +10,7 @@
  */
 
 import { randomUUID } from "node:crypto";
-import { eq, and, desc, isNull, or, gt, lt, ilike, ne, inArray, isNotNull, sql } from "drizzle-orm";
+import { eq, and, desc, isNull, or, gt, lt, ne, inArray, isNotNull, sql } from "drizzle-orm";
 import type { DbClient } from "@avana/database/client";
 import {
   products,
@@ -31,6 +31,7 @@ import {
   type UserSubscriptionRecord,
   type UserEntitlementRecord,
   type EntitlementResourceType,
+  DomainError,
   asOrderId,
   asPaymentId,
   asProductId,
@@ -38,6 +39,37 @@ import {
   asUserSubscriptionId,
   asUserEntitlementId,
 } from "@avana/domain";
+import { buildReceiptUrl } from "./receipt-security.js";
+
+const INACTIVE_PAYMENT_STATUSES = [
+  "admin_rejected",
+  "failed",
+  "cancelled",
+] as const;
+
+function buildExactReceiptUrlCandidates(receiptUrlOrKey: string): string[] {
+  const candidates = new Set<string>();
+  const trimmed = receiptUrlOrKey.trim();
+  if (!trimmed) return [];
+  candidates.add(trimmed);
+  if (trimmed.startsWith("receipts/")) {
+    candidates.add(buildReceiptUrl(trimmed));
+    candidates.add(`/v1/commerce/receipts/${trimmed}`);
+  } else if (trimmed.startsWith("/v1/commerce/receipts/")) {
+    const encoded = trimmed.slice("/v1/commerce/receipts/".length);
+    try {
+      const decoded = decodeURIComponent(encoded);
+      if (decoded.startsWith("receipts/")) {
+        candidates.add(decoded);
+        candidates.add(buildReceiptUrl(decoded));
+        candidates.add(`/v1/commerce/receipts/${decoded}`);
+      }
+    } catch {
+      // Ignore malformed encoding and keep exact string candidate only
+    }
+  }
+  return Array.from(candidates);
+}
 
 // ---------------------------------------------------------------------------
 // Store Interface
@@ -87,6 +119,8 @@ export interface CommerceStore {
   findPaymentByAuthority(authority: string): Promise<PaymentRecord | null>;
   findPaymentByIdempotencyKey(key: string): Promise<PaymentRecord | null>;
   findPaymentByTrackingNumber(trackingNumber: string): Promise<PaymentRecord | null>;
+  findActivePaymentByTrackingNumber(trackingNumber: string): Promise<PaymentRecord | null>;
+  countPaymentsByTrackingNumber(trackingNumber: string): Promise<number>;
   findPaymentByReceiptUrl(receiptUrl: string): Promise<PaymentRecord | null>;
   findPendingCardToCardPaymentByUser(userId: UserId): Promise<PaymentRecord | null>;
   findDuplicateCardToCardPayment(params: {
@@ -152,6 +186,8 @@ export interface CommerceStore {
     payment: PaymentRecord;
     subscription?: UserSubscriptionRecord;
     entitlement?: UserEntitlementRecord;
+    beforeEntitlement?: (orderId: OrderId, tx?: DbClient) => Promise<string | null>;
+    linkRedemption?: (orderId: OrderId, tx?: DbClient) => Promise<void>;
   }): Promise<{
     order: OrderRecord;
     payment: PaymentRecord;
@@ -572,22 +608,46 @@ export class DrizzleCommerceStore implements CommerceStore {
       .select()
       .from(payments)
       .where(eq(payments.trackingNumber, trackingNumber))
+      .orderBy(desc(payments.createdAt))
       .limit(1);
     return rows[0] ? this.mapPayment(rows[0]) : null;
   }
 
-  async findPaymentByReceiptUrl(
-    receiptUrl: string,
+  async findActivePaymentByTrackingNumber(
+    trackingNumber: string,
   ): Promise<PaymentRecord | null> {
     const rows = await this.db
       .select()
       .from(payments)
       .where(
-        or(
-          eq(payments.receiptUrl, receiptUrl),
-          ilike(payments.receiptUrl, `%${receiptUrl}%`),
+        and(
+          eq(payments.trackingNumber, trackingNumber),
+          ne(payments.status, "admin_rejected"),
+          ne(payments.status, "failed"),
+          ne(payments.status, "cancelled"),
         ),
       )
+      .limit(1);
+    return rows[0] ? this.mapPayment(rows[0]) : null;
+  }
+
+  async countPaymentsByTrackingNumber(trackingNumber: string): Promise<number> {
+    const rows = await this.db
+      .select({ count: sql<number>`count(*)::int` })
+      .from(payments)
+      .where(eq(payments.trackingNumber, trackingNumber));
+    return rows[0]?.count ?? 0;
+  }
+
+  async findPaymentByReceiptUrl(
+    receiptUrl: string,
+  ): Promise<PaymentRecord | null> {
+    const candidates = buildExactReceiptUrlCandidates(receiptUrl);
+    if (candidates.length === 0) return null;
+    const rows = await this.db
+      .select()
+      .from(payments)
+      .where(inArray(payments.receiptUrl, candidates))
       .limit(1);
     return rows[0] ? this.mapPayment(rows[0]) : null;
   }
@@ -622,6 +682,9 @@ export class DrizzleCommerceStore implements CommerceStore {
           eq(payments.trackingNumber, params.trackingNumber),
           eq(payments.amount, params.amount),
           eq(payments.sourceCardLast4, params.sourceCardLast4),
+          ne(payments.status, "admin_rejected"),
+          ne(payments.status, "failed"),
+          ne(payments.status, "cancelled"),
         ),
       )
       .limit(1);
@@ -1048,6 +1111,8 @@ export class DrizzleCommerceStore implements CommerceStore {
     payment: PaymentRecord;
     subscription?: UserSubscriptionRecord;
     entitlement?: UserEntitlementRecord;
+    beforeEntitlement?: (orderId: OrderId, tx?: DbClient) => Promise<string | null>;
+    linkRedemption?: (orderId: OrderId, tx?: DbClient) => Promise<void>;
   }): Promise<{
     order: OrderRecord;
     payment: PaymentRecord;
@@ -1072,36 +1137,49 @@ export class DrizzleCommerceStore implements CommerceStore {
         })
         .returning();
 
-      // 2. Insert Payment
-      const [createdPayment] = await tx
-        .insert(payments)
-        .values({
-          id: params.payment.id,
-          orderId: params.payment.orderId,
-          userId: params.payment.userId,
-          amount: params.payment.amount,
-          currency: params.payment.currency,
-          gateway: params.payment.gateway,
-          authority: params.payment.authority,
-          transactionId: params.payment.transactionId,
-          status: params.payment.status,
-          idempotencyKey: params.payment.idempotencyKey,
-          rawCallbackMetadata: params.payment.rawCallbackMetadata,
-          paidAt: params.payment.paidAt ? new Date(params.payment.paidAt) : null,
-          trackingNumber: params.payment.trackingNumber,
-          sourceCardLast4: params.payment.sourceCardLast4,
-          payerName: params.payment.payerName,
-          receiptUrl: params.payment.receiptUrl,
-          initialValidationResult: params.payment.initialValidationResult,
-          rejectionReason: params.payment.rejectionReason,
-          reviewedAt: params.payment.reviewedAt
-            ? new Date(params.payment.reviewedAt)
-            : null,
-          reviewedBy: params.payment.reviewedBy,
-          createdAt: new Date(params.payment.createdAt),
-          updatedAt: new Date(params.payment.updatedAt),
-        })
-        .returning();
+      // 2. Insert Payment (map unique violation on idempotency_key to conflict)
+      let createdPayment: typeof payments.$inferSelect;
+      try {
+        const [insertedPayment] = await tx
+          .insert(payments)
+          .values({
+            id: params.payment.id,
+            orderId: params.payment.orderId,
+            userId: params.payment.userId,
+            amount: params.payment.amount,
+            currency: params.payment.currency,
+            gateway: params.payment.gateway,
+            authority: params.payment.authority,
+            transactionId: params.payment.transactionId,
+            status: params.payment.status,
+            idempotencyKey: params.payment.idempotencyKey,
+            rawCallbackMetadata: params.payment.rawCallbackMetadata,
+            paidAt: params.payment.paidAt ? new Date(params.payment.paidAt) : null,
+            trackingNumber: params.payment.trackingNumber,
+            sourceCardLast4: params.payment.sourceCardLast4,
+            payerName: params.payment.payerName,
+            receiptUrl: params.payment.receiptUrl,
+            initialValidationResult: params.payment.initialValidationResult,
+            rejectionReason: params.payment.rejectionReason,
+            reviewedAt: params.payment.reviewedAt
+              ? new Date(params.payment.reviewedAt)
+              : null,
+            reviewedBy: params.payment.reviewedBy,
+            createdAt: new Date(params.payment.createdAt),
+            updatedAt: new Date(params.payment.updatedAt),
+          })
+          .returning();
+        createdPayment = insertedPayment;
+      } catch (err: unknown) {
+        const pgErr = err as { code?: string; cause?: { code?: string } };
+        if (pgErr?.code === "23505" || pgErr?.cause?.code === "23505") {
+          throw new DomainError(
+            "conflict",
+            "این شماره پیگیری همزمان برای پرداخت دیگری ثبت شده است.",
+          );
+        }
+        throw err;
+      }
 
       // 3. Insert Subscription if applicable (status: active_pending_payment_review)
       let mappedSub: UserSubscriptionRecord | undefined;
@@ -1125,47 +1203,64 @@ export class DrizzleCommerceStore implements CommerceStore {
         }
       }
 
+      // 3.5 Optional hook inside the exact same DB transaction (e.g. create special_exam attempt on tx)
+      const resolvedResourceId = params.beforeEntitlement
+        ? await params.beforeEntitlement(createdOrder.id as OrderId, tx)
+        : null;
+
       // 4. Grant Entitlement if provided
       let finalEnt: UserEntitlementRecord | undefined;
       if (params.entitlement) {
-        const ent = params.entitlement;
-        const [createdEnt] = await tx
-          .insert(userEntitlements)
-          .values({
-            id: ent.id,
-            userId: ent.userId,
-            resourceType: ent.resourceType,
-            resourceId: ent.resourceId,
-            sourceType: ent.sourceType,
-            orderId: ent.orderId,
-            startsAt: new Date(ent.startsAt),
-            expiresAt: ent.expiresAt ? new Date(ent.expiresAt) : null,
-            createdAt: new Date(ent.createdAt),
-            updatedAt: new Date(ent.updatedAt),
-          })
-          .onConflictDoNothing()
-          .returning();
+        const ent: UserEntitlementRecord =
+          resolvedResourceId !== null
+            ? { ...params.entitlement, resourceId: resolvedResourceId }
+            : params.entitlement;
 
-        if (createdEnt) {
-          finalEnt = this.mapEntitlement(createdEnt);
-        } else {
-          const existingRows = await tx
-            .select()
-            .from(userEntitlements)
-            .where(
-              and(
-                eq(userEntitlements.userId, ent.userId),
-                eq(userEntitlements.resourceType, ent.resourceType),
-                ent.resourceId
-                  ? eq(userEntitlements.resourceId, ent.resourceId)
-                  : isNull(userEntitlements.resourceId),
-              ),
-            )
-            .limit(1);
-          if (existingRows[0]) {
-            finalEnt = this.mapEntitlement(existingRows[0]);
+        if (!(ent.resourceType === "special_exam" && !ent.resourceId)) {
+          const [createdEnt] = await tx
+            .insert(userEntitlements)
+            .values({
+              id: ent.id,
+              userId: ent.userId,
+              resourceType: ent.resourceType,
+              resourceId: ent.resourceId,
+              sourceType: ent.sourceType,
+              orderId: ent.orderId,
+              startsAt: new Date(ent.startsAt),
+              expiresAt: ent.expiresAt ? new Date(ent.expiresAt) : null,
+              createdAt: new Date(ent.createdAt),
+              updatedAt: new Date(ent.updatedAt),
+            })
+            .onConflictDoNothing()
+            .returning();
+
+          if (createdEnt) {
+            finalEnt = this.mapEntitlement(createdEnt);
+          } else {
+            const existingRows = await tx
+              .select()
+              .from(userEntitlements)
+              .where(
+                and(
+                  eq(userEntitlements.userId, ent.userId),
+                  eq(userEntitlements.resourceType, ent.resourceType),
+                  ent.resourceId
+                    ? eq(userEntitlements.resourceId, ent.resourceId)
+                    : isNull(userEntitlements.resourceId),
+                ),
+              )
+              .limit(1);
+            if (existingRows[0]) {
+              finalEnt = this.mapEntitlement(existingRows[0]);
+            }
           }
         }
+      }
+
+      // 5. Link promotion redemption inside the exact same DB transaction
+      //    so any failure rolls back order, payment, subscription, and entitlement.
+      if (params.linkRedemption) {
+        await params.linkRedemption(createdOrder.id as OrderId, tx);
       }
 
       return {
@@ -1650,20 +1745,34 @@ export class InMemoryCommerceStore implements CommerceStore {
   async findPaymentByTrackingNumber(
     trackingNumber: string,
   ): Promise<PaymentRecord | null> {
-    const p = this.payments.find((x) => x.trackingNumber === trackingNumber);
+    const matches = this.payments
+      .filter((x) => x.trackingNumber === trackingNumber)
+      .sort((a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime());
+    return matches[0] ? { ...matches[0] } : null;
+  }
+
+  async findActivePaymentByTrackingNumber(
+    trackingNumber: string,
+  ): Promise<PaymentRecord | null> {
+    const p = this.payments.find(
+      (x) =>
+        x.trackingNumber === trackingNumber &&
+        !(INACTIVE_PAYMENT_STATUSES as readonly string[]).includes(x.status),
+    );
     return p ? { ...p } : null;
+  }
+
+  async countPaymentsByTrackingNumber(trackingNumber: string): Promise<number> {
+    return this.payments.filter((x) => x.trackingNumber === trackingNumber).length;
   }
 
   async findPaymentByReceiptUrl(
     receiptUrl: string,
   ): Promise<PaymentRecord | null> {
+    const candidates = new Set(buildExactReceiptUrlCandidates(receiptUrl));
+    if (candidates.size === 0) return null;
     const p = this.payments.find(
-      (x) =>
-        x.receiptUrl &&
-        (x.receiptUrl === receiptUrl ||
-          x.receiptUrl.includes(receiptUrl) ||
-          decodeURIComponent(x.receiptUrl).includes(receiptUrl) ||
-          x.receiptUrl.includes(encodeURIComponent(receiptUrl))),
+      (x) => x.receiptUrl !== null && x.receiptUrl !== undefined && candidates.has(x.receiptUrl),
     );
     return p ? { ...p } : null;
   }
@@ -1689,12 +1798,22 @@ export class InMemoryCommerceStore implements CommerceStore {
       (x) =>
         x.trackingNumber === params.trackingNumber &&
         x.amount === params.amount &&
-        x.sourceCardLast4 === params.sourceCardLast4,
+        x.sourceCardLast4 === params.sourceCardLast4 &&
+        !(INACTIVE_PAYMENT_STATUSES as readonly string[]).includes(x.status),
     );
     return p ? { ...p } : null;
   }
 
   async createPayment(payment: PaymentRecord): Promise<PaymentRecord> {
+    if (
+      payment.idempotencyKey &&
+      this.payments.some((x) => x.idempotencyKey === payment.idempotencyKey)
+    ) {
+      throw new DomainError(
+        "conflict",
+        "این شماره پیگیری قبلاً برای پرداخت دیگری ثبت شده است.",
+      );
+    }
     this.payments.push({ ...payment });
     return { ...payment };
   }
@@ -1920,27 +2039,56 @@ export class InMemoryCommerceStore implements CommerceStore {
     payment: PaymentRecord;
     subscription?: UserSubscriptionRecord;
     entitlement?: UserEntitlementRecord;
+    beforeEntitlement?: (orderId: OrderId, tx?: DbClient) => Promise<string | null>;
+    linkRedemption?: (orderId: OrderId, tx?: DbClient) => Promise<void>;
   }): Promise<{
     order: OrderRecord;
     payment: PaymentRecord;
     subscription?: UserSubscriptionRecord;
     entitlement?: UserEntitlementRecord;
   }> {
-    const order = await this.createOrder(params.order);
-    const payment = await this.createPayment(params.payment);
-    const subscription = params.subscription
-      ? await this.createSubscription(params.subscription)
-      : undefined;
-    const entitlement = params.entitlement
-      ? await this.grantEntitlement(params.entitlement)
-      : undefined;
+    const ordersLen = this.orders.length;
+    const paymentsLen = this.payments.length;
+    const subsLen = this.subscriptions.length;
+    const entsLen = this.entitlements.length;
 
-    return {
-      order,
-      payment,
-      subscription,
-      entitlement,
-    };
+    try {
+      const order = await this.createOrder(params.order);
+      const payment = await this.createPayment(params.payment);
+      const subscription = params.subscription
+        ? await this.createSubscription(params.subscription)
+        : undefined;
+      const resolvedResourceId = params.beforeEntitlement
+        ? await params.beforeEntitlement(order.id)
+        : null;
+      const effectiveEntitlement: UserEntitlementRecord | undefined = params.entitlement
+        ? resolvedResourceId !== null
+          ? { ...params.entitlement, resourceId: resolvedResourceId }
+          : params.entitlement
+        : undefined;
+      const entitlement =
+        effectiveEntitlement &&
+        !(effectiveEntitlement.resourceType === "special_exam" && !effectiveEntitlement.resourceId)
+          ? await this.grantEntitlement(effectiveEntitlement)
+          : undefined;
+
+      if (params.linkRedemption) {
+        await params.linkRedemption(order.id);
+      }
+
+      return {
+        order,
+        payment,
+        subscription,
+        entitlement,
+      };
+    } catch (err) {
+      this.orders.length = ordersLen;
+      this.payments.length = paymentsLen;
+      this.subscriptions.length = subsLen;
+      this.entitlements.length = entsLen;
+      throw err;
+    }
   }
 
   async listWalletTopupRequestsByUser(userId: UserId): Promise<PaymentRecord[]> {

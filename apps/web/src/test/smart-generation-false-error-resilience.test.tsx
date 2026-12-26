@@ -564,6 +564,9 @@ describe("Smart Generation False Error Resilience & Lifecycle", () => {
     const confirmBtn = await screen.findByRole("button", {
       name: /تولید محتوا/i,
     });
+    // Retry safety guard: failed job without requested_types starts unchecked until user chooses
+    expect((confirmBtn as HTMLButtonElement).disabled).toBe(true);
+    fireEvent.click(screen.getByLabelText("انتخاب درس"));
     await waitFor(() => {
       expect((confirmBtn as HTMLButtonElement).disabled).toBe(false);
     });
@@ -807,7 +810,7 @@ describe("Smart Generation False Error Resilience & Lifecycle", () => {
 
     // Verify: The genuine AI error message is displayed
     expect(
-      await screen.findByText(/در حال حاضر سرویس هوش مصنوعی شلوغ است/i),
+      await screen.findByText(/در حال حاضر سرویس هوش مصنوعی با حجم بالایی از درخواست‌ها مواجه است/i),
     ).toBeDefined();
 
     // Verify: Does NOT claim partial success from past lesson

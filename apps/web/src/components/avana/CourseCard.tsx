@@ -39,6 +39,30 @@ import { CourseShareModal } from "../courses/CourseShareModal.js";
 import type { LibraryCourseItem } from "../../lib/api/library.js";
 import type { CourseResource } from "@avana/contracts";
 
+/**
+ * Renders mixed Persian/English titles so parenthetical Latin terms
+ * (e.g. "(ECG & Arrhythmias)", "(Beta-Lactam)") stay LTR and intact
+ * instead of splitting or reordering parentheses in RTL line wrapping.
+ */
+export function renderBidiSafeTitle(title: string): React.ReactNode {
+  if (!title) return title;
+  const parts = title.split(/(\([A-Za-z0-9][A-Za-z0-9\s&+\-–.,/:]*\))/g);
+  if (parts.length === 1) {
+    return <bdi>{title}</bdi>;
+  }
+  return parts.map((part, idx) => {
+    if (!part) return null;
+    if (idx % 2 === 1) {
+      return (
+        <bdi key={idx} dir="ltr" className="inline-block max-w-full">
+          {part}
+        </bdi>
+      );
+    }
+    return <bdi key={idx}>{part}</bdi>;
+  });
+}
+
 export interface CourseCardProgressData {
   percentage?: number;
   completedLessons?: number;
@@ -253,82 +277,88 @@ function CourseHeaderRow({
         <div />
       )}
 
-      {/* Badges & Optional Delete Action */}
+      {/* Badges & Optional Actions */}
       {hasEndContent && (
-        <div className="flex flex-wrap items-center gap-1.5 justify-end ms-auto">
-          {showCompletedBadge ? (
-            <Badge variant="success" size="sm" icon={<CheckCircle2 className="h-3 w-3" />}>
-              تکمیل شده
-            </Badge>
-          ) : showInProgressBadge ? (
-            <Badge variant="primary" size="sm" icon={<Clock className="h-3 w-3" />}>
-              در حال یادگیری
-            </Badge>
-          ) : showNotStartedBadge ? (
-            <Badge variant="neutral" size="sm">
-              شروع نشده
-            </Badge>
-          ) : null}
+        <div className="flex items-center gap-1.5 justify-end ms-auto min-w-0 shrink-0">
+          <div className="flex flex-wrap items-center gap-1.5 justify-end min-w-0">
+            {showCompletedBadge ? (
+              <Badge variant="success" size="sm" icon={<CheckCircle2 className="h-3 w-3" />}>
+                تکمیل شده
+              </Badge>
+            ) : showInProgressBadge ? (
+              <Badge variant="primary" size="sm" icon={<Clock className="h-3 w-3" />}>
+                در حال یادگیری
+              </Badge>
+            ) : showNotStartedBadge ? (
+              <Badge variant="neutral" size="sm">
+                شروع نشده
+              </Badge>
+            ) : null}
 
-          {isPurchased ? (
-            <Badge variant="success" size="sm" icon={<CheckCircle2 className="h-3 w-3" />}>
-              خریداری شده
-            </Badge>
-          ) : isSubscription ? (
-            <Badge variant="primary" size="sm" icon={<Zap className="h-3 w-3" />}>
-              در دسترس با اشتراک شما
-            </Badge>
-          ) : isFree ? (
-            <Badge variant="info" size="sm" icon={<Sparkles className="h-3 w-3" />}>
-              رایگان
-            </Badge>
-          ) : price > 0 ? (
-            <Badge variant="warning" size="sm" icon={<Lock className="h-3 w-3" />}>
-              {formatToman(price)}
-            </Badge>
-          ) : !hasAccess ? (
-            <Badge variant="warning" size="sm" icon={<Lock className="h-3 w-3" />}>
-              ویژه
-            </Badge>
-          ) : null}
+            {isPurchased ? (
+              <Badge variant="success" size="sm" icon={<CheckCircle2 className="h-3 w-3" />}>
+                خریداری شده
+              </Badge>
+            ) : isSubscription ? (
+              <Badge variant="primary" size="sm" icon={<Zap className="h-3 w-3" />}>
+                در دسترس با اشتراک شما
+              </Badge>
+            ) : isFree ? (
+              <Badge variant="info" size="sm" icon={<Sparkles className="h-3 w-3" />}>
+                رایگان
+              </Badge>
+            ) : price > 0 ? (
+              <Badge variant="warning" size="sm" icon={<Lock className="h-3 w-3" />}>
+                {formatToman(price)}
+              </Badge>
+            ) : !hasAccess ? (
+              <Badge variant="warning" size="sm" icon={<Lock className="h-3 w-3" />}>
+                ویژه
+              </Badge>
+            ) : null}
 
-          {archived && (
-            <Badge variant="warning" size="sm">
-              بایگانی شده
-            </Badge>
-          )}
+            {archived && (
+              <Badge variant="warning" size="sm">
+                بایگانی شده
+              </Badge>
+            )}
+          </div>
 
-          {onDelete && (
-            <Button
-              variant="ghost"
-              size="sm"
-              onClick={(e) => {
-                e.preventDefault();
-                e.stopPropagation();
-                onDelete();
-              }}
-              className="!p-1.5 !h-auto text-[var(--color-text-muted)] hover:text-red-500 hover:bg-red-500/10 rounded-[8px]"
-              title="حذف از دوره‌های من"
-              aria-label="حذف از دوره‌های من"
-              leftIcon={<Trash2 className="w-4 h-4" />}
-            />
-          )}
+          {(onDelete || onShare) && (
+            <div className="flex items-center gap-1 shrink-0">
+              {onDelete && (
+                <Button
+                  variant="ghost"
+                  size="sm"
+                  onClick={(e) => {
+                    e.preventDefault();
+                    e.stopPropagation();
+                    onDelete();
+                  }}
+                  className="!p-1.5 !h-auto text-[var(--color-text-muted)] hover:text-red-500 hover:bg-red-500/10 rounded-[8px] shrink-0"
+                  title="حذف از دوره‌های من"
+                  aria-label="حذف از دوره‌های من"
+                  leftIcon={<Trash2 className="w-4 h-4" />}
+                />
+              )}
 
-          {onShare && (
-            <Button
-              variant="ghost"
-              size="sm"
-              onClick={(e) => {
-                e.preventDefault();
-                e.stopPropagation();
-                onShare();
-              }}
-              className="!p-1.5 !h-auto text-[var(--color-text-muted)] hover:text-primary hover:bg-primary/10 rounded-[8px]"
-              title="اشتراک‌گذاری دوره"
-              aria-label="اشتراک‌گذاری دوره"
-              data-testid={`share-course-btn-${courseId ?? ""}`}
-              leftIcon={<Share2 className="w-3.5 h-3.5" />}
-            />
+              {onShare && (
+                <Button
+                  variant="ghost"
+                  size="sm"
+                  onClick={(e) => {
+                    e.preventDefault();
+                    e.stopPropagation();
+                    onShare();
+                  }}
+                  className="!p-1.5 !h-auto text-[var(--color-text-muted)] hover:text-primary hover:bg-primary/10 rounded-[8px] shrink-0"
+                  title="اشتراک‌گذاری دوره"
+                  aria-label="اشتراک‌گذاری دوره"
+                  data-testid={`share-course-btn-${courseId ?? ""}`}
+                  leftIcon={<Share2 className="w-3.5 h-3.5" />}
+                />
+              )}
+            </div>
           )}
         </div>
       )}
@@ -424,10 +454,10 @@ export function CourseCard({
       data-testid={resolvedTestId}
       hoverable
       onClick={handleCardClick}
-      className={`group relative flex flex-col justify-between p-5 text-[var(--color-text)] transition-all duration-200 rounded-[16px] ${
+      className={`group relative flex flex-col justify-between p-4 text-[var(--color-text)] transition-all duration-200 rounded-[16px] bg-[var(--color-surface)] ${
         isUserPublished
-          ? "border-amber-500/30 hover:border-amber-500/50 bg-amber-500/[0.02] dark:border-amber-500/25 dark:bg-amber-500/[0.03]"
-          : "border-[var(--color-border)] bg-[var(--color-surface)]"
+          ? "border-[var(--color-border)] hover:border-primary/40"
+          : "border-[var(--color-border)]"
       } ${
         onSelect ? "cursor-pointer" : ""
       } ${className}`}
@@ -475,12 +505,12 @@ export function CourseCard({
               variant === "compact"
                 ? "text-sm line-clamp-2 min-h-[2.5rem] leading-snug"
                 : variant === "my-courses"
-                ? "text-base line-clamp-2 min-h-[2.75rem] leading-snug"
+                ? "text-sm sm:text-base line-clamp-2 sm:line-clamp-1 leading-snug"
                 : "text-base line-clamp-2 leading-snug"
             }`}
             title={cleanTitle}
           >
-            {cleanTitle}
+            {renderBidiSafeTitle(cleanTitle)}
           </h3>
         </Link>
 

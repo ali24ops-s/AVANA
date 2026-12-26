@@ -194,13 +194,13 @@ export function NotificationDropdown() {
       <button
         type="button"
         onClick={() => setIsOpen((prev) => !prev)}
-        className="relative text-[var(--color-text-muted)] hover:text-[#008080] transition-colors p-2 rounded-full hover:bg-[var(--color-surface-warm)] cursor-pointer shrink-0 focus:outline-none focus:ring-2 focus:ring-[#008080]/30"
+        className="relative w-10 h-10 sm:w-9 sm:h-9 flex items-center justify-center rounded-xl bg-[var(--color-surface)] border border-[var(--color-border)] sm:bg-transparent sm:border-transparent sm:rounded-full text-[var(--color-text-secondary)] sm:text-[var(--color-text-muted)] hover:border-[#008080] hover:text-[#008080] hover:bg-[var(--color-surface-warm)] transition-colors cursor-pointer shrink-0 focus:outline-none focus:ring-2 focus:ring-[#008080]/30"
         aria-label="اعلانات"
         aria-expanded={isOpen}
       >
-        <Bell className="w-5 h-5" />
+        <Bell className="w-[18px] h-[18px] sm:w-5 sm:h-5" />
         {unreadCount > 0 && (
-          <span className="absolute top-1 end-1 flex h-4 min-w-[16px] px-1 items-center justify-center rounded-full bg-[#008080] text-[10px] font-bold text-white shadow-sm ring-2 ring-[var(--color-surface)]">
+          <span className="absolute -top-1 -end-1 sm:top-0.5 sm:end-0.5 flex h-[18px] min-w-[18px] sm:h-4 sm:min-w-[16px] px-1 items-center justify-center rounded-full bg-[#008080] text-[10px] leading-none font-bold text-white shadow-sm ring-2 ring-[var(--color-surface)]">
             {unreadCount > 99 ? "+۹۹" : toPersianDigits(unreadCount)}
           </span>
         )}

@@ -8,6 +8,7 @@
  */
 
 import { randomUUID } from "node:crypto";
+import type { DbClient } from "@avana/database/client";
 import {
   type Actor,
   type AuthorizationPolicy,
@@ -3873,6 +3874,7 @@ export class StudyService {
     organizationId: OrganizationId,
     product: ProductRecord,
     orderId: string,
+    options?: { tx?: DbClient },
   ): Promise<{ attempt: QuizAttemptRecord; questions: QuizQuestionRecord[] }> {
     // 1. Idempotency Check: if attempt already exists for this orderId, return it directly
     const existingAttempts = await this.quizAttemptStore.listByUser(actor.userId);
@@ -3992,7 +3994,7 @@ export class StudyService {
       completedAt: null,
     };
 
-    await this.quizAttemptStore.create(attemptRecord);
+    await this.quizAttemptStore.create(attemptRecord, options?.tx);
     return { attempt: attemptRecord, questions: enrichedSelected };
   }
 

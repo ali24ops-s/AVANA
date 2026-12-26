@@ -31,7 +31,7 @@ import { FlashcardsPage } from "../pages/FlashcardsPage.js";
 import { ReviewPage } from "../pages/ReviewPage.js";
 import { ExamsPage } from "../pages/ExamsPage.js";
 import { FilesPage } from "../pages/FilesPage.js";
-import { FILES_ENABLED } from "../config/features.js";
+import { AVANA_POCKET_ENABLED, FILES_ENABLED } from "../config/features.js";
 import { LibraryPage } from "../pages/LibraryPage.js";
 import { CheckoutCallbackPage } from "../pages/CheckoutCallbackPage.js";
 import { EmailVerificationPage } from "../components/shell/EmailVerificationPage.js";
@@ -141,6 +141,10 @@ import { StudioPollEditorPage } from "../pages/studio/StudioPollEditorPage.js";
 import { StudioPollResultsPage } from "../pages/studio/StudioPollResultsPage.js";
 import { PublicQuizPage } from "../pages/quiz/PublicQuizPage.js";
 import { PublicPollPage } from "../pages/poll/PublicPollPage.js";
+import { PackViewerShellPage } from "../pages/PackViewerShellPage.js";
+import { ProtectedPackActivatePage } from "../pages/ProtectedPackActivatePage.js";
+import { MyProtectedPacksPage } from "../pages/account/MyProtectedPacksPage.js";
+import { AdminProtectedPackLicensesPage } from "../pages/admin/AdminProtectedPackLicensesPage.js";
 
 // Design Preview Imports (Isolated evaluation routes)
 import { StickerSystemPreviewPage } from "../design-preview/avana-stickers/StickerSystemPreviewPage.js";
@@ -256,6 +260,16 @@ export const router = createBrowserRouter(
     {
       path: "/polls/:slug",
       element: <PublicPollPage />,
+    },
+    // Offline-capable PWA Pack Viewer Shell (independent of ProtectedRoute)
+    {
+      path: "/pack-viewer",
+      element: <PackViewerShellPage />,
+    },
+    // Protected Pack Activation Portal (handles auth prompt internally to preserve query params)
+    {
+      path: "/protected-pack/activate",
+      element: <ProtectedPackActivatePage />,
     },
     {
       path: "/design-preview/stickers",
@@ -426,6 +440,10 @@ export const router = createBrowserRouter(
               element: <UserSupportPage />,
             },
             {
+              path: "account/protected-packs",
+              element: <MyProtectedPacksPage />,
+            },
+            {
               path: "settings/support",
               element: <Navigate to="/account/support" replace />,
             },
@@ -447,27 +465,51 @@ export const router = createBrowserRouter(
               children: [
                 {
                   index: true,
-                  element: <PocketHomePage />,
+                  element: AVANA_POCKET_ENABLED ? (
+                    <PocketHomePage />
+                  ) : (
+                    <NotFoundPage />
+                  ),
                 },
                 {
                   path: "explorer",
-                  element: <PocketExplorerPage />,
+                  element: AVANA_POCKET_ENABLED ? (
+                    <PocketExplorerPage />
+                  ) : (
+                    <NotFoundPage />
+                  ),
                 },
                 {
                   path: ":type/:id",
-                  element: <PocketAggregateDetailPage />,
+                  element: AVANA_POCKET_ENABLED ? (
+                    <PocketAggregateDetailPage />
+                  ) : (
+                    <NotFoundPage />
+                  ),
                 },
                 {
                   path: "assertions/:id",
-                  element: <PocketAssertionDetailPage />,
+                  element: AVANA_POCKET_ENABLED ? (
+                    <PocketAssertionDetailPage />
+                  ) : (
+                    <NotFoundPage />
+                  ),
                 },
                 {
                   path: "reviewer-workbench",
-                  element: <PocketReviewerWorkbenchPage />,
+                  element: AVANA_POCKET_ENABLED ? (
+                    <PocketReviewerWorkbenchPage />
+                  ) : (
+                    <NotFoundPage />
+                  ),
                 },
                 {
                   path: "reviewer-workbench/:id",
-                  element: <PocketReviewerAssertionDetailPage />,
+                  element: AVANA_POCKET_ENABLED ? (
+                    <PocketReviewerAssertionDetailPage />
+                  ) : (
+                    <NotFoundPage />
+                  ),
                 },
               ],
             },
@@ -653,6 +695,10 @@ export const router = createBrowserRouter(
               element: <AdminContentStudioPage />,
             },
             {
+              path: "protected-packs",
+              element: <AdminProtectedPackLicensesPage />,
+            },
+            {
               path: "courses",
               element: <AdminCoursesPage />,
             },
@@ -730,23 +776,43 @@ export const router = createBrowserRouter(
             },
             {
               path: "pocket",
-              element: <AdminPocketDashboardPage />,
+              element: AVANA_POCKET_ENABLED ? (
+                <AdminPocketDashboardPage />
+              ) : (
+                <Navigate to="/admin/dashboard" replace />
+              ),
             },
             {
               path: "pocket/assertions",
-              element: <AdminPocketAssertionsPage />,
+              element: AVANA_POCKET_ENABLED ? (
+                <AdminPocketAssertionsPage />
+              ) : (
+                <Navigate to="/admin/dashboard" replace />
+              ),
             },
             {
               path: "pocket/assertions/:id",
-              element: <AdminPocketAssertionDetailPage />,
+              element: AVANA_POCKET_ENABLED ? (
+                <AdminPocketAssertionDetailPage />
+              ) : (
+                <Navigate to="/admin/dashboard" replace />
+              ),
             },
             {
               path: "pocket/reviewers",
-              element: <AdminPocketReviewersPage />,
+              element: AVANA_POCKET_ENABLED ? (
+                <AdminPocketReviewersPage />
+              ) : (
+                <Navigate to="/admin/dashboard" replace />
+              ),
             },
             {
               path: "pocket/safety-overrides",
-              element: <AdminPocketSafetyOverridesPage />,
+              element: AVANA_POCKET_ENABLED ? (
+                <AdminPocketSafetyOverridesPage />
+              ) : (
+                <Navigate to="/admin/dashboard" replace />
+              ),
             },
             {
               path: "teachers",

@@ -204,8 +204,8 @@ export * from "./payment-extraction.js";
 export type CardToCardPaymentInput = {
   productId: ProductId;
   amount: number; // Integer in Tomans, must match product price (or discounted payable price)
-  trackingNumber: string; // Bank tracking / reference number
-  sourceCardLast4: string; // Exactly 4 digits
+  trackingNumber?: string; // Optional bank tracking / reference number (auto-extracted when possible)
+  sourceCardLast4?: string; // Optional 4 digits of source card (auto-extracted when possible)
   paymentDate?: string; // Optional user-reported date
   paymentTime?: string; // Optional user-reported time
   payerName?: string; // Optional cardholder name

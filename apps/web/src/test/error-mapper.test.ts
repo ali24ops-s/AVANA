@@ -263,5 +263,46 @@ describe("AVANA Central Error Mapper & Persian Localization", () => {
       );
       expect(msg).toBe("فرمت نام درس صحیح نیست.");
     });
+
+    it("maps AI_SERVICE_TEMPORARILY_UNAVAILABLE to standard Persian title & message based on data preservation", () => {
+      const neutralRes = resolveUserFriendlyError(
+        new ApiError({
+          error: {
+            code: "AI_SERVICE_TEMPORARILY_UNAVAILABLE",
+            message: "Gemini API service unavailable (HTTP 503): This model is currently experiencing high demand",
+          },
+        }),
+      );
+      expect(neutralRes.userTitle).toBe(DEFAULT_PERSIAN_MESSAGES.ai_overloaded_title);
+      expect(neutralRes.userMessage).toBe(DEFAULT_PERSIAN_MESSAGES.ai_overloaded);
+      expect(neutralRes.userMessage).not.toContain("Gemini");
+      expect(neutralRes.userMessage).not.toContain("503");
+
+      const preservedRes = resolveUserFriendlyError(
+        new ApiError({
+          error: {
+            code: "AI_SERVICE_TEMPORARILY_UNAVAILABLE",
+            message: "سرویس هوش مصنوعی موقتاً در دسترس نیست.",
+          },
+        }),
+        { scope: "generation", hasVerifiedSavedContent: true },
+      );
+      expect(preservedRes.userTitle).toBe(DEFAULT_PERSIAN_MESSAGES.ai_overloaded_title);
+      expect(preservedRes.userMessage).toBe(DEFAULT_PERSIAN_MESSAGES.ai_overloaded_preserved);
+    });
+
+    it("does not conflate 500 or 502 with 503 AI_SERVICE_TEMPORARILY_UNAVAILABLE", () => {
+      const res502 = resolveUserFriendlyError(
+        { statusCode: 502, message: "Bad Gateway" },
+        { scope: "generation" },
+      );
+      expect(res502.userMessage).toBe(DEFAULT_PERSIAN_MESSAGES.bad_gateway);
+
+      const res500 = resolveUserFriendlyError(
+        { statusCode: 500, message: "Internal Server Error" },
+        { scope: "generation" },
+      );
+      expect(res500.userMessage).toBe(DEFAULT_PERSIAN_MESSAGES.general_error);
+    });
   });
 });

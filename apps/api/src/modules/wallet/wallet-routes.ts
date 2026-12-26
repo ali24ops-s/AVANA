@@ -26,6 +26,7 @@ export interface WalletRouteOptions {
   userStore: AuthMiddlewareDeps["userStore"];
   walletStore: WalletStore;
   commerceStore?: import("../commerce/commerce-store.js").CommerceStore;
+  promotionService?: import("../commerce/promotion-service.js").PromotionService;
   auditService?: AuditService;
 }
 
@@ -33,7 +34,7 @@ export const walletRoutes: FastifyPluginAsync<WalletRouteOptions> = async (
   app,
   opts,
 ) => {
-  const { sessionService, userStore, walletStore, commerceStore, auditService } = opts;
+  const { sessionService, userStore, walletStore, commerceStore, promotionService, auditService } = opts;
   const { requireAuth } = makeAuthMiddleware({ sessionService, userStore });
   const service = new WalletService(walletStore, auditService, commerceStore);
 
@@ -116,5 +117,64 @@ export const walletRoutes: FastifyPluginAsync<WalletRouteOptions> = async (
     "/v1/wallet/me/transactions",
     { preHandler: [requireAuth] },
     handleGetTransactions,
+  );
+
+  // -----------------------------------------------------------------------
+  // GET /v1/wallet/topup-cashback-preview?amount=100000
+  // -----------------------------------------------------------------------
+  app.get(
+    "/v1/wallet/topup-cashback-preview",
+    { preHandler: [requireAuth] },
+    async (request) => {
+      const req = request as {
+        id: string;
+        query: { amount?: string };
+      };
+      const actor = getActor(req);
+      const rawAmount = req.query?.amount ? parseInt(req.query.amount, 10) : 0;
+      const amount = Number.isFinite(rawAmount) && rawAmount > 0 ? rawAmount : 0;
+
+      if (!promotionService?.previewWalletTopupCashback || amount <= 0) {
+        return {
+          request_id: req.id,
+          eligible: false,
+          original_amount: amount,
+          eligible_amount: 0,
+          cashback_amount: 0,
+          total_credit_amount: amount,
+          campaign: null,
+        };
+      }
+
+      const preview = await promotionService.previewWalletTopupCashback(
+        actor.userId,
+        amount,
+      );
+
+      return {
+        request_id: req.id,
+        eligible: preview.eligible,
+        original_amount: preview.originalAmount,
+        eligible_amount: preview.eligibleAmount,
+        cashback_amount: preview.cashbackAmount,
+        total_credit_amount: preview.totalCreditAmount,
+        campaign: preview.campaign
+          ? {
+              id: preview.campaign.id,
+              name: preview.campaign.name,
+              description: preview.campaign.description,
+              benefit_type: preview.campaign.benefitType,
+              benefit_value: preview.campaign.benefitValue,
+              min_amount: preview.campaign.minAmount,
+              max_eligible_amount: preview.campaign.maxEligibleAmount,
+              per_tx_cap: preview.campaign.perTxCap,
+              per_user_cashback_limit: preview.campaign.perUserCashbackLimit,
+              remaining_user_cashback: preview.campaign.remainingUserCashback,
+              ends_at: preview.campaign.endsAt,
+            }
+          : null,
+        reason: preview.reason,
+      };
+    },
   );
 };

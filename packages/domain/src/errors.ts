@@ -14,6 +14,7 @@ export type DomainErrorCode =
   | "rate_limit_exceeded"
   | "too_many_requests"
   | "service_unavailable"
+  | "AI_SERVICE_TEMPORARILY_UNAVAILABLE"
   | "internal_error"
   | "timeout"
   | "SESSION_REVOKED"

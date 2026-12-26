@@ -5,6 +5,7 @@
  * Supports pre-loading seed data for integration tests.
  */
 
+import type { DbClient } from "@avana/database/client";
 import type {
   CourseId,
   DocumentId,
@@ -831,7 +832,10 @@ export class InMemoryQuizAttemptStore implements QuizAttemptStore {
       .map((a) => ({ ...a }));
   }
 
-  async create(record: QuizAttemptRecord): Promise<QuizAttemptRecord> {
+  async create(
+    record: QuizAttemptRecord,
+    _tx?: DbClient,
+  ): Promise<QuizAttemptRecord> {
     this.attempts.set(record.id, { ...record });
     return { ...record };
   }

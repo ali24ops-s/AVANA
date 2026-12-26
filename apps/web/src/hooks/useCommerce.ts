@@ -201,3 +201,30 @@ export function useValidateCoupon() {
       api.validateCoupon(data),
   });
 }
+
+/**
+ * Mutation to complete a 100%-discounted (free) order backed by a valid coupon.
+ */
+export function useCompleteFreeOrder() {
+  const queryClient = useQueryClient();
+  const api = getCommerceApi();
+
+  return useMutation({
+    mutationFn: (data: {
+      product_id: string;
+      coupon_code: string;
+      analytics?: Record<string, unknown>;
+    }) => api.completeFreeOrder(data),
+    onSuccess: () => {
+      queryClient.invalidateQueries({ queryKey: ["my-subscription"] });
+      queryClient.invalidateQueries({ queryKey: ["my-entitlements"] });
+      queryClient.invalidateQueries({ queryKey: ["my-orders"] });
+      queryClient.invalidateQueries({ queryKey: ["access-check"] });
+      queryClient.invalidateQueries({ queryKey: ["my-courses"] });
+      queryClient.invalidateQueries({ queryKey: ["courses"] });
+      queryClient.invalidateQueries({ queryKey: ["library-course-packages"] });
+      queryClient.invalidateQueries({ queryKey: ["library-resources"] });
+      queryClient.invalidateQueries({ queryKey: ["course-learning"] });
+    },
+  });
+}

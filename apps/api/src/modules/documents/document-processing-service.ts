@@ -293,7 +293,7 @@ export class DocumentProcessingService {
       await this.progressService?.fail(
         documentId,
         organizationId,
-        err instanceof Error ? err.message : String(err),
+        this.toSafeProgressErrorMessage(errorCode),
       );
       throw err;
     }
@@ -411,7 +411,7 @@ export class DocumentProcessingService {
       await this.progressService?.fail(
         documentId,
         organizationId,
-        err instanceof Error ? err.message : String(err),
+        this.toSafeProgressErrorMessage(errorCode),
       );
       const failed: DocumentRecord = {
         ...doc,
@@ -564,6 +564,21 @@ export class DocumentProcessingService {
       ? (await this.chunkStore.listByDocument(documentId)).length
       : null;
     return this.toStatus(doc, chunkCount);
+  }
+
+  private toSafeProgressErrorMessage(errorCode: string): string {
+    switch (errorCode) {
+      case "AI_SERVICE_TEMPORARILY_UNAVAILABLE":
+        return "سرویس هوش مصنوعی موقتاً در دسترس نیست. لطفاً چند دقیقه دیگر دوباره تلاش کنید.";
+      case "rate_limit_exceeded":
+        return "تعداد درخواست‌ها به سرویس هوش مصنوعی موقتاً به سقف مجاز رسیده است. لطفاً کمی بعد دوباره تلاش کنید.";
+      case "timeout":
+        return "زمان پردازش هوش مصنوعی بیش از حد طول کشید. لطفاً دوباره تلاش کنید.";
+      case "service_unavailable":
+        return "سرویس هوش مصنوعی موقتاً در دسترس نیست. لطفاً دوباره تلاش کنید.";
+      default:
+        return "پردازش و استخراج محتوای فایل با خطا مواجه شد. لطفاً دوباره تلاش کنید.";
+    }
   }
 
   /**

@@ -23,7 +23,6 @@ import {
   HelpCircle,
   Layers,
   FolderOpen,
-  Presentation,
 } from "lucide-react";
 import type { Role, UserMembership, UserResource } from "@avana/contracts";
 import { isUserAdmin } from "./adminPermissions.js";
@@ -58,7 +57,6 @@ export interface HeaderNavItem {
  * 3. کتابخانه (/library)
  * 4. آزمون‌ها (/exams)
  * 5. فلش‌کارت‌ها (/flashcards)
- * 6. دستیار ارائه (/presentations)
  * (followed by conditional files if enabled)
  */
 export function getHeaderNavItems(filesEnabled = false): HeaderNavItem[] {
@@ -101,14 +99,6 @@ export function getHeaderNavItems(filesEnabled = false): HeaderNavItem[] {
       icon: Layers,
       dataTour: "nav-flashcards",
       isActive: (pathname) => pathname.startsWith("/flashcards"),
-    },
-    {
-      id: "presentations",
-      to: "/presentations",
-      label: "دستیار ارائه",
-      icon: Presentation,
-      dataTour: "nav-presentations",
-      isActive: (pathname) => pathname.startsWith("/presentations"),
     },
   ];
 

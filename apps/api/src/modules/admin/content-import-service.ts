@@ -19,6 +19,7 @@ import {
   auditLogs,
   sourcePacks,
   sourcePackDocuments,
+  protectedPackLicenses,
 } from "@avana/database/schema";
 import { normalizeEducationalContent } from "@avana/domain";
 import type { StorageProvider } from "../storage/storage-provider.js";
@@ -1253,6 +1254,7 @@ export class ContentImportService {
 
           // Independent Document creation for target course
           const newDocId = crypto.randomUUID();
+          let effectiveDocId: string = newDocId;
 
           const existingFileDoc = liveDocsBySha.get(doc.sha256);
           const candidateStorageKey = existingFileDoc?.storageKey;
@@ -1297,12 +1299,14 @@ export class ContentImportService {
                 qualityReport: doc.qualityReport,
               };
 
-              // Purge any soft-deleted document in the same target course scope with the same sha256
+              // Purge any soft-deleted document in the same target course scope with the same sha256,
+              // EXCEPT documents referenced by protected_pack_licenses (restore in-place to preserve FK & history).
               const courseCond = targetCourseId
                 ? eq(documents.courseId, targetCourseId)
                 : isNull(documents.courseId);
-              await tx
-                .delete(documents)
+              const deletedMatches = await tx
+                .select({ id: documents.id })
+                .from(documents)
                 .where(
                   and(
                     eq(documents.organizationId, organizationId),
@@ -1312,26 +1316,75 @@ export class ContentImportService {
                   ),
                 );
 
-              await tx.insert(documents).values(newDocRecord);
+              let protectedDeletedDocId: string | null = null;
+              const deletableDocIds: string[] = [];
 
-              liveDocsById.set(newDocId, newDocRecord as unknown as typeof documents.$inferSelect);
-              liveDocsBySha.set(doc.sha256, newDocRecord as unknown as typeof documents.$inferSelect);
-              if (targetCourseId) {
-                liveDocsByCourseAndSha.set(`${targetCourseId}:${doc.sha256}`, newDocRecord as unknown as typeof documents.$inferSelect);
+              if (deletedMatches.length > 0) {
+                const matchIds = deletedMatches.map((m) => m.id);
+                const licenseRefs = await tx
+                  .select({ documentId: protectedPackLicenses.documentId })
+                  .from(protectedPackLicenses)
+                  .where(inArray(protectedPackLicenses.documentId, matchIds));
+                const protectedSet = new Set(licenseRefs.map((r) => r.documentId));
+
+                for (const matchId of matchIds) {
+                  if (protectedSet.has(matchId) && !protectedDeletedDocId) {
+                    protectedDeletedDocId = matchId;
+                  } else if (!protectedSet.has(matchId)) {
+                    deletableDocIds.push(matchId);
+                  }
+                }
+              }
+
+              if (deletableDocIds.length > 0) {
+                await tx
+                  .delete(documents)
+                  .where(inArray(documents.id, deletableDocIds));
+              }
+
+              let storedDocRecord: Omit<typeof newDocRecord, "id"> & { id: string } = newDocRecord;
+              if (protectedDeletedDocId) {
+                effectiveDocId = protectedDeletedDocId;
+                storedDocRecord = { ...newDocRecord, id: protectedDeletedDocId };
+                await tx
+                  .update(documents)
+                  .set({
+                    ownerUserId: actorId,
+                    originalName: doc.originalName,
+                    mimeType: doc.mimeType,
+                    sizeBytes: doc.sizeBytes,
+                    storageKey,
+                    pageCount: doc.pageCount,
+                    status: "ready",
+                    qualityScore: doc.qualityScore,
+                    qualityLevel: doc.qualityLevel,
+                    qualityReport: doc.qualityReport,
+                    updatedAt: new Date(),
+                    deletedAt: null,
+                  })
+                  .where(eq(documents.id, protectedDeletedDocId));
               } else {
-                liveDocsUnattachedBySha.set(doc.sha256, newDocRecord as unknown as typeof documents.$inferSelect);
+                await tx.insert(documents).values(newDocRecord);
+              }
+
+              liveDocsById.set(effectiveDocId, storedDocRecord as unknown as typeof documents.$inferSelect);
+              liveDocsBySha.set(doc.sha256, storedDocRecord as unknown as typeof documents.$inferSelect);
+              if (targetCourseId) {
+                liveDocsByCourseAndSha.set(`${targetCourseId}:${doc.sha256}`, storedDocRecord as unknown as typeof documents.$inferSelect);
+              } else {
+                liveDocsUnattachedBySha.set(doc.sha256, storedDocRecord as unknown as typeof documents.$inferSelect);
               }
             },
           );
 
-          targetIdMap.set(doc.exportId, newDocId);
-          newDocIdsCreated.add(newDocId);
+          targetIdMap.set(doc.exportId, effectiveDocId);
+          newDocIdsCreated.add(effectiveDocId);
           if (targetCourseId) {
             await this.ensureDocumentInCourseSourcePack(
               tx,
               organizationId,
               targetCourseId,
-              newDocId,
+              effectiveDocId,
             );
           }
           totalCreated++;

@@ -13,6 +13,7 @@ import {
   UserCheck,
   Stethoscope,
 } from "lucide-react";
+import { AVANA_POCKET_ENABLED } from "../../config/features.js";
 
 export interface AdminNavItem {
   id?: string;
@@ -53,6 +54,7 @@ export const PLATFORM_ADMIN_NAV_ITEMS: AdminNavItem[] = [
       "/admin/content",
       "/admin/documents",
       "/admin/community-content",
+      "/admin/protected-packs",
     ],
   },
   {
@@ -119,14 +121,18 @@ export const PLATFORM_ADMIN_NAV_ITEMS: AdminNavItem[] = [
     description: "نمایه ۳۶۰ درجه، برچسب‌ها، یادداشت‌ها و رفتار کاربران",
     matchPrefixes: ["/admin/crm"],
   },
-  {
-    id: "pocket",
-    name: "مدیریت Pocket",
-    href: "/admin/pocket",
-    icon: Stethoscope,
-    description: "مدیریت داوران بالینی، اعتبارنامه‌ها و Safety Overrideها",
-    matchPrefixes: ["/admin/pocket"],
-  },
+  ...(AVANA_POCKET_ENABLED
+    ? [
+        {
+          id: "pocket",
+          name: "مدیریت Pocket",
+          href: "/admin/pocket",
+          icon: Stethoscope,
+          description: "مدیریت داوران بالینی، اعتبارنامه‌ها و Safety Overrideها",
+          matchPrefixes: ["/admin/pocket"],
+        },
+      ]
+    : []),
 ];
 
 /**
@@ -145,6 +151,7 @@ export const CONTENT_WORKER_NAV_ITEMS: AdminNavItem[] = [
       "/admin/content",
       "/admin/documents",
       "/admin/community-content",
+      "/admin/protected-packs",
     ],
   },
   {
@@ -173,6 +180,7 @@ export const COURSE_EDITOR_NAV_ITEMS: AdminNavItem[] = [
       "/admin/content",
       "/admin/documents",
       "/admin/community-content",
+      "/admin/protected-packs",
     ],
   },
   {
@@ -190,6 +198,14 @@ export const COURSE_EDITOR_NAV_ITEMS: AdminNavItem[] = [
     icon: GraduationCap,
     description: "بررسی، تأیید و رد دوره‌ها و بسته‌های ارسالی",
     matchPrefixes: ["/admin/community-content"],
+  },
+  {
+    id: "protected-packs",
+    name: "لایسنس‌های Protected Pack",
+    href: "/admin/protected-packs",
+    icon: ShieldCheck,
+    description: "مدیریت لایسنس‌ها، دستگاه‌های فعال و لغو دسترسی",
+    matchPrefixes: ["/admin/protected-packs"],
   },
 ];
 
@@ -213,14 +229,18 @@ export const SUPPORT_AGENT_NAV_ITEMS: AdminNavItem[] = [
     description: "نمایه ۳۶۰ درجه، برچسب‌ها، یادداشت‌ها و رفتار کاربران",
     matchPrefixes: ["/admin/crm"],
   },
-  {
-    id: "pocket",
-    name: "مدیریت Pocket",
-    href: "/admin/pocket",
-    icon: Stethoscope,
-    description: "مدیریت داوران بالینی، اعتبارنامه‌ها و Safety Overrideها",
-    matchPrefixes: ["/admin/pocket"],
-  },
+  ...(AVANA_POCKET_ENABLED
+    ? [
+        {
+          id: "pocket",
+          name: "مدیریت Pocket",
+          href: "/admin/pocket",
+          icon: Stethoscope,
+          description: "مدیریت داوران بالینی، اعتبارنامه‌ها و Safety Overrideها",
+          matchPrefixes: ["/admin/pocket"],
+        },
+      ]
+    : []),
 ];
 
 /**
@@ -371,6 +391,16 @@ export function getAdminPageInfo(currentPathname: string): {
         { label: "آموزش و دوره‌ها", href: "/admin/courses" },
         { label: "استودیو محتوای رسمی", href: "/admin/content-studio" },
         { label: "ویرایش دوره", isCurrent: true },
+      ],
+    };
+  }
+  if (currentPathname === "/admin/protected-packs") {
+    return {
+      title: "لایسنس‌های Protected Pack",
+      breadcrumbs: [
+        rootCrumb,
+        { label: "آموزش و دوره‌ها", href: "/admin/courses" },
+        { label: "لایسنس‌های Protected Pack", isCurrent: true },
       ],
     };
   }

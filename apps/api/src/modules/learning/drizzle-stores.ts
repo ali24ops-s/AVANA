@@ -17,6 +17,7 @@ import {
   lessonProgress,
   documents,
   documentChunks,
+  protectedPackLicenses,
 } from "@avana/database/schema";
 import type {
   ModuleRecord,
@@ -851,6 +852,38 @@ export class DrizzleDocumentStore implements DocumentStore {
 
     if (existing) {
       if (existing.deletedAt) {
+        const [licenseRef] = await this.db
+          .select({ id: protectedPackLicenses.id })
+          .from(protectedPackLicenses)
+          .where(eq(protectedPackLicenses.documentId, existing.id))
+          .limit(1);
+
+        if (licenseRef) {
+          // Preserve original documentId so protected_pack_licenses FK & audit history stay intact.
+          const [restored] = await this.db
+            .update(documents)
+            .set({
+              ownerUserId: document.ownerUserId,
+              originalName: document.originalName,
+              mimeType: document.mimeType,
+              sizeBytes: document.sizeBytes,
+              storageKey: document.storageKey,
+              pageCount: document.pageCount,
+              status: document.status,
+              errorCode: document.errorCode,
+              retryCount: document.retryCount,
+              qualityScore: document.qualityScore,
+              qualityLevel: document.qualityLevel,
+              qualityReport: document.qualityReport,
+              qualityAnalyzedAt: document.qualityAnalyzedAt ? new Date(document.qualityAnalyzedAt) : null,
+              updatedAt: new Date(document.updatedAt),
+              deletedAt: null,
+            })
+            .where(eq(documents.id, existing.id))
+            .returning();
+          return restored ? toDocumentRecord(restored) : toDocumentRecord(existing);
+        }
+
         await this.db
           .delete(documents)
           .where(eq(documents.id, existing.id));

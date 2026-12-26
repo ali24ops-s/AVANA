@@ -91,17 +91,19 @@ describe("PR6-4 generation content types", () => {
     expect(payload.citationChunkIds).toHaveLength(2);
   });
 
-  it("enables lesson, flashcard, quiz, and review_summary for runtime generation", () => {
+  it("enables lesson, flashcard, quiz, review_summary, and mind_map for runtime generation", () => {
     expect(ENABLED_GENERATION_TYPES).toEqual([
       "lesson",
       "flashcard",
       "quiz",
       "review_summary",
+      "mind_map",
     ]);
     expect(isGenerationTypeEnabled("lesson")).toBe(true);
     expect(isGenerationTypeEnabled("flashcard")).toBe(true);
     expect(isGenerationTypeEnabled("quiz")).toBe(true);
     expect(isGenerationTypeEnabled("review_summary")).toBe(true);
+    expect(isGenerationTypeEnabled("mind_map")).toBe(true);
   });
 });
 

@@ -47,6 +47,7 @@ import {
   Download,
   FileCode,
   Globe,
+  MoreVertical,
 } from "lucide-react";
 import { Button, Card, Badge } from "@avana/ui";
 import type { MindMapNodeBase, MindMapCustomEdge } from "@avana/contracts";
@@ -251,9 +252,16 @@ const edgeTypes = {
 interface MindMapCanvasInnerProps {
   mindMapHook: ReturnType<typeof useMindMap>;
   chapterTitle?: string;
+  fillContainer?: boolean;
+  readOnly?: boolean;
 }
 
-function MindMapCanvasInner({ mindMapHook, chapterTitle }: MindMapCanvasInnerProps) {
+function MindMapCanvasInner({
+  mindMapHook,
+  chapterTitle,
+  fillContainer = false,
+  readOnly = false,
+}: MindMapCanvasInnerProps) {
   const {
     payload,
     effectiveTree,
@@ -327,17 +335,25 @@ function MindMapCanvasInner({ mindMapHook, chapterTitle }: MindMapCanvasInnerPro
   const [isExporting, setIsExporting] = useState(false);
   const exportDropdownRef = useRef<HTMLDivElement>(null);
 
+  // Mobile-only compact toolbar states
+  const [mobileSearchOpen, setMobileSearchOpen] = useState(false);
+  const [mobileMoreOpen, setMobileMoreOpen] = useState(false);
+  const mobileMoreRef = useRef<HTMLDivElement>(null);
+
   useEffect(() => {
     function handleClickOutside(e: MouseEvent) {
       if (exportDropdownRef.current && !exportDropdownRef.current.contains(e.target as unknown as HTMLElement)) {
         setShowExportMenu(false);
       }
+      if (mobileMoreRef.current && !mobileMoreRef.current.contains(e.target as unknown as HTMLElement)) {
+        setMobileMoreOpen(false);
+      }
     }
-    if (showExportMenu) {
+    if (showExportMenu || mobileMoreOpen) {
       document.addEventListener("mousedown", handleClickOutside);
       return () => document.removeEventListener("mousedown", handleClickOutside);
     }
-  }, [showExportMenu]);
+  }, [showExportMenu, mobileMoreOpen]);
 
   const handleExport = useCallback(async (format: "svg" | "html") => {
     if (isExporting || !payload) return;
@@ -1121,12 +1137,13 @@ function MindMapCanvasInner({ mindMapHook, chapterTitle }: MindMapCanvasInnerPro
         position,
         data: {
           ...n.data,
+          readOnly,
           onToggleCollapse: handleToggleCollapse,
           onSelectNode: handleSelectNode,
-          onAddChild: handleAddChild,
-          onEditNode: handleEditNode,
-          onDeleteNode: handleDeleteNode,
-          onNodePointerDown: handleNodePointerDown,
+          onAddChild: readOnly ? undefined : handleAddChild,
+          onEditNode: readOnly ? undefined : handleEditNode,
+          onDeleteNode: readOnly ? undefined : handleDeleteNode,
+          onNodePointerDown: readOnly ? undefined : handleNodePointerDown,
           isDragging: n.id === draggingNodeId,
           isSearchMatch,
           isSelected: n.id === selectedNodeId,
@@ -1272,11 +1289,257 @@ function MindMapCanvasInner({ mindMapHook, chapterTitle }: MindMapCanvasInnerPro
     <div
       ref={containerRef}
       className={`relative w-full rounded-2xl overflow-hidden border border-[var(--color-border)] bg-[var(--color-surface)] flex flex-col font-sans ${
-        isFullscreen ? "fixed inset-0 z-50 h-screen rounded-none" : "h-[620px] sm:h-[700px]"
+        isFullscreen
+          ? "fixed inset-0 z-50 h-screen rounded-none"
+          : fillContainer
+            ? "h-full min-h-[300px] border-0 rounded-none"
+            : "h-[620px] sm:h-[700px]"
       }`}
     >
-      {/* Top Toolbar */}
-      <div className="flex flex-wrap items-center justify-between gap-2 p-3 bg-[var(--color-surface)] border-b border-[var(--color-border)] z-10">
+      {/* Top Toolbar — Compact single row on mobile (< sm), full toolbar on sm+ */}
+      <div className="bg-[var(--color-surface)] border-b border-[var(--color-border)] z-20 shrink-0">
+        {/* Mobile Compact Single-Row Toolbar (< sm) */}
+        <div className="flex sm:hidden items-center justify-between gap-2 px-2.5 py-2">
+          {mobileSearchOpen ? (
+            <div className="flex items-center gap-1.5 flex-1 min-w-0">
+              <div className="relative flex-1 min-w-0">
+                <Search className="w-3.5 h-3.5 absolute start-2.5 top-1/2 -translate-y-1/2 text-[var(--color-text-muted)]" />
+                <input
+                  type="text"
+                  value={searchTerm}
+                  onChange={(e) => setSearchTerm(e.target.value)}
+                  placeholder="جستجو در شاخه‌ها..."
+                  autoFocus
+                  data-testid="mindmap-mobile-search-input"
+                  className="w-full ps-8 pe-2.5 py-1.5 rounded-xl border border-[var(--color-border)] bg-[var(--color-surface-warm)] text-base text-[var(--color-text)] placeholder:text-[var(--color-text-muted)] focus:outline-none focus:border-primary"
+                />
+              </div>
+              <button
+                type="button"
+                onClick={() => {
+                  setMobileSearchOpen(false);
+                  setSearchTerm("");
+                }}
+                aria-label="بستن جستجو"
+                data-testid="mindmap-mobile-search-close"
+                className="min-w-[36px] min-h-[36px] inline-flex items-center justify-center rounded-xl border border-[var(--color-border)] text-[var(--color-text-muted)] hover:bg-[var(--color-surface-warm)] shrink-0"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+          ) : (
+            <>
+              <div className="flex items-center gap-1.5 min-w-0 flex-1">
+                <button
+                  type="button"
+                  onClick={() => setMobileSearchOpen(true)}
+                  aria-label="جستجو در شاخه‌ها"
+                  data-testid="mindmap-mobile-search-toggle"
+                  className="min-w-[36px] min-h-[36px] inline-flex items-center justify-center rounded-xl border border-[var(--color-border)] bg-[var(--color-surface-warm)] text-[var(--color-text)] hover:border-primary transition-colors shrink-0"
+                >
+                  <Search className="w-4 h-4" />
+                </button>
+                {chapterTitle && (
+                  <span
+                    className="text-xs font-bold text-[var(--color-text)] truncate min-w-0"
+                    title={chapterTitle}
+                  >
+                    {chapterTitle}
+                  </span>
+                )}
+              </div>
+
+              <div className="flex items-center gap-1.5 shrink-0">
+                {!readOnly && saveStatus === "saving" && (
+                  <Loader2 className="w-3.5 h-3.5 animate-spin text-primary shrink-0" aria-label="در حال ذخیره" />
+                )}
+                {!readOnly && saveStatus === "saved" && !isDirty && (
+                  <span className="w-2 h-2 rounded-full bg-emerald-500 shrink-0" title="ذخیره شد" />
+                )}
+                {!readOnly && (saveStatus === "error" || saveStatus === "conflict_manual") && (
+                  <button
+                    type="button"
+                    onClick={retrySave}
+                    aria-label="تلاش مجدد برای ذخیره"
+                    className="min-w-[36px] min-h-[36px] inline-flex items-center justify-center rounded-xl bg-rose-500/10 text-rose-600 border border-rose-500/30 shrink-0"
+                  >
+                    <RefreshCw className="w-3.5 h-3.5" />
+                  </button>
+                )}
+
+                {/* More (⋯) Menu */}
+                <div className="relative" ref={mobileMoreRef}>
+                  <button
+                    type="button"
+                    onClick={() => setMobileMoreOpen((prev) => !prev)}
+                    aria-label="ابزارهای بیشتر نقشه ذهنی"
+                    aria-expanded={mobileMoreOpen}
+                    data-testid="mindmap-mobile-more-btn"
+                    className="min-w-[36px] min-h-[36px] inline-flex items-center justify-center rounded-xl border border-[var(--color-border)] bg-[var(--color-surface)] text-[var(--color-text)] hover:bg-[var(--color-surface-warm)] transition-colors shrink-0"
+                  >
+                    <MoreVertical className="w-4 h-4" />
+                  </button>
+
+                  {mobileMoreOpen && (
+                    <div
+                      dir="rtl"
+                      data-testid="mindmap-mobile-more-menu"
+                      className="absolute end-0 mt-1.5 w-56 rounded-2xl bg-[var(--color-surface)] border border-[var(--color-border)] shadow-xl z-50 py-1.5 flex flex-col text-xs font-sans animate-in fade-in zoom-in-95 duration-100"
+                    >
+                      <button
+                        type="button"
+                        onClick={() => {
+                          handleExpandAll();
+                          setMobileMoreOpen(false);
+                        }}
+                        className="flex items-center gap-2.5 px-3.5 py-2.5 text-start text-[var(--color-text)] hover:bg-[var(--color-surface-warm)]"
+                      >
+                        <ChevronDown className="w-4 h-4 shrink-0" />
+                        <span>باز کردن تمام شاخه‌ها</span>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          handleCollapseAll();
+                          setMobileMoreOpen(false);
+                        }}
+                        className="flex items-center gap-2.5 px-3.5 py-2.5 text-start text-[var(--color-text)] hover:bg-[var(--color-surface-warm)]"
+                      >
+                        <ChevronUp className="w-4 h-4 shrink-0" />
+                        <span>بستن تمام شاخه‌ها</span>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          toggleFullscreen();
+                          setMobileMoreOpen(false);
+                        }}
+                        className="flex items-center gap-2.5 px-3.5 py-2.5 text-start text-[var(--color-text)] hover:bg-[var(--color-surface-warm)]"
+                      >
+                        {isFullscreen ? <Minimize2 className="w-4 h-4 shrink-0" /> : <Maximize2 className="w-4 h-4 shrink-0" />}
+                        <span>{isFullscreen ? "خروج از تمام‌صفحه" : "نمایش تمام‌صفحه"}</span>
+                      </button>
+
+                      {!readOnly && (
+                        <>
+                          <div className="my-1 border-t border-[var(--color-border)]" />
+                          <button
+                            type="button"
+                            disabled={!canUndo}
+                            onClick={() => {
+                              undo();
+                              setMobileMoreOpen(false);
+                            }}
+                            className="flex items-center gap-2.5 px-3.5 py-2.5 text-start text-[var(--color-text)] hover:bg-[var(--color-surface-warm)] disabled:opacity-40"
+                          >
+                            <Undo2 className="w-4 h-4 shrink-0" />
+                            <span>بازگشت (Undo)</span>
+                          </button>
+                          <button
+                            type="button"
+                            disabled={!canRedo}
+                            onClick={() => {
+                              redo();
+                              setMobileMoreOpen(false);
+                            }}
+                            className="flex items-center gap-2.5 px-3.5 py-2.5 text-start text-[var(--color-text)] hover:bg-[var(--color-surface-warm)] disabled:opacity-40"
+                          >
+                            <Redo2 className="w-4 h-4 shrink-0" />
+                            <span>انجام مجدد (Redo)</span>
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setMobileMoreOpen(false);
+                              setShowVersionsModal(true);
+                            }}
+                            className="flex items-center gap-2.5 px-3.5 py-2.5 text-start text-[var(--color-text)] hover:bg-[var(--color-surface-warm)]"
+                          >
+                            <History className="w-4 h-4 shrink-0" />
+                            <span>تاریخچه نسخه‌ها</span>
+                          </button>
+                          <button
+                            type="button"
+                            disabled={customEdgesCount === 0}
+                            onClick={() => {
+                              handleResetCustomEdges();
+                              setMobileMoreOpen(false);
+                            }}
+                            className="flex items-center gap-2.5 px-3.5 py-2.5 text-start text-[var(--color-text)] hover:bg-[var(--color-surface-warm)] disabled:opacity-40"
+                          >
+                            <Link2Off className="w-4 h-4 shrink-0" />
+                            <span>بازگردانی ارتباطات</span>
+                          </button>
+                          <button
+                            type="button"
+                            disabled={isResetting}
+                            onClick={() => {
+                              setMobileMoreOpen(false);
+                              if (confirm("آیا مطمئن هستید که می‌خواهید تمام تغییرات خود را پاک کرده و به ساختار اولیه هوش مصنوعی برگردید؟")) {
+                                resetToAiBase();
+                              }
+                            }}
+                            className="flex items-center gap-2.5 px-3.5 py-2.5 text-start text-[var(--color-text)] hover:bg-[var(--color-surface-warm)] disabled:opacity-40"
+                          >
+                            <RefreshCw className={`w-4 h-4 shrink-0 ${isResetting ? "animate-spin" : ""}`} />
+                            <span>بازنشانی به AI</span>
+                          </button>
+                          <button
+                            type="button"
+                            disabled={isGenerating}
+                            onClick={() => {
+                              setMobileMoreOpen(false);
+                              if (confirm("آیا مایل به بازتولید مایندمپ با هوش مصنوعی هستید؟ (تغییرات و یادداشت‌های شما حفظ خواهند شد)")) {
+                                generateMindMap();
+                              }
+                            }}
+                            className="flex items-center gap-2.5 px-3.5 py-2.5 text-start text-primary font-bold hover:bg-primary/10 disabled:opacity-40"
+                          >
+                            <Sparkles className="w-4 h-4 shrink-0" />
+                            <span>بازتولید با AI</span>
+                          </button>
+                        </>
+                      )}
+
+                      {isPlatformAdmin && !readOnly && (
+                        <>
+                          <div className="my-1 border-t border-[var(--color-border)]" />
+                          <button
+                            type="button"
+                            disabled={isExporting || !payload}
+                            onClick={() => {
+                              setMobileMoreOpen(false);
+                              void handleExport("svg");
+                            }}
+                            className="flex items-center gap-2.5 px-3.5 py-2.5 text-start text-[var(--color-text)] hover:bg-[var(--color-surface-warm)] disabled:opacity-40"
+                          >
+                            <FileCode className="w-4 h-4 text-primary shrink-0" />
+                            <span>دریافت SVG</span>
+                          </button>
+                          <button
+                            type="button"
+                            disabled={isExporting || !payload}
+                            onClick={() => {
+                              setMobileMoreOpen(false);
+                              void handleExport("html");
+                            }}
+                            className="flex items-center gap-2.5 px-3.5 py-2.5 text-start text-[var(--color-text)] hover:bg-[var(--color-surface-warm)] disabled:opacity-40"
+                          >
+                            <Globe className="w-4 h-4 text-emerald-600 shrink-0" />
+                            <span>دریافت HTML آفلاین</span>
+                          </button>
+                        </>
+                      )}
+                    </div>
+                  )}
+                </div>
+              </div>
+            </>
+          )}
+        </div>
+
+        {/* Desktop / Tablet Full Toolbar (sm+) — Preserved verbatim */}
+        <div className="hidden sm:flex flex-wrap items-center justify-between gap-2 p-3">
         {/* Search & Status */}
         <div className="flex items-center gap-2 flex-1 min-w-[200px] max-w-sm">
           <div className="relative w-full">
@@ -1297,19 +1560,19 @@ function MindMapCanvasInner({ mindMapHook, chapterTitle }: MindMapCanvasInnerPro
               {chapterTitle}
             </span>
           )}
-          {saveStatus === "saving" && (
+          {!readOnly && saveStatus === "saving" && (
             <span className="flex items-center gap-1 text-[11px] text-[var(--color-text-muted)] shrink-0">
               <Loader2 className="w-3 h-3 animate-spin text-primary" />
               <span>در حال ذخیره...</span>
             </span>
           )}
-          {saveStatus === "conflict_retrying" && (
+          {!readOnly && saveStatus === "conflict_retrying" && (
             <span className="flex items-center gap-1 text-[11px] text-amber-500 shrink-0">
               <RefreshCw className="w-3 h-3 animate-spin" />
               <span>همگام‌سازی تعارض...</span>
             </span>
           )}
-          {saveStatus === "conflict_manual" && (
+          {!readOnly && saveStatus === "conflict_manual" && (
             <button
               type="button"
               onClick={retrySave}
@@ -1320,7 +1583,7 @@ function MindMapCanvasInner({ mindMapHook, chapterTitle }: MindMapCanvasInnerPro
               <span>تعارض هم‌زمانی (تلاش مجدد)</span>
             </button>
           )}
-          {saveStatus === "error" && (
+          {!readOnly && saveStatus === "error" && (
             <button
               type="button"
               onClick={retrySave}
@@ -1331,7 +1594,7 @@ function MindMapCanvasInner({ mindMapHook, chapterTitle }: MindMapCanvasInnerPro
               <span>خطا در ذخیره (تلاش مجدد)</span>
             </button>
           )}
-          {saveStatus === "saved" && !isDirty && (
+          {!readOnly && saveStatus === "saved" && !isDirty && (
             <span className="flex items-center gap-1 text-[11px] text-emerald-600 dark:text-emerald-400 shrink-0">
               <span className="w-1.5 h-1.5 rounded-full bg-emerald-500" />
               <span>ذخیره شد</span>
@@ -1341,27 +1604,31 @@ function MindMapCanvasInner({ mindMapHook, chapterTitle }: MindMapCanvasInnerPro
 
         {/* Action Controls */}
         <div className="flex items-center gap-1.5 flex-wrap">
-          {/* Undo / Redo */}
-          <button
-            type="button"
-            onClick={undo}
-            disabled={!canUndo}
-            className="p-1.5 rounded-lg border border-[var(--color-border)] text-[var(--color-text)] hover:bg-[var(--color-surface-warm)] disabled:opacity-30 transition-colors"
-            title="بازگشت (Undo)"
-          >
-            <Undo2 className="w-4 h-4" />
-          </button>
-          <button
-            type="button"
-            onClick={redo}
-            disabled={!canRedo}
-            className="p-1.5 rounded-lg border border-[var(--color-border)] text-[var(--color-text)] hover:bg-[var(--color-surface-warm)] disabled:opacity-30 transition-colors"
-            title="انجام مجدد (Redo)"
-          >
-            <Redo2 className="w-4 h-4" />
-          </button>
+          {!readOnly && (
+            <>
+              {/* Undo / Redo */}
+              <button
+                type="button"
+                onClick={undo}
+                disabled={!canUndo}
+                className="p-1.5 rounded-lg border border-[var(--color-border)] text-[var(--color-text)] hover:bg-[var(--color-surface-warm)] disabled:opacity-30 transition-colors"
+                title="بازگشت (Undo)"
+              >
+                <Undo2 className="w-4 h-4" />
+              </button>
+              <button
+                type="button"
+                onClick={redo}
+                disabled={!canRedo}
+                className="p-1.5 rounded-lg border border-[var(--color-border)] text-[var(--color-text)] hover:bg-[var(--color-surface-warm)] disabled:opacity-30 transition-colors"
+                title="انجام مجدد (Redo)"
+              >
+                <Redo2 className="w-4 h-4" />
+              </button>
 
-          <div className="w-px h-5 bg-[var(--color-border)] mx-1" />
+              <div className="w-px h-5 bg-[var(--color-border)] mx-1" />
+            </>
+          )}
 
           {/* Expand / Collapse all */}
           <button
@@ -1383,70 +1650,74 @@ function MindMapCanvasInner({ mindMapHook, chapterTitle }: MindMapCanvasInnerPro
             <span className="hidden sm:inline text-[11px]">بستن همه</span>
           </button>
 
-          <div className="w-px h-5 bg-[var(--color-border)] mx-1" />
+          {!readOnly && (
+            <>
+              <div className="w-px h-5 bg-[var(--color-border)] mx-1" />
 
-          {/* Reset to AI */}
-          <button
-            type="button"
-            onClick={() => {
-              if (confirm("آیا مطمئن هستید که می‌خواهید تمام تغییرات خود را پاک کرده و به ساختار اولیه هوش مصنوعی برگردید؟")) {
-                resetToAiBase();
-              }
-            }}
-            disabled={isResetting}
-            className="p-1.5 rounded-lg border border-[var(--color-border)] text-[var(--color-text-muted)] hover:text-primary hover:bg-[var(--color-surface-warm)] transition-colors text-xs flex items-center gap-1"
-            title="بازنشانی تغییرات به نسخه اولیه AI"
-          >
-            <RefreshCw className={`w-3.5 h-3.5 ${isResetting ? "animate-spin" : ""}`} />
-            <span className="hidden md:inline text-[11px]">بازنشانی به AI</span>
-          </button>
+              {/* Reset to AI */}
+              <button
+                type="button"
+                onClick={() => {
+                  if (confirm("آیا مطمئن هستید که می‌خواهید تمام تغییرات خود را پاک کرده و به ساختار اولیه هوش مصنوعی برگردید؟")) {
+                    resetToAiBase();
+                  }
+                }}
+                disabled={isResetting}
+                className="p-1.5 rounded-lg border border-[var(--color-border)] text-[var(--color-text-muted)] hover:text-primary hover:bg-[var(--color-surface-warm)] transition-colors text-xs flex items-center gap-1"
+                title="بازنشانی تغییرات به نسخه اولیه AI"
+              >
+                <RefreshCw className={`w-3.5 h-3.5 ${isResetting ? "animate-spin" : ""}`} />
+                <span className="hidden md:inline text-[11px]">بازنشانی به AI</span>
+              </button>
 
-          {/* Reset Custom Connections */}
-          <button
-            type="button"
-            onClick={handleResetCustomEdges}
-            disabled={customEdgesCount === 0}
-            className="p-1.5 rounded-lg border border-[var(--color-border)] text-[var(--color-text-muted)] hover:text-amber-600 dark:hover:text-amber-400 hover:bg-[var(--color-surface-warm)] disabled:opacity-30 disabled:pointer-events-none transition-colors text-xs flex items-center gap-1 cursor-pointer"
-            title="بازگردانی ارتباطات سفارشی به حالت اولیه"
-          >
-            <Link2Off className="w-3.5 h-3.5" />
-            <span className="hidden xl:inline text-[11px]">بازگردانی ارتباطات</span>
-          </button>
+              {/* Reset Custom Connections */}
+              <button
+                type="button"
+                onClick={handleResetCustomEdges}
+                disabled={customEdgesCount === 0}
+                className="p-1.5 rounded-lg border border-[var(--color-border)] text-[var(--color-text-muted)] hover:text-amber-600 dark:hover:text-amber-400 hover:bg-[var(--color-surface-warm)] disabled:opacity-30 disabled:pointer-events-none transition-colors text-xs flex items-center gap-1 cursor-pointer"
+                title="بازگردانی ارتباطات سفارشی به حالت اولیه"
+              >
+                <Link2Off className="w-3.5 h-3.5" />
+                <span className="hidden xl:inline text-[11px]">بازگردانی ارتباطات</span>
+              </button>
 
-          {/* Version History */}
-          <button
-            type="button"
-            onClick={() => setShowVersionsModal(true)}
-            className="p-1.5 rounded-lg border border-[var(--color-border)] text-[var(--color-text-muted)] hover:text-primary hover:bg-[var(--color-surface-warm)] transition-colors text-xs flex items-center gap-1"
-            title="تاریخچه نسخه‌ها و بازیابی"
-          >
-            <History className="w-3.5 h-3.5" />
-            <span className="hidden md:inline text-[11px]">نسخه‌ها</span>
-          </button>
+              {/* Version History */}
+              <button
+                type="button"
+                onClick={() => setShowVersionsModal(true)}
+                className="p-1.5 rounded-lg border border-[var(--color-border)] text-[var(--color-text-muted)] hover:text-primary hover:bg-[var(--color-surface-warm)] transition-colors text-xs flex items-center gap-1"
+                title="تاریخچه نسخه‌ها و بازیابی"
+              >
+                <History className="w-3.5 h-3.5" />
+                <span className="hidden md:inline text-[11px]">نسخه‌ها</span>
+              </button>
 
-          {/* Regenerate AI */}
-          <Button
-            variant="outline"
-            size="sm"
-            onClick={() => {
-              if (confirm("آیا مایل به بازتولید مایندمپ با هوش مصنوعی هستید؟ (تغییرات و یادداشت‌های شما حفظ خواهند شد)")) {
-                generateMindMap();
-              }
-            }}
-            disabled={isGenerating}
-            leftIcon={
-              isGenerating ? (
-                <Loader2 className="w-3.5 h-3.5 animate-spin" />
-              ) : (
-                <Sparkles className="w-3.5 h-3.5 text-primary" />
-              )
-            }
-          >
-            <span className="text-xs">بازتولید با AI</span>
-          </Button>
+              {/* Regenerate AI */}
+              <Button
+                variant="outline"
+                size="sm"
+                onClick={() => {
+                  if (confirm("آیا مایل به بازتولید مایندمپ با هوش مصنوعی هستید؟ (تغییرات و یادداشت‌های شما حفظ خواهند شد)")) {
+                    generateMindMap();
+                  }
+                }}
+                disabled={isGenerating}
+                leftIcon={
+                  isGenerating ? (
+                    <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                  ) : (
+                    <Sparkles className="w-3.5 h-3.5 text-primary" />
+                  )
+                }
+              >
+                <span className="text-xs">بازتولید با AI</span>
+              </Button>
+            </>
+          )}
 
           {/* Export Dropdown (Only for platform_admin) */}
-          {isPlatformAdmin && (
+          {!readOnly && isPlatformAdmin && (
             <div className="relative" ref={exportDropdownRef}>
               <button
                 type="button"
@@ -1514,10 +1785,11 @@ function MindMapCanvasInner({ mindMapHook, chapterTitle }: MindMapCanvasInnerPro
             {isFullscreen ? <Minimize2 className="w-4 h-4" /> : <Maximize2 className="w-4 h-4" />}
           </button>
         </div>
+        </div>
       </div>
 
       {/* Main Canvas Area */}
-      <div className="flex-1 w-full h-full relative bg-[#f9fafb] dark:bg-[#0c1315]">
+      <div className="flex-1 min-h-0 w-full h-full relative bg-[#f9fafb] dark:bg-[#0c1315] pb-12 sm:pb-0">
         <style>{`
           .react-flow--connecting .react-flow__handle {
             opacity: 0.8 !important;
@@ -1537,6 +1809,7 @@ function MindMapCanvasInner({ mindMapHook, chapterTitle }: MindMapCanvasInnerPro
             maxZoom={2}
             panOnDrag={isPanOnDragEnabled}
             nodesDraggable={false}
+            nodesConnectable={!readOnly}
             connectionMode={ConnectionMode.Loose}
             onConnect={handleConnect}
             onEdgeClick={(_, edge) => {
@@ -1567,8 +1840,49 @@ function MindMapCanvasInner({ mindMapHook, chapterTitle }: MindMapCanvasInnerPro
           />
         </MindMapErrorBoundary>
 
-        {/* Floating Canvas Controls */}
-        <div className="absolute start-4 bottom-4 z-10 flex flex-col gap-1.5 bg-[var(--color-surface)] p-1.5 rounded-xl border border-[var(--color-border)] shadow-md">
+        {/* Floating Canvas Controls — Compact horizontal pill on mobile, vertical bar on sm+ */}
+        <div
+          data-testid="mindmap-mobile-controls-pill"
+          className="sm:hidden absolute bottom-[calc(0.5rem+env(safe-area-inset-bottom,0px))] left-1/2 -translate-x-1/2 z-10 flex flex-row items-center gap-1 bg-[var(--color-surface)]/95 backdrop-blur-xs px-1.5 py-1 rounded-full border border-[var(--color-border)] shadow-md"
+        >
+          <button
+            type="button"
+            onClick={() => {
+              userInteractedRef.current = true;
+              zoomIn({ duration: 200 });
+            }}
+            className="min-w-[36px] min-h-[36px] inline-flex items-center justify-center rounded-full text-[var(--color-text)] hover:bg-[var(--color-surface-warm)] transition-colors"
+            title="بزرگ‌نمایی"
+            aria-label="بزرگ‌نمایی"
+          >
+            <ZoomIn className="w-4 h-4" />
+          </button>
+          <div className="w-px h-4 bg-[var(--color-border)]" />
+          <button
+            type="button"
+            onClick={() => {
+              userInteractedRef.current = true;
+              zoomOut({ duration: 200 });
+            }}
+            className="min-w-[36px] min-h-[36px] inline-flex items-center justify-center rounded-full text-[var(--color-text)] hover:bg-[var(--color-surface-warm)] transition-colors"
+            title="کوچک‌نمایی"
+            aria-label="کوچک‌نمایی"
+          >
+            <ZoomOut className="w-4 h-4" />
+          </button>
+          <div className="w-px h-4 bg-[var(--color-border)]" />
+          <button
+            type="button"
+            onClick={() => fitView({ padding: 0.2, duration: 300 })}
+            className="min-w-[36px] min-h-[36px] inline-flex items-center justify-center rounded-full text-[var(--color-text)] hover:bg-[var(--color-surface-warm)] transition-colors"
+            title="تطبیق با صفحه (Fit to Screen)"
+            aria-label="تطبیق با صفحه"
+          >
+            <RotateCcw className="w-4 h-4" />
+          </button>
+        </div>
+
+        <div className="hidden sm:flex absolute start-4 bottom-4 z-10 flex-col gap-1.5 bg-[var(--color-surface)] p-1.5 rounded-xl border border-[var(--color-border)] shadow-md">
           <button
             type="button"
             onClick={() => {
@@ -1602,13 +1916,14 @@ function MindMapCanvasInner({ mindMapHook, chapterTitle }: MindMapCanvasInnerPro
         </div>
       </div>
 
-      {/* Node Details Drawer / Smart Information Popup */}
+      {/* Node Details Drawer / Bottom Sheet on mobile */}
       <MindMapDetailDrawer
         node={selectedNode}
         isOpen={Boolean(selectedNodeId)}
         onClose={() => setSelectedNodeId(null)}
         onSaveNote={handleSaveNote}
         viewportChangeCount={viewportChangeCount}
+        readOnly={readOnly}
       />
 
       {/* Add / Edit Node Modal */}

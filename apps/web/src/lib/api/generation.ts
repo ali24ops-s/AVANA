@@ -18,7 +18,7 @@ export type GenerationProgress = {
   failed: number;
   pending: number;
   status: "queued" | "running" | "partial" | "succeeded" | "failed";
-  currentStage?: "planning" | "lesson" | "flashcard" | "quiz" | "review_summary";
+  currentStage?: "planning" | "lesson" | "flashcard" | "quiz" | "review_summary" | "mind_map";
   currentChunkKey?: string;
 };
 
@@ -54,7 +54,7 @@ export type ActiveGenerationItem = {
   error: string | null;
   updatedAt: string;
   latestJobId?: string | null;
-  requestedTypes?: ("lesson" | "flashcard" | "quiz" | "review_summary")[];
+  requestedTypes?: ("lesson" | "flashcard" | "quiz" | "review_summary" | "mind_map")[];
   questionPatternId?: string | null;
   questionPatternVersion?: number | null;
 };
@@ -69,7 +69,7 @@ export type DocumentContentStatusResponse = {
   request_id: string;
   document_id: string;
   course_id: string | null;
-  requested_types?: ("lesson" | "flashcard" | "quiz" | "review_summary")[];
+  requested_types?: ("lesson" | "flashcard" | "quiz" | "review_summary" | "mind_map")[];
   active_job_id?: string | null;
   latest_job?: {
     id: string;
@@ -84,6 +84,7 @@ export type DocumentContentStatusResponse = {
   flashcards: DocumentContentStatus;
   exam: DocumentContentStatus;
   review_summary?: DocumentContentStatus;
+  mind_map?: DocumentContentStatus;
   progress?: GenerationProgress;
   generationProgress?: DocumentGenerationProgressResource;
   can_generate: boolean;
@@ -96,6 +97,8 @@ export type GenerateContentOptions = GenerateContentRequest & {
   flashcards?: boolean;
   exam?: boolean;
   review_summary?: boolean;
+  mind_map?: boolean;
+  force?: boolean;
   question_pattern_id?: string | null;
   question_pattern_version?: number | null;
   question_pattern_ids?: string[] | null;
@@ -148,12 +151,43 @@ export function createGenerationApi(client: ApiClient) {
       organizationId: string,
       documentId: string,
       courseId?: string | null,
-      data?: { types?: string[]; lesson?: boolean; flashcards?: boolean; exam?: boolean; review_summary?: boolean },
+      data?: { types?: string[]; lesson?: boolean; flashcards?: boolean; exam?: boolean; review_summary?: boolean; mind_map?: boolean },
     ): Promise<GenerationCostEstimateResponse> {
       const url = courseId
         ? `/v1/organizations/${organizationId}/courses/${courseId}/documents/${documentId}/estimate-cost`
         : `/v1/organizations/${organizationId}/documents/${documentId}/estimate-cost`;
       return client.post<GenerationCostEstimateResponse>(url, data ?? {});
+    },
+    /**
+     * GET /v1/organizations/:organizationId/documents/:documentId/mind-map
+     * Reads the latest document-level mind_map directly from generated_contents
+     * without requiring a Course or Module.
+     */
+    getDocumentMindMap(
+      organizationId: string,
+      documentId: string,
+      courseId?: string | null,
+    ): Promise<{
+      request_id: string;
+      has_mind_map: boolean;
+      mind_map: {
+        id: string;
+        document_id: string;
+        course_id: string | null;
+        status: string;
+        title: string;
+        aiBase: import("@avana/contracts").MindMapAiBase | null;
+        model: string | null;
+        prompt_version: string | null;
+        token_usage: { input_tokens: number; output_tokens: number };
+        created_at: string;
+        updated_at: string;
+      } | null;
+    }> {
+      const url = courseId
+        ? `/v1/organizations/${organizationId}/courses/${courseId}/documents/${documentId}/mind-map`
+        : `/v1/organizations/${organizationId}/documents/${documentId}/mind-map`;
+      return client.get(url);
     },
     /**
      * GET /v1/organizations/:organizationId/documents/:documentId/content-status
@@ -417,6 +451,216 @@ export function createGenerationApi(client: ApiClient) {
       job_id?: string;
     }> {
       return client.delete(`/v1/organizations/${organizationId}/generation/${jobId}`);
+    },
+
+    /**
+     * POST /v1/organizations/:organizationId/courses/:courseId/documents/:documentId/pack/export
+     * POST /v1/organizations/:organizationId/documents/:documentId/pack/export
+     * Downloads a standalone offline HTML AVANA Pack (Standard Pack).
+     */
+    exportAvanaPack(
+      organizationId: string,
+      documentId: string,
+      courseId?: string | null,
+      types?: Array<"lesson" | "flashcard" | "quiz" | "review_summary" | "mind_map">,
+    ) {
+      const url = courseId
+        ? `/v1/organizations/${organizationId}/courses/${courseId}/documents/${documentId}/pack/export`
+        : `/v1/organizations/${organizationId}/documents/${documentId}/pack/export`;
+      return client.postBlob(url, types && types.length > 0 ? { types } : {});
+    },
+
+    /**
+     * POST /v1/organizations/:organizationId/courses/:courseId/documents/:documentId/pack/export-protected
+     * POST /v1/organizations/:organizationId/documents/:documentId/pack/export-protected
+     * Issues a Protected Pack license, encrypts the pack with the provided password,
+     * and downloads the protected HTML file.
+     */
+    async exportProtectedAvanaPack(
+      organizationId: string,
+      documentId: string,
+      params: {
+        courseId?: string | null;
+        types?: Array<"lesson" | "flashcard" | "quiz" | "review_summary" | "mind_map">;
+        password?: string;
+        claimMode?: "assigned" | "first_claim";
+        ownerUserId?: string;
+        idempotencyKey?: string;
+      },
+    ) {
+      const url = params.courseId
+        ? `/v1/organizations/${organizationId}/courses/${params.courseId}/documents/${documentId}/pack/export-protected`
+        : `/v1/organizations/${organizationId}/documents/${documentId}/pack/export-protected`;
+      const controller =
+        typeof AbortController !== "undefined" ? new AbortController() : null;
+      const timer = controller
+        ? setTimeout(() => {
+            controller.abort(new DOMException("Request timeout", "TimeoutError"));
+          }, 60_000)
+        : null;
+      try {
+        return await client.postBlob(
+          url,
+          {
+            ...(params.types && params.types.length > 0
+              ? { types: params.types }
+              : {}),
+            ...(params.password ? { password: params.password } : {}),
+            ...(params.claimMode ? { claimMode: params.claimMode } : {}),
+            ...(params.ownerUserId ? { ownerUserId: params.ownerUserId } : {}),
+            ...(params.idempotencyKey
+              ? { idempotencyKey: params.idempotencyKey }
+              : {}),
+          },
+          {
+            signal: controller?.signal,
+            headers: params.idempotencyKey
+              ? { "x-idempotency-key": params.idempotencyKey }
+              : undefined,
+          },
+        );
+      } finally {
+        if (timer) clearTimeout(timer);
+      }
+    },
+
+    /**
+     * POST /v1/organizations/:organizationId/documents/:documentId/pack/export-personal
+     * Downloads a personal standalone offline HTML AVANA Pack (Standard Pack).
+     */
+    exportPersonalAvanaPack(
+      organizationId: string,
+      documentId: string,
+      types?: Array<"lesson" | "flashcard" | "quiz" | "review_summary" | "mind_map">,
+    ) {
+      const url = `/v1/organizations/${organizationId}/documents/${documentId}/pack/export-personal`;
+      return client.postBlob(url, types && types.length > 0 ? { types } : {});
+    },
+
+    /**
+     * POST /v1/organizations/:organizationId/documents/:documentId/pack/export-personal-protected
+     * Issues a personal Protected Pack license owned by the authenticated user
+     * and downloads the encrypted HTML file. Never sends ownerUserId or claimMode.
+     */
+    async exportPersonalProtectedAvanaPack(
+      organizationId: string,
+      documentId: string,
+      params: {
+        types?: Array<"lesson" | "flashcard" | "quiz" | "review_summary" | "mind_map">;
+        password?: string;
+        idempotencyKey?: string;
+      },
+    ) {
+      const url = `/v1/organizations/${organizationId}/documents/${documentId}/pack/export-personal-protected`;
+      const controller =
+        typeof AbortController !== "undefined" ? new AbortController() : null;
+      const timer = controller
+        ? setTimeout(() => {
+            controller.abort(new DOMException("Request timeout", "TimeoutError"));
+          }, 60_000)
+        : null;
+      try {
+        return await client.postBlob(
+          url,
+          {
+            ...(params.types && params.types.length > 0
+              ? { types: params.types }
+              : {}),
+            ...(params.password ? { password: params.password } : {}),
+            ...(params.idempotencyKey
+              ? { idempotencyKey: params.idempotencyKey }
+              : {}),
+          },
+          {
+            signal: controller?.signal,
+            headers: params.idempotencyKey
+              ? { "x-idempotency-key": params.idempotencyKey }
+              : undefined,
+          },
+        );
+      } finally {
+        if (timer) clearTimeout(timer);
+      }
+    },
+    /**
+     * GET /v1/courses/:courseId/modules/:moduleId/pack/status
+     * Returns published-only section availability for an official course module.
+     */
+    getOfficialModulePackStatus(courseId: string, moduleId: string): Promise<{
+      request_id: string;
+      course_id: string;
+      module_id: string;
+      module_title: string;
+      sections: Record<
+        "lesson" | "flashcard" | "quiz" | "review_summary" | "mind_map",
+        { ready: boolean; count: number }
+      >;
+      available_sections: Array<
+        "lesson" | "flashcard" | "quiz" | "review_summary" | "mind_map"
+      >;
+    }> {
+      return client.get(`/v1/courses/${courseId}/modules/${moduleId}/pack/status`);
+    },
+
+    /**
+     * POST /v1/courses/:courseId/modules/:moduleId/pack/export
+     * Downloads a Standard offline HTML AVANA Pack (official content admins only).
+     */
+    exportOfficialModuleAvanaPack(
+      courseId: string,
+      moduleId: string,
+      types?: Array<"lesson" | "flashcard" | "quiz" | "review_summary" | "mind_map">,
+    ) {
+      return client.postBlob(
+        `/v1/courses/${courseId}/modules/${moduleId}/pack/export`,
+        types && types.length > 0 ? { types } : {},
+      );
+    },
+
+    /**
+     * POST /v1/courses/:courseId/modules/:moduleId/pack/export-protected
+     * Issues a Protected Pack license bound exclusively to the authenticated entitled student
+     * and downloads the encrypted HTML file. Never sends ownerUserId or claimMode.
+     */
+    async exportOfficialModuleProtectedAvanaPack(
+      courseId: string,
+      moduleId: string,
+      params: {
+        types?: Array<"lesson" | "flashcard" | "quiz" | "review_summary" | "mind_map">;
+        password?: string;
+        idempotencyKey?: string;
+      },
+    ) {
+      const url = `/v1/courses/${courseId}/modules/${moduleId}/pack/export-protected`;
+      const controller =
+        typeof AbortController !== "undefined" ? new AbortController() : null;
+      const timer = controller
+        ? setTimeout(() => {
+            controller.abort(new DOMException("Request timeout", "TimeoutError"));
+          }, 60_000)
+        : null;
+      try {
+        return await client.postBlob(
+          url,
+          {
+            ...(params.types && params.types.length > 0
+              ? { types: params.types }
+              : {}),
+            ...(params.password ? { password: params.password } : {}),
+            ...(params.idempotencyKey
+              ? { idempotencyKey: params.idempotencyKey }
+              : {}),
+          },
+          {
+            signal: controller?.signal,
+            headers: params.idempotencyKey
+              ? { "x-idempotency-key": params.idempotencyKey }
+              : undefined,
+          },
+        );
+      } finally {
+        if (timer) clearTimeout(timer);
+      }
     },
   };
 }

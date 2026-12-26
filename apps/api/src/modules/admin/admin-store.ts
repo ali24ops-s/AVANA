@@ -720,6 +720,11 @@ export interface AdminPromotionDetail {
   benefitValue: number;
   maxDiscountAmount: number | null;
   minOrderAmount: number | null;
+  maxEligibleAmount?: number | null;
+  perUserCashbackLimit?: number | null;
+  totalCashbackBudget?: number | null;
+  triggerType?: string;
+  priority?: number;
   totalUsageLimit: number | null;
   perUserUsageLimit: number | null;
   active: boolean;
@@ -763,6 +768,11 @@ export interface CreateAdminPromotionInput {
   benefitValue: number;
   maxDiscountAmount?: number | null;
   minOrderAmount?: number | null;
+  maxEligibleAmount?: number | null;
+  perUserCashbackLimit?: number | null;
+  totalCashbackBudget?: number | null;
+  triggerType?: "coupon" | "auto";
+  priority?: number;
   totalUsageLimit?: number | null;
   perUserUsageLimit?: number | null;
   active?: boolean;
@@ -781,6 +791,11 @@ export interface UpdateAdminPromotionInput {
   benefitValue?: number;
   maxDiscountAmount?: number | null;
   minOrderAmount?: number | null;
+  maxEligibleAmount?: number | null;
+  perUserCashbackLimit?: number | null;
+  totalCashbackBudget?: number | null;
+  triggerType?: "coupon" | "auto";
+  priority?: number;
   totalUsageLimit?: number | null;
   perUserUsageLimit?: number | null;
   active?: boolean;

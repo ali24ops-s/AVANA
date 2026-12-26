@@ -6,9 +6,9 @@
  * deletion confirmation modal, and professional empty state.
  */
 
-import { useState, useEffect } from "react";
+import { useState, useEffect, useCallback, useMemo } from "react";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
-import { useNavigate } from "react-router-dom";
+import { Link, useNavigate } from "react-router-dom";
 import {
   BookOpen,
   Loader2,
@@ -16,12 +16,21 @@ import {
   FileQuestion,
   Plus,
   BookPlus,
+  LayoutList,
+  LayoutGrid,
+  ChevronLeft,
+  Trash2,
+  CheckCircle2,
+  Lock,
+  Sparkles,
+  Zap,
 } from "lucide-react";
 import { useAuth } from "../providers/AuthProvider.js";
 import { createApiClient, getApiBaseUrl } from "../lib/api/client.js";
 import { createOrganizationApi } from "../lib/api/organizations.js";
 import { createCourseApi } from "../lib/api/courses.js";
 import { createLearningApi } from "../lib/api/learning.js";
+import { getUserFriendlyErrorMessage } from "../lib/api/error-mapper.js";
 import { CourseSelectionModal } from "../components/courses/CourseSelectionModal.js";
 import { CourseDeleteConfirmModal } from "../components/courses/CourseDeleteConfirmModal.js";
 import { CreateCourseModal } from "../components/courses/CreateCourseModal.js";
@@ -31,9 +40,9 @@ import {
   useMyEntitlements,
   useMySubscription,
 } from "../hooks/useCommerce.js";
-import { Button } from "@avana/ui";
-import { MyCourseCardAdapter } from "../components/avana/CourseCard.js";
-import { isUserSubscriptionActive } from "../components/commerce/userCommerceUtils.js";
+import { Button, Badge } from "@avana/ui";
+import { MyCourseCardAdapter, renderBidiSafeTitle } from "../components/avana/CourseCard.js";
+import { formatToman, isUserSubscriptionActive } from "../components/commerce/userCommerceUtils.js";
 import type { OrganizationResource, CourseResource, CourseListResponse } from "@avana/contracts";
 
 /**
@@ -124,6 +133,23 @@ export function CourseListPage() {
   const [courseToDelete, setCourseToDelete] = useState<CourseResource | null>(
     null,
   );
+  const [viewMode, setViewMode] = useState<"list" | "grid">(() => {
+    try {
+      const saved = window.localStorage.getItem("avana_my_courses_view");
+      return saved === "grid" ? "grid" : "list";
+    } catch {
+      return "list";
+    }
+  });
+
+  const handleSetViewMode = (mode: "list" | "grid") => {
+    setViewMode(mode);
+    try {
+      window.localStorage.setItem("avana_my_courses_view", mode);
+    } catch {
+      // ignore storage errors
+    }
+  };
 
   const navigate = useNavigate();
   const apiClient = createApiClient({ baseUrl: getApiBaseUrl() });
@@ -135,7 +161,10 @@ export function CourseListPage() {
       courseApi.syncMyCourses(organization!.id, courseIds),
     onSuccess: (data) => {
       if (data && organization?.id) {
-        queryClient.setQueryData(["my-courses", organization.id], data);
+        queryClient.setQueryData(
+          ["my-courses", organization.id, user?.id],
+          data,
+        );
       }
       void queryClient.invalidateQueries({
         queryKey: ["my-courses", organization?.id],
@@ -154,7 +183,7 @@ export function CourseListPage() {
     onSuccess: (_, courseId) => {
       if (organization?.id) {
         queryClient.setQueryData<CourseListResponse>(
-          ["my-courses", organization.id],
+          ["my-courses", organization.id, user?.id],
           (old) => {
             if (!old) return old;
             return {
@@ -174,6 +203,23 @@ export function CourseListPage() {
   const myCourses = (myCoursesQuery.data?.items as CourseResource[] | undefined) ?? [];
   const availableCourses =
     (availableCoursesQuery.data?.items as CourseResource[] | undefined) ?? [];
+
+  const visibleSelectedCourseIds = useMemo(() => {
+    const availableIdSet = new Set(availableCourses.map((c) => c.id));
+    return myCourses
+      .filter((c) => availableIdSet.has(c.id))
+      .map((c) => c.id);
+  }, [myCourses, availableCourses]);
+
+  const resetSyncError = syncMutation.reset;
+  const handleClearSyncError = useCallback(() => {
+    resetSyncError();
+  }, [resetSyncError]);
+
+  const handleCloseSelectionModal = useCallback(() => {
+    resetSyncError();
+    setIsSelectionModalOpen(false);
+  }, [resetSyncError]);
 
   // Auto-open modal on first visit if user has no selected courses
   useEffect(() => {
@@ -286,6 +332,45 @@ export function CourseListPage() {
 
         <div className="flex flex-wrap items-center gap-2">
           {myCourses.length > 0 && (
+            <div
+              className="inline-flex items-center p-0.5 rounded-lg border border-[var(--color-border)] bg-[var(--color-background)]"
+              role="group"
+              aria-label="حالت نمایش دوره‌ها"
+            >
+              <button
+                type="button"
+                onClick={() => handleSetViewMode("list")}
+                aria-label="نمایش لیستی"
+                aria-pressed={viewMode === "list"}
+                data-testid="courses-view-list-btn"
+                className={`p-1.5 rounded-md transition-colors cursor-pointer ${
+                  viewMode === "list"
+                    ? "bg-[var(--color-primary)] text-white shadow-xs"
+                    : "text-[var(--color-text-muted)] hover:text-[var(--color-text)]"
+                }`}
+                title="نمایش فشرده لیستی"
+              >
+                <LayoutList className="w-3.5 h-3.5" />
+              </button>
+              <button
+                type="button"
+                onClick={() => handleSetViewMode("grid")}
+                aria-label="نمایش کارتی"
+                aria-pressed={viewMode === "grid"}
+                data-testid="courses-view-grid-btn"
+                className={`p-1.5 rounded-md transition-colors cursor-pointer ${
+                  viewMode === "grid"
+                    ? "bg-[var(--color-primary)] text-white shadow-xs"
+                    : "text-[var(--color-text-muted)] hover:text-[var(--color-text)]"
+                }`}
+                title="نمایش کارتی"
+              >
+                <LayoutGrid className="w-3.5 h-3.5" />
+              </button>
+            </div>
+          )}
+
+          {myCourses.length > 0 && (
             <span className="text-xs font-bold text-[#006666] dark:text-teal-200 bg-primary/10 px-3 py-1.5 rounded-full border border-primary/30">
               {toPersianDigits(myCourses.length)} دوره در لیست شما
             </span>
@@ -340,18 +425,37 @@ export function CourseListPage() {
         />
       )}
 
-      {/* Course grid */}
-      {myCourses.length > 0 && (
-        <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
-          {myCourses.map((course) => (
-            <CourseCard
-              key={course.id}
-              course={course}
-              onDelete={() => setCourseToDelete(course)}
-            />
-          ))}
-        </div>
-      )}
+      {/* Course list (compact default) or grid */}
+      {myCourses.length > 0 &&
+        (viewMode === "list" ? (
+          <div
+            data-testid="my-courses-list-view"
+            className="bg-[var(--color-surface)] border border-[var(--color-border)] rounded-2xl divide-y divide-[var(--color-border)] overflow-hidden shadow-xs"
+          >
+            {myCourses.map((course) => (
+              <CourseCard
+                key={course.id}
+                course={course}
+                viewMode="list"
+                onDelete={() => setCourseToDelete(course)}
+              />
+            ))}
+          </div>
+        ) : (
+          <div
+            data-testid="my-courses-grid-view"
+            className="grid gap-4 sm:grid-cols-2 lg:grid-cols-3"
+          >
+            {myCourses.map((course) => (
+              <CourseCard
+                key={course.id}
+                course={course}
+                viewMode="grid"
+                onDelete={() => setCourseToDelete(course)}
+              />
+            ))}
+          </div>
+        ))}
 
       {/* Create Course Modal */}
       {organization && (
@@ -371,9 +475,9 @@ export function CourseListPage() {
       {/* Selection Modal */}
       <CourseSelectionModal
         open={isSelectionModalOpen}
-        onClose={() => setIsSelectionModalOpen(false)}
+        onClose={handleCloseSelectionModal}
         availableCourses={availableCourses}
-        selectedCourseIds={myCourses.map((c) => c.id)}
+        selectedCourseIds={visibleSelectedCourseIds}
         onConfirm={async (selectedIds) => {
           await syncMutation.mutateAsync(selectedIds);
         }}
@@ -381,6 +485,15 @@ export function CourseListPage() {
         isLoadingAvailable={availableCoursesQuery.isLoading}
         isErrorAvailable={availableCoursesQuery.isError}
         onRetryAvailable={() => void availableCoursesQuery.refetch()}
+        submitError={
+          syncMutation.isError
+            ? getUserFriendlyErrorMessage(
+                syncMutation.error,
+                "خطا در ذخیره دوره‌های انتخاب‌شده. لطفاً دوباره تلاش کنید.",
+              )
+            : null
+        }
+        onClearError={handleClearSyncError}
       />
 
       {/* Delete Confirmation Modal */}
@@ -404,9 +517,11 @@ export function CourseListPage() {
  */
 function CourseCard({
   course,
+  viewMode = "grid",
   onDelete,
 }: {
   course: CourseResource;
+  viewMode?: "list" | "grid";
   onDelete?: () => void;
 }) {
   const navigate = useNavigate();
@@ -460,6 +575,135 @@ function CourseCard({
       navigate(`/checkout/card-to-card?productId=${encodeURIComponent(courseProduct.id)}`);
     }
   };
+
+  if (viewMode === "list") {
+    const price = courseProduct?.price ?? 0;
+    const isFree = !isPurchased && !hasSubscription && price === 0 && courseProduct !== undefined;
+    const hasAccess = isPurchased || hasSubscription || isFree;
+    const canShowBuy = !hasAccess && price > 0 && Boolean(courseProduct);
+    const targetHref = `/courses/${course.slug || course.id}`;
+
+    return (
+      <div
+        data-testid={`course-card-${course.id}`}
+        className="group flex flex-col sm:flex-row sm:items-center justify-between gap-2 sm:gap-2.5 md:gap-2 px-3.5 py-2 hover:bg-[var(--color-surface-warm)]/60 transition-colors"
+      >
+        {/* Title & badges */}
+        <div className="flex items-start sm:items-center gap-2 min-w-0 flex-1">
+          <Link
+            to={targetHref}
+            className="text-sm font-bold text-[var(--color-text)] group-hover:text-primary transition-colors line-clamp-2 sm:line-clamp-1 leading-snug min-w-0 flex-1"
+            title={course.title}
+          >
+            {renderBidiSafeTitle(course.title)}
+          </Link>
+          <div
+            className={`${
+              course.subject ? "hidden sm:flex" : "hidden md:flex"
+            } md:w-[6.75rem] items-center justify-start shrink-0`}
+          >
+            {course.subject && (
+              <Badge variant="primary" size="sm" className="max-w-full truncate">
+                {course.subject}
+              </Badge>
+            )}
+          </div>
+          <div className="flex md:w-[6.25rem] items-center justify-start shrink-0">
+            {isPurchased ? (
+              <Badge variant="success" size="sm" icon={<CheckCircle2 className="h-3 w-3 shrink-0" />} className="whitespace-nowrap">
+                خریداری شده
+              </Badge>
+            ) : hasSubscription ? (
+              <Badge variant="primary" size="sm" icon={<Zap className="h-3 w-3 shrink-0" />} className="whitespace-nowrap">
+                اشتراک
+              </Badge>
+            ) : isFree ? (
+              <Badge variant="info" size="sm" icon={<Sparkles className="h-3 w-3 shrink-0" />} className="whitespace-nowrap">
+                رایگان
+              </Badge>
+            ) : price > 0 ? (
+              <Badge variant="warning" size="sm" icon={<Lock className="h-3 w-3 shrink-0" />} className="whitespace-nowrap">
+                {formatToman(price)}
+              </Badge>
+            ) : (
+              <Badge variant="warning" size="sm" icon={<Lock className="h-3 w-3 shrink-0" />} className="whitespace-nowrap">
+                ویژه
+              </Badge>
+            )}
+          </div>
+        </div>
+
+        {/* Progress + Lessons + Actions */}
+        <div className="flex flex-wrap sm:flex-nowrap items-center justify-between sm:justify-end gap-x-2 gap-y-1.5 sm:gap-3 md:gap-2.5 min-w-0 shrink-0">
+          <span className="text-[11px] text-[var(--color-text-muted)] whitespace-nowrap w-auto sm:w-16 md:w-12 text-start sm:text-end shrink-0">
+            {isProgressLoading ? "..." : `${toPersianDigits(totalLessons)} درس`}
+          </span>
+
+          <div className="flex items-center gap-1.5 sm:gap-2 flex-1 min-w-[76px] max-w-[112px] sm:flex-none sm:w-32 md:w-28 shrink-0">
+            <div
+              className="flex-1 h-1.5 bg-[var(--color-surface-warm)] rounded-full overflow-hidden border border-[var(--color-border)]"
+              role="progressbar"
+              aria-label="پیشرفت دوره"
+              aria-valuemin={0}
+              aria-valuemax={100}
+              aria-valuenow={percentage}
+            >
+              <div
+                className="h-full bg-primary rounded-full transition-all duration-300"
+                style={{ width: `${isProgressLoading ? 0 : percentage}%` }}
+              />
+            </div>
+            <span className="text-[11px] font-bold font-mono text-primary w-7 sm:w-8 text-end shrink-0">
+              {isProgressLoading ? "…" : `${toPersianDigits(percentage)}٪`}
+            </span>
+          </div>
+
+          <div className="flex items-center gap-1 sm:gap-1.5 shrink-0">
+            <div
+              className={`${
+                canShowBuy ? "flex" : "hidden sm:flex"
+              } sm:w-[4.75rem] items-center justify-center shrink-0`}
+            >
+              {canShowBuy && (
+                <Button
+                  variant="primary"
+                  size="sm"
+                  onClick={handleBuyCourse}
+                  className="!h-7 !px-2 !text-[11px] rounded-lg whitespace-nowrap sm:w-full"
+                >
+                  خرید دوره
+                </Button>
+              )}
+            </div>
+
+            <Link
+              to={targetHref}
+              className="inline-flex items-center justify-end gap-0.5 text-xs font-semibold text-primary hover:underline whitespace-nowrap px-0.5 sm:w-[4.75rem] shrink-0"
+            >
+              <span>{hasAccess ? "ورود" : "پیش‌نمایش"}</span>
+              <ChevronLeft className="w-3.5 h-3.5 shrink-0" />
+            </Link>
+
+            {onDelete && (
+              <button
+                type="button"
+                onClick={(e) => {
+                  e.preventDefault();
+                  e.stopPropagation();
+                  onDelete();
+                }}
+                className="p-1.5 text-[var(--color-text-muted)] hover:text-red-500 hover:bg-red-500/10 rounded-lg transition-colors cursor-pointer"
+                title="حذف از دوره‌های من"
+                aria-label="حذف از دوره‌های من"
+              >
+                <Trash2 className="w-3.5 h-3.5" />
+              </button>
+            )}
+          </div>
+        </div>
+      </div>
+    );
+  }
 
   return (
     <MyCourseCardAdapter

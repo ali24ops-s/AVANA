@@ -114,6 +114,10 @@ import { up as up0113 } from "../migrations/0113_pocket_conflict_resolution.js";
 import { up as up0114 } from "../migrations/0114_studio_exam_document_sources.js";
 import { up as up0115 } from "../migrations/0115_study_planner_preferences.js";
 import { up as up0116 } from "../migrations/0116_study_planner_rest_days.js";
+import { up as up0117 } from "../migrations/0117_protected_pack_licensing.js";
+import { up as up0118 } from "../migrations/0118_protected_pack_license_generation.js";
+import { up as up0119 } from "../migrations/0119_protected_pack_ownership.js";
+import { up as up0120 } from "../migrations/0120_wallet_topup_cashback_promotions.js";
 
 export const ALL_MIGRATIONS: MigrationDefinition[] = [
   {
@@ -793,5 +797,29 @@ export const ALL_MIGRATIONS: MigrationDefinition[] = [
     sequence: 116,
     up: up0116,
     sourceFile: "0116_study_planner_rest_days.ts",
+  },
+  {
+    id: "0117_protected_pack_licensing",
+    sequence: 117,
+    up: up0117,
+    sourceFile: "0117_protected_pack_licensing.ts",
+  },
+  {
+    id: "0118_protected_pack_license_generation",
+    sequence: 118,
+    up: up0118,
+    sourceFile: "0118_protected_pack_license_generation.ts",
+  },
+  {
+    id: "0119_protected_pack_ownership",
+    sequence: 119,
+    up: up0119,
+    sourceFile: "0119_protected_pack_ownership.ts",
+  },
+  {
+    id: "0120_wallet_topup_cashback_promotions",
+    sequence: 120,
+    up: up0120,
+    sourceFile: "0120_wallet_topup_cashback_promotions.ts",
   },
 ];

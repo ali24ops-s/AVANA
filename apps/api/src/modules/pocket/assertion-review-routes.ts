@@ -16,11 +16,13 @@ import type {
 } from "./assertion-review-service.js";
 import { makeAuthMiddleware, type AuthMiddlewareDeps } from "../../http/authMiddleware.js";
 import { extractActor } from "./reviewer-routes.js";
+import { registerPocketFeatureGate } from "./pocket-feature-flag.js";
 
 export interface AssertionReviewRouteOptions {
   assertionReviewService: AssertionReviewService;
   sessionService: AuthMiddlewareDeps["sessionService"];
   userStore: AuthMiddlewareDeps["userStore"];
+  avanaPocketEnabled?: boolean;
 }
 
 interface AssertionParams {
@@ -46,6 +48,8 @@ export const pocketAssertionReviewRoutes: FastifyPluginAsync<AssertionReviewRout
 ) => {
   const { assertionReviewService, sessionService, userStore } = opts;
   const { requireAuth } = makeAuthMiddleware({ sessionService, userStore });
+
+  registerPocketFeatureGate(app, opts.avanaPocketEnabled);
 
   // ---------------------------------------------------------------------------
   // POST /v1/pocket/assertions/:id/submit-review

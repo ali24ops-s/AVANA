@@ -177,8 +177,8 @@ export function HeartAnatomyDiagram({
       {/* Top Header & Context Description */}
       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pb-4 border-b border-[var(--color-border)]">
         <div>
-          <h3 className="text-base sm:text-lg font-bold text-[var(--color-text)] tracking-tight">
-            مقطع تاجی قدامی قلب (Coronal Section)
+          <h3 className="text-base sm:text-lg font-bold text-[var(--color-text)] tracking-tight leading-snug">
+            مقطع تاجی قدامی قلب <bdi dir="ltr">(Coronal Section)</bdi>
           </h3>
           <p className="text-xs sm:text-[13px] text-[var(--color-text-muted)] mt-1">
             نگاره تشریحی علمی ساختمان حفرات، دریچه‌ها، میوکارد و عروق بزرگ

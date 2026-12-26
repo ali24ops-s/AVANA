@@ -10,11 +10,13 @@ import { makeAuthMiddleware, type AuthMiddlewareDeps } from "../../http/authMidd
 import type { ClinicalAggregateType } from "./assertion-consumption-store.js";
 import { extractActor } from "./reviewer-routes.js";
 import type { PocketAdminService } from "./pocket-admin-service.js";
+import { registerPocketFeatureGate } from "./pocket-feature-flag.js";
 
 export interface PocketAdminRouteOptions {
   pocketAdminService: PocketAdminService;
   sessionService: AuthMiddlewareDeps["sessionService"];
   userStore: AuthMiddlewareDeps["userStore"];
+  avanaPocketEnabled?: boolean;
 }
 
 interface AdminAssertionsListQuery {
@@ -38,6 +40,8 @@ export const pocketAdminRoutes: FastifyPluginAsync<PocketAdminRouteOptions> = as
     reply.header("Cache-Control", "private, no-cache, no-store, must-revalidate");
     reply.header("Pragma", "no-cache");
   });
+
+  registerPocketFeatureGate(app, opts.avanaPocketEnabled);
 
   // GET /v1/pocket/admin/summary
   app.get(

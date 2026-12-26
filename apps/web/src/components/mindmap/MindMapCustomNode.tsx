@@ -57,6 +57,7 @@ export interface MindMapCustomNodeData {
   clusterId?: string;
   clusterName?: string;
   clusterColor?: string;
+  readOnly?: boolean;
 }
 
 export const MindMapCustomNode = memo(({ data }: { data: MindMapCustomNodeData }) => {
@@ -95,7 +96,7 @@ export const MindMapCustomNode = memo(({ data }: { data: MindMapCustomNodeData }
     };
   }, []);
 
-  const isToolbarVisible = isHovered || Boolean(data.isSelected);
+  const isToolbarVisible = !data.readOnly && (isHovered || Boolean(data.isSelected));
 
   const handleToggle = (e: React.MouseEvent) => {
     e.stopPropagation();
@@ -191,8 +192,10 @@ export const MindMapCustomNode = memo(({ data }: { data: MindMapCustomNodeData }
 
   // Smart hover & touch-responsive handles:
   // Hidden by default (opacity-0 scale-75), smoothly appear on box hover/proximity or selection.
-  const isHandlesVisible = isHovered || Boolean(data.isSelected);
-  const handleClasses = `w-2.5 h-2.5 !bg-teal-500 border-2 border-white dark:border-gray-900 rounded-full shadow-xs cursor-crosshair transition-all duration-150 ${
+  const isHandlesVisible = !data.readOnly && (isHovered || Boolean(data.isSelected));
+  const handleClasses = data.readOnly
+    ? "opacity-0 pointer-events-none scale-0"
+    : `w-2.5 h-2.5 !bg-teal-500 border-2 border-white dark:border-gray-900 rounded-full shadow-xs cursor-crosshair transition-all duration-150 ${
     isHandlesVisible
       ? "opacity-100 pointer-events-auto scale-100 hover:scale-125 hover:!bg-teal-600"
       : "opacity-0 pointer-events-none scale-75 group-hover:opacity-100 group-hover:pointer-events-auto group-hover:scale-100 hover:scale-125 hover:!bg-teal-600"
@@ -237,6 +240,7 @@ export const MindMapCustomNode = memo(({ data }: { data: MindMapCustomNodeData }
       } ${data.isSearchMatch ? "ring-2 ring-amber-500 ring-offset-2 animate-pulse" : ""}`}
     >
       {/* External Floating Toolbar */}
+      {!data.readOnly && (
       <div
         onMouseEnter={handleMouseEnter}
         onMouseLeave={handleMouseLeave}
@@ -277,6 +281,7 @@ export const MindMapCustomNode = memo(({ data }: { data: MindMapCustomNodeData }
           </>
         )}
       </div>
+      )}
 
       {/* 4-Directional Handles: Top, Right, Bottom, Left (Dual source & target for full flexibility and zero handle lookup errors) */}
       <Handle

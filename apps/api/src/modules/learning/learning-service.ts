@@ -244,7 +244,7 @@ export class LearningService {
       courseMembership?.role === "course_editor" ||
       courseMembership?.role === "content_worker";
     if (
-      course.isOfficial === true &&
+      (course.isOfficial === true || isSystemCourse) &&
       course.status !== "published" &&
       !isPrivilegedAdmin
     ) {

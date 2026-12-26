@@ -13,11 +13,13 @@ import { DomainError } from "@avana/domain";
 import type { AssertionVerificationService } from "./assertion-verification-service.js";
 import { makeAuthMiddleware, type AuthMiddlewareDeps } from "../../http/authMiddleware.js";
 import { extractActor } from "./reviewer-routes.js";
+import { registerPocketFeatureGate } from "./pocket-feature-flag.js";
 
 export interface AssertionVerificationRouteOptions {
   assertionVerificationService: AssertionVerificationService;
   sessionService: AuthMiddlewareDeps["sessionService"];
   userStore: AuthMiddlewareDeps["userStore"];
+  avanaPocketEnabled?: boolean;
 }
 
 interface AssertionParams {
@@ -62,6 +64,8 @@ export const pocketAssertionVerificationRoutes: FastifyPluginAsync<AssertionVeri
     reply.header("Cache-Control", "private, no-cache, no-store, must-revalidate");
     reply.header("Pragma", "no-cache");
   });
+
+  registerPocketFeatureGate(app, opts.avanaPocketEnabled);
 
   // ---------------------------------------------------------------------------
   // POST /v1/pocket/assertions/:id/verify

@@ -1476,8 +1476,12 @@ export class DrizzleQuizAttemptStore implements QuizAttemptStore {
     return rows.map((r) => toQuizAttemptRecord(r.attempt));
   }
 
-  async create(record: QuizAttemptRecord): Promise<QuizAttemptRecord> {
-    const [row] = await this.db
+  async create(
+    record: QuizAttemptRecord,
+    tx?: DbClient,
+  ): Promise<QuizAttemptRecord> {
+    const executor = tx ?? this.db;
+    const [row] = await executor
       .insert(quizAttempts)
       .values({
         id: record.id,

@@ -1,5 +1,5 @@
 {
-  "build_timestamp": "2026-12-09T12:24:41.230Z",
+  "build_timestamp": "2026-12-26T19:26:42.533Z",
   "migrations": [
     {
       "id": "0001_init",
@@ -904,6 +904,38 @@
       "dist_file": "0116_study_planner_rest_days.js",
       "source_sha256": "1f5dcbebd39c810deb979fc69759f30bce10794d00ecf43c74ea7146e6db39b4",
       "dist_sha256": "c107e0ac529c95684bc76e1082c1d908204271beba0b9e6bc3e15296648cb0da"
+    },
+    {
+      "id": "0117_protected_pack_licensing",
+      "sequence": 117,
+      "source_file": "0117_protected_pack_licensing.ts",
+      "dist_file": "0117_protected_pack_licensing.js",
+      "source_sha256": "c94c80c1f739d41e0f1a00ef0dd1d4113e29ae210110c4663f59d4702f1a0113",
+      "dist_sha256": "7cd23996fa46c8b76f5dbf519d94fac472f9544e4bbd06a16d8aa449e02ef810"
+    },
+    {
+      "id": "0118_protected_pack_license_generation",
+      "sequence": 118,
+      "source_file": "0118_protected_pack_license_generation.ts",
+      "dist_file": "0118_protected_pack_license_generation.js",
+      "source_sha256": "ab3a74f2f4ecd9e4f797572df08235fdc0839f35c45352834940b3c97d0d2a1d",
+      "dist_sha256": "14dbf32cfe8d9fbb9ae7f56f1ea3b7e31061661555a3b722035c9812ea01017b"
+    },
+    {
+      "id": "0119_protected_pack_ownership",
+      "sequence": 119,
+      "source_file": "0119_protected_pack_ownership.ts",
+      "dist_file": "0119_protected_pack_ownership.js",
+      "source_sha256": "6ea219c477c10d1ffa8c0df280134b9c3f3b20b5c013806a343cf3be9504d2f4",
+      "dist_sha256": "b3ab6e78606738cace75e185a1672044f5000d3a6f75a263f7004ffc551ba922"
+    },
+    {
+      "id": "0120_wallet_topup_cashback_promotions",
+      "sequence": 120,
+      "source_file": "0120_wallet_topup_cashback_promotions.ts",
+      "dist_file": "0120_wallet_topup_cashback_promotions.js",
+      "source_sha256": "da472c48ab71a3e0ec821de5d7ee9d1b3274fa2cc6a48a2ac846d74add9fcc34",
+      "dist_sha256": "0802c5ecf0b2b80aab21ea790d45263a7555d9394f3d5033aa5d074b32ae0e9b"
     }
   ]
 }

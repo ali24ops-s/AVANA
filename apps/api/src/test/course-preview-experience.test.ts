@@ -1,4 +1,4 @@
-import { describe, expect, it, beforeEach } from "vitest";
+import { describe, expect, it, beforeEach, vi } from "vitest";
 import { randomUUID } from "node:crypto";
 import { createApp } from "../server/createApp.js";
 import { loadApiConfig } from "../config.js";
@@ -944,5 +944,73 @@ describe("Pre-Purchase Course Preview & Free Access Experience", () => {
       },
     });
     expect(outsideAnswerRes.statusCode).toBe(400);
+  });
+
+  it("Regression: GET /courses/:id/learn avoids N+1 queries for 5 modules and 50 lessons while preserving preview access", async () => {
+    const app = await buildTestApp();
+    const instructor = await registerUser(app, "instructor50@avana.test", "دکتر رضایی");
+    const student = await registerUser(app, "student50@avana.test", "دانشجو کریمی");
+
+    const courseId = asCourseId(randomUUID());
+    await seedCourse({
+      id: courseId,
+      name: "شیمی دارویی پیشرفته",
+      description: "دوره ۵۰ درسی",
+      publicationStatus: "published",
+      createdBy: instructor.userId,
+    });
+
+    await seedProduct({
+      title: "دوره شیمی دارویی پیشرفته",
+      code: "course_med_chem_50",
+      price: 350000,
+      courseId,
+    });
+
+    // Seed 5 modules with 10 lessons each (50 lessons total)
+    for (let m = 1; m <= 5; m++) {
+      const modId = asModuleId(randomUUID());
+      await seedModule({ id: modId, courseId, title: `فصل ${m}`, sortOrder: m });
+      for (let l = 1; l <= 10; l++) {
+        await seedLesson({
+          id: asLessonId(randomUUID()),
+          moduleId: modId,
+          title: `درس ${m}-${l}`,
+          contentMarkdown: `# محتوای کامل درس ${m}-${l}`,
+          sortOrder: l,
+        });
+      }
+    }
+
+    const listByCourseSpy = vi.spyOn(moduleStore, "listByCourse");
+    const listByModulesSpy = vi.spyOn(lessonStore, "listByModules");
+    const findLessonByIdSpy = vi.spyOn(lessonStore, "findById");
+    const findModuleByIdSpy = vi.spyOn(moduleStore, "findById");
+
+    const learnRes = await app.inject({
+      method: "GET",
+      url: `/v1/courses/${courseId}/learn`,
+      cookies: student.cookies,
+    });
+
+    expect(learnRes.statusCode).toBe(200);
+    const body = JSON.parse(learnRes.body);
+    expect(body.modules).toHaveLength(5);
+    const allLessons = body.modules.flatMap((m: any) => m.lessons);
+    expect(allLessons).toHaveLength(50);
+
+    const previewLessons = allLessons.filter((l: any) => l.is_preview === true);
+    const lockedLessons = allLessons.filter((l: any) => l.locked === true);
+    expect(previewLessons).toHaveLength(1);
+    expect(previewLessons[0].locked).toBe(false);
+    expect(previewLessons[0].access_reason).toBe("free_preview");
+    expect(lockedLessons).toHaveLength(49);
+    expect(lockedLessons.every((l: any) => l.access_reason === "locked")).toBe(true);
+
+    // Query counts must remain O(1) and never scale with the 50 lessons
+    expect(listByCourseSpy.mock.calls.length).toBeLessThanOrEqual(2);
+    expect(listByModulesSpy.mock.calls.length).toBeLessThanOrEqual(2);
+    expect(findLessonByIdSpy).toHaveBeenCalledTimes(0);
+    expect(findModuleByIdSpy).toHaveBeenCalledTimes(0);
   });
 });

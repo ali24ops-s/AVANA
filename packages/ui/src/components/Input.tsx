@@ -46,11 +46,11 @@ export const Input = React.forwardRef<HTMLInputElement, InputProps>(
             id={inputId}
             disabled={disabled}
             dir={dir}
-            className={`w-full min-w-0 py-2.5 px-3.5 bg-[var(--color-surface)] border ${
+            className={`w-full min-w-0 min-h-[44px] sm:min-h-0 py-2.5 px-3.5 bg-[var(--color-surface)] border ${
               error
                 ? "border-[#b84c4c] focus:ring-[#b84c4c]/20 text-[var(--color-text)]"
                 : "border-[var(--color-border)] focus:border-[#008080] focus:ring-[#008080]/15"
-            } rounded-[10px] text-xs sm:text-sm text-[var(--color-text)] placeholder:text-[var(--color-text-muted)] focus:outline-none focus:ring-3 transition-all disabled:opacity-50 disabled:cursor-not-allowed ${
+            } rounded-[10px] text-base sm:text-sm text-[var(--color-text)] placeholder:text-[var(--color-text-muted)] focus:outline-none focus:ring-3 transition-all disabled:opacity-50 disabled:cursor-not-allowed ${
               startIcon ? "ps-10" : ""
             } ${endIcon ? "pe-10" : ""} ${className}`}
             {...props}
@@ -94,11 +94,11 @@ export const Textarea = React.forwardRef<HTMLTextAreaElement, TextareaProps>(
           ref={ref}
           id={textareaId}
           disabled={disabled}
-          className={`w-full min-w-0 py-2.5 px-3.5 bg-[var(--color-surface)] border ${
+          className={`w-full min-w-0 min-h-[44px] sm:min-h-0 py-2.5 px-3.5 bg-[var(--color-surface)] border ${
             error
               ? "border-[#b84c4c] focus:ring-[#b84c4c]/20"
               : "border-[var(--color-border)] focus:border-[#008080] focus:ring-[#008080]/15"
-          } rounded-[10px] text-xs sm:text-sm text-[var(--color-text)] placeholder:text-[var(--color-text-muted)] focus:outline-none focus:ring-3 transition-all resize-y disabled:opacity-50 disabled:cursor-not-allowed ${className}`}
+          } rounded-[10px] text-base sm:text-sm text-[var(--color-text)] placeholder:text-[var(--color-text-muted)] focus:outline-none focus:ring-3 transition-all resize-y disabled:opacity-50 disabled:cursor-not-allowed ${className}`}
           {...props}
         />
         {error && <span className="text-xs font-medium text-red-500">{error}</span>}

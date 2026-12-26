@@ -10,11 +10,13 @@ vi.mock("../../../hooks/useWallet.js", () => ({
   useMyWallet: vi.fn(),
   useMyWalletTransactions: vi.fn(),
   useMyWalletTopups: vi.fn(),
+  useTopupCashbackPreview: vi.fn(),
 }));
 
 type MockWalletReturn = ReturnType<typeof useWalletHooks.useMyWallet>;
 type MockTransactionsReturn = ReturnType<typeof useWalletHooks.useMyWalletTransactions>;
 type MockTopupsReturn = ReturnType<typeof useWalletHooks.useMyWalletTopups>;
+type MockCashbackPreviewReturn = ReturnType<typeof useWalletHooks.useTopupCashbackPreview>;
 
 function renderWithProviders(ui: React.ReactElement) {
   const queryClient = new QueryClient({
@@ -37,6 +39,20 @@ describe("UserWalletPage", () => {
       error: null,
       refetch: vi.fn(),
     } as unknown as MockTopupsReturn);
+    vi.mocked(useWalletHooks.useTopupCashbackPreview).mockReturnValue({
+      data: {
+        eligible: false,
+        original_amount: 100_000,
+        eligible_amount: 0,
+        cashback_amount: 0,
+        total_credit_amount: 100_000,
+        campaign: null,
+      },
+      isLoading: false,
+      isError: false,
+      error: null,
+      refetch: vi.fn(),
+    } as unknown as MockCashbackPreviewReturn);
   });
 
   it("1. Wallet page renders current balance in Tomans and does not display Credit or conversion notes", () => {
@@ -471,6 +487,83 @@ describe("UserWalletPage", () => {
     expect(screen.getByText("+۵۰٬۰۰۰ تومان")).toBeDefined();
     expect(screen.getByText("+۲۵٬۰۰۰ تومان")).toBeDefined();
     expect(screen.queryByText(/Credit/i)).toBeNull();
+  });
+
+  it("11. Displays cashback preview breakdown in top-up modal and distinct promotion_cashback ledger row", () => {
+    vi.mocked(useWalletHooks.useMyWallet).mockReturnValue({
+      data: {
+        balance: 120_000,
+        currency: "toman",
+        formatted_balance: "۱۲۰٬۰۰۰ تومان",
+      },
+      isLoading: false,
+      isError: false,
+      error: null,
+      refetch: vi.fn(),
+    } as unknown as MockWalletReturn);
+
+    vi.mocked(useWalletHooks.useMyWalletTransactions).mockReturnValue({
+      data: {
+        transactions: [
+          {
+            id: "tx-cb-1",
+            type: "credit",
+            amount: 20_000,
+            balance_before: 100_000,
+            balance_after: 120_000,
+            source: "promotion_cashback",
+            reference_type: "promotion",
+            reference_id: "promo-123456",
+            created_at: new Date().toISOString(),
+          },
+        ],
+        total: 1,
+      },
+      isLoading: false,
+      isError: false,
+      error: null,
+      refetch: vi.fn(),
+    } as unknown as MockTransactionsReturn);
+
+    vi.mocked(useWalletHooks.useTopupCashbackPreview).mockReturnValue({
+      data: {
+        eligible: true,
+        original_amount: 100_000,
+        eligible_amount: 100_000,
+        cashback_amount: 20_000,
+        total_credit_amount: 120_000,
+        campaign: {
+          id: "promo-1",
+          name: "کمپین کش‌بک بهاری",
+          description: null,
+          benefit_type: "percentage_cashback",
+          benefit_value: 20,
+          min_amount: 50_000,
+          max_eligible_amount: 500_000,
+          per_tx_cap: 100_000,
+          per_user_cashback_limit: 200_000,
+          remaining_user_cashback: 200_000,
+          ends_at: null,
+        },
+      },
+      isLoading: false,
+      isError: false,
+      error: null,
+      refetch: vi.fn(),
+    } as unknown as MockCashbackPreviewReturn);
+
+    renderWithProviders(<UserWalletPage />);
+
+    // Ledger row uses dedicated title & reference label
+    expect(screen.getByText("اعتبار هدیه (کش‌بک شارژ)")).toBeDefined();
+    expect(screen.getByText(/کمپین تشویقی:/)).toBeDefined();
+
+    // Open top-up modal and verify transparent breakdown
+    fireEvent.click(screen.getByText("افزایش موجودی"));
+    expect(screen.getByText(/با این شارژ، ۲۰٪ اعتبار هدیه دریافت می‌کنید!/)).toBeDefined();
+    expect(screen.getByText("مبلغ پرداختی")).toBeDefined();
+    expect(screen.getByText("اعتبار هدیه (کش‌بک)")).toBeDefined();
+    expect(screen.getByText("مجموع اعتبار دریافتی")).toBeDefined();
   });
 });
 

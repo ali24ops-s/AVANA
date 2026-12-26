@@ -49,3 +49,18 @@ export function useMyWalletTopups() {
     staleTime: 15_000,
   });
 }
+
+/**
+ * Server-authoritative preview of active wallet top-up cashback campaign
+ * for the selected top-up amount.
+ */
+export function useTopupCashbackPreview(amount: number, enabled = true) {
+  const api = getWalletApi();
+  const cleanAmount = Math.max(0, Math.round(amount || 0));
+  return useQuery({
+    queryKey: ["wallet-topup-cashback-preview", cleanAmount],
+    queryFn: () => api.getTopupCashbackPreview(cleanAmount),
+    enabled: enabled && cleanAmount >= 10_000,
+    staleTime: 30_000,
+  });
+}

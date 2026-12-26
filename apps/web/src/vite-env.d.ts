@@ -8,6 +8,7 @@ interface ImportMetaEnv {
   readonly VITE_API_URL?: string;
   readonly VITE_FEATURE_FILES?: string;
   readonly VITE_FEATURE_CONTENT_GENERATION?: string;
+  readonly VITE_FEATURE_AVANA_POCKET?: string;
   readonly VITE_WORKER_MODE?: string;
 }
 

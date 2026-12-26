@@ -1047,25 +1047,53 @@ export class GeminiModelGateway implements ModelGateway {
     );
     const lower = `${httpErr.body} ${httpErr.geminiStatus || ""} ${httpErr.geminiMessage || ""}`.toLowerCase();
 
-    if (httpErr.status === 500 || httpErr.status === 502 || httpErr.status === 503 || httpErr.status === 504) {
+    // Preserve technical details in server logs; never expose raw upstream text to UI.
+    process.stderr.write(
+      `[gemini-gateway] classified error status=${httpErr.status} geminiStatus=${httpErr.geminiStatus ?? "unknown"} details=${errorDetails}\n`,
+    );
+
+    if (httpErr.status === 503) {
+      throw new DomainError(
+        "AI_SERVICE_TEMPORARILY_UNAVAILABLE",
+        "سرویس هوش مصنوعی موقتاً در دسترس نیست.",
+        { provider: "gemini", httpStatus: 503, reason: "high_demand" },
+      );
+    }
+    if (httpErr.status === 504) {
+      throw new DomainError(
+        "timeout",
+        "مهلت زمانی پاسخ‌دهی سرویس هوش مصنوعی به پایان رسید.",
+        { provider: "gemini", httpStatus: 504, reason: "gateway_timeout" },
+      );
+    }
+    if (httpErr.status === 502) {
       throw new DomainError(
         "service_unavailable",
-        `Gemini API service unavailable (HTTP ${httpErr.status}): ${errorDetails}`,
-        { provider: "gemini", httpStatus: httpErr.status, reason: "server_error" },
+        "ارتباط با سرویس هوش مصنوعی موقتاً برقرار نشد.",
+        { provider: "gemini", httpStatus: 502, reason: "bad_gateway" },
+      );
+    }
+    if (httpErr.status === 500) {
+      throw new DomainError(
+        "service_unavailable",
+        "سرویس هوش مصنوعی موقتاً با خطای داخلی مواجه شد.",
+        { provider: "gemini", httpStatus: 500, reason: "upstream_internal_error" },
       );
     }
     if (httpErr.status === 429) {
       const isDailyQuota = lower.includes("generaterequestsperday") || lower.includes("daily quota");
       throw new DomainError(
         "rate_limit_exceeded",
-        `Gemini API ${isDailyQuota ? "daily quota exhausted" : "rate limit exceeded"}: ${errorDetails}`,
+        isDailyQuota
+          ? "سهمیه روزانه سرویس هوش مصنوعی تکمیل شده است."
+          : "تعداد درخواست‌ها به سرویس هوش مصنوعی موقتاً به سقف مجاز رسیده است.",
         { provider: "gemini", httpStatus: 429, reason: isDailyQuota ? "quota_exhausted" : "rate_limited" },
       );
     }
     if (httpErr.status === 401) {
       throw new DomainError(
         "unauthorized",
-        `Gemini API authentication failed: ${errorDetails}`,
+        "خطا در احراز هویت سرویس هوش مصنوعی.",
         { provider: "gemini", httpStatus: 401, reason: "api_key_invalid" },
       );
     }
@@ -1081,7 +1109,7 @@ export class GeminiModelGateway implements ModelGateway {
       ) {
         throw new DomainError(
           "service_unavailable",
-          `Gemini model unavailable (HTTP 403): ${errorDetails}`,
+          "مدل هوش مصنوعی در حال حاضر در دسترس نیست.",
           { provider: "gemini", httpStatus: 403, reason: "model_unavailable" },
         );
       }
@@ -1092,21 +1120,23 @@ export class GeminiModelGateway implements ModelGateway {
         lower.includes("resource_exhausted");
       throw new DomainError(
         isQuota ? "rate_limit_exceeded" : "forbidden",
-        `Gemini API ${isQuota ? "quota exhausted" : "permission denied"}: ${errorDetails}`,
+        isQuota
+          ? "سهمیه سرویس هوش مصنوعی تکمیل شده است."
+          : "دسترسی به سرویس هوش مصنوعی مجاز نیست.",
         { provider: "gemini", httpStatus: 403, reason: isQuota ? "quota_exhausted" : "forbidden" },
       );
     }
     if (httpErr.status === 404) {
       throw new DomainError(
         "not_found",
-        `Gemini API endpoint or model not found: ${errorDetails}`,
+        "مدل یا مسیر سرویس هوش مصنوعی یافت نشد.",
         { provider: "gemini", httpStatus: 404, reason: "not_found" },
       );
     }
 
     throw new DomainError(
       "unprocessable",
-      `Gemini API request failed: ${errorDetails}`,
+      "درخواست ارسالی به سرویس هوش مصنوعی معتبر نیست.",
       { provider: "gemini", httpStatus: httpErr.status, reason: "unprocessable" },
     );
   }
@@ -1579,10 +1609,32 @@ export class GeminiModelGateway implements ModelGateway {
           continue;
         }
 
+        // If model capacity is exhausted (HTTP 503) after bounded retries and a fallback model exists,
+        // move down the routing chain before surfacing AI_SERVICE_TEMPORARILY_UNAVAILABLE.
+        if (hasNextModel && httpErr.status === 503) {
+          this.logRequestEvent({
+            event: "failover",
+            slotId: slot.id,
+            model: activeModel,
+            attempt: attempt + 1,
+            maxAttempts: maxTotalAttempts,
+            status: httpErr.status,
+            geminiCode: httpErr.geminiCode,
+            geminiStatus: httpErr.geminiStatus,
+            geminiMessage: httpErr.geminiMessage || httpErr.statusText,
+            durationMs,
+            decision: `Model ${activeModel} capacity exhausted (HTTP 503) after retries. Falling back to next model`,
+            req,
+          });
+          shouldTryNextModel = true;
+          break;
+        }
+
         // All retries exhausted
         this.logRequestEvent({
           event: "error",
           slotId: slot.id,
+          model: activeModel,
           attempt: attempt + 1,
           maxAttempts: maxTotalAttempts,
           status: httpErr.status,
@@ -2074,6 +2126,25 @@ export class GeminiModelGateway implements ModelGateway {
                 });
                 await this.sleepFn(delayMs);
                 continue;
+              }
+
+              if (hasNextModel && err.status === 503) {
+                this.logRequestEvent({
+                  event: "failover",
+                  slotId: slot.id,
+                  model: activeModel,
+                  attempt: attempt + 1,
+                  maxAttempts: maxTotalAttempts,
+                  status: err.status,
+                  geminiCode: err.geminiCode,
+                  geminiStatus: err.geminiStatus,
+                  geminiMessage: err.geminiMessage || err.statusText,
+                  durationMs,
+                  decision: `Audio model ${activeModel} capacity exhausted (HTTP 503) after retries. Falling back to next model`,
+                  req: syntheticReq,
+                });
+                shouldTryNextModel = true;
+                break;
               }
 
               this.throwClassifiedError(err);

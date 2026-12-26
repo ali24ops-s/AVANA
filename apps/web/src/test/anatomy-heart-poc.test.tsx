@@ -19,7 +19,9 @@ describe("Anatomy & Visual Content POC Test Suite", () => {
     it("renders the diagram header, caption, and academic disclaimer without emojis", () => {
       const { container } = render(<HeartAnatomyDiagram />);
 
-      expect(screen.getByText("مقطع تاجی قدامی قلب (Coronal Section)")).toBeInTheDocument();
+      expect(
+        screen.getByRole("heading", { name: "مقطع تاجی قدامی قلب (Coronal Section)" }),
+      ).toBeInTheDocument();
       expect(
         screen.getByText(/شکل ۱-۱: مقطع تاجی قدامی قلب انسان/),
       ).toBeInTheDocument();

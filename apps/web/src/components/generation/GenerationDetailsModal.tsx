@@ -27,6 +27,7 @@ import {
   toPersianDigits,
 } from "@avana/domain";
 import type { ActiveGenerationItem } from "../../lib/api/generation.js";
+import { resolveUserFriendlyError, DEFAULT_PERSIAN_MESSAGES } from "../../lib/api/error-mapper.js";
 
 export interface GenerationDetailsModalProps {
   isOpen: boolean;
@@ -56,30 +57,21 @@ const STAGE_META: Record<
   completed: { label: CANONICAL_STAGE_LABELS_FA.completed, icon: CheckCircle2 },
 };
 
-function sanitizeErrorMessage(rawError?: string | null): string {
+function resolveGenerationError(rawError?: string | null) {
   if (!rawError) {
-    return "خطای ناشناخته در پردازش تولید محتوا.";
+    return {
+      userTitle: "علت توقف تولید:",
+      userMessage: "خطای ناشناخته در پردازش تولید محتوا.",
+    };
   }
-  const lower = rawError.toLowerCase();
-  if (
-    lower.includes("quota") ||
-    lower.includes("rate_limit") ||
-    lower.includes("resource_exhausted") ||
-    lower.includes("سهمیه")
-  ) {
-    return "سهمیه سرویس هوش مصنوعی در حال حاضر به پایان رسیده است. لطفاً کمی بعد دوباره تلاش کنید.";
-  }
-  if (
-    lower.includes("fetch failed") ||
-    lower.includes("econnrefused") ||
-    lower.includes("timeout") ||
-    lower.includes("network")
-  ) {
-    return "خطا در برقراری ارتباط با سرویس هوش مصنوعی. لطفاً اتصال اینترنت را بررسی کنید.";
-  }
-  // Strip any stack traces or file paths
-  const firstLine = rawError.split("\n")[0] || rawError;
-  return firstLine.replace(/at\s+.*\(.*:[0-9]+:[0-9]+\)/gi, "").trim() || "خطا در فرآیند تولید هوشمند محتوا.";
+  const resolved = resolveUserFriendlyError(rawError, {
+    scope: "generation",
+    hasVerifiedSavedContent: true,
+  });
+  return {
+    userTitle: resolved.userTitle || "علت توقف تولید:",
+    userMessage: resolved.userMessage,
+  };
 }
 
 function formatLastActivity(isoString?: string | null): string {
@@ -115,6 +107,7 @@ export function GenerationDetailsModal({
   const [internalSelectedId, setInternalSelectedId] = useState<string | null>(null);
   const [confirmingAction, setConfirmingAction] = useState<"stop" | "delete" | null>(null);
   const [isProcessingAction, setIsProcessingAction] = useState(false);
+  const [isRetrying, setIsRetrying] = useState(false);
 
   if (!isOpen || items.length === 0) return null;
 
@@ -496,29 +489,40 @@ export function GenerationDetailsModal({
           )}
 
           {/* Error Message Details (if failed) */}
-          {isFailed && (
-            <div className="p-4 rounded-2xl bg-rose-500/10 border border-rose-500/30 text-rose-700 dark:text-rose-300 text-xs space-y-2">
-              <div className="flex items-center gap-2 font-bold text-rose-800 dark:text-rose-200">
-                <AlertCircle className="w-4 h-4 text-rose-600 dark:text-rose-400" />
-                <span>علت توقف تولید:</span>
-              </div>
-              <p className="text-[var(--color-text)] leading-relaxed">
-                {sanitizeErrorMessage(currentItem.error)}
-              </p>
-              {onRetry && (
-                <div className="pt-2 flex justify-end">
-                  <button
-                    type="button"
-                    onClick={() => onRetry(currentItem.documentId, currentItem.courseId, currentItem.organizationId)}
-                    className="px-4 py-2 rounded-xl bg-rose-600 hover:bg-rose-700 text-white text-xs font-bold flex items-center gap-1.5 transition-colors shadow-sm"
-                  >
-                    <RefreshCw className="w-3.5 h-3.5" />
-                    <span>تلاش مجدد تولید</span>
-                  </button>
+          {isFailed && (() => {
+            const errInfo = resolveGenerationError(currentItem.error);
+            return (
+              <div className="p-4 rounded-2xl bg-rose-500/10 border border-rose-500/30 text-rose-700 dark:text-rose-300 text-xs space-y-2">
+                <div className="flex items-center gap-2 font-bold text-rose-800 dark:text-rose-200">
+                  <AlertCircle className="w-4 h-4 text-rose-600 dark:text-rose-400" />
+                  <span>{errInfo.userTitle}</span>
                 </div>
-              )}
-            </div>
-          )}
+                <p className="text-[var(--color-text)] leading-relaxed">
+                  {errInfo.userMessage}
+                </p>
+                {onRetry && (
+                  <div className="pt-2 flex justify-end">
+                    <button
+                      type="button"
+                      disabled={isRetrying}
+                      onClick={async () => {
+                        setIsRetrying(true);
+                        try {
+                          await onRetry(currentItem.documentId, currentItem.courseId, currentItem.organizationId);
+                        } finally {
+                          setIsRetrying(false);
+                        }
+                      }}
+                      className="px-4 py-2 rounded-xl bg-rose-600 hover:bg-rose-700 disabled:opacity-60 text-white text-xs font-bold flex items-center gap-1.5 transition-colors shadow-sm"
+                    >
+                      <RefreshCw className={`w-3.5 h-3.5 ${isRetrying ? "animate-spin" : ""}`} />
+                      <span>{DEFAULT_PERSIAN_MESSAGES.ai_retry_label}</span>
+                    </button>
+                  </div>
+                )}
+              </div>
+            );
+          })()}
 
           {/* Canonical Stage Timeline */}
           <div className="space-y-3">

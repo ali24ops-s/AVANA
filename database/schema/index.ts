@@ -2585,6 +2585,11 @@ export const promotions = pgTable(
     benefitValue: integer("benefit_value").notNull(),
     maxDiscountAmount: integer("max_discount_amount"),
     minOrderAmount: integer("min_order_amount"),
+    maxEligibleAmount: integer("max_eligible_amount"),
+    perUserCashbackLimit: integer("per_user_cashback_limit"),
+    totalCashbackBudget: integer("total_cashback_budget"),
+    triggerType: varchar("trigger_type", { length: 20 }).notNull().default("coupon"),
+    priority: integer("priority").notNull().default(0),
     totalUsageLimit: integer("total_usage_limit"),
     perUserUsageLimit: integer("per_user_usage_limit"),
     active: boolean("active").notNull().default(true),
@@ -2690,9 +2695,9 @@ export const promotionRedemptions = pgTable(
     promotionId: uuid("promotion_id")
       .notNull()
       .references(() => promotions.id, { onDelete: "cascade" }),
-    codeId: uuid("code_id")
-      .notNull()
-      .references(() => promotionCodes.id, { onDelete: "cascade" }),
+    codeId: uuid("code_id").references(() => promotionCodes.id, {
+      onDelete: "cascade",
+    }),
     userId: uuid("user_id")
       .notNull()
       .references(() => users.id, { onDelete: "cascade" }),
@@ -6120,3 +6125,155 @@ export type StudioExamGeneratedQuestionDbRecord =
   typeof studioExamGeneratedQuestions.$inferSelect;
 export type NewStudioExamGeneratedQuestionDbRecord =
   typeof studioExamGeneratedQuestions.$inferInsert;
+
+// ---------------------------------------------------------------------------
+// AVANA Protected Pack Licensing & Device Binding (Migrations 0117-0119)
+// ---------------------------------------------------------------------------
+
+export const protectedPackLicenses = pgTable(
+  "protected_pack_licenses",
+  {
+    id: uuid("id").defaultRandom().primaryKey(),
+    organizationId: uuid("organization_id")
+      .notNull()
+      .references(() => organizations.id, { onDelete: "restrict" }),
+    documentId: uuid("document_id")
+      .notNull()
+      .references(() => documents.id, { onDelete: "restrict" }),
+    courseId: uuid("course_id").references(() => courses.id, {
+      onDelete: "set null",
+    }),
+    ownerUserId: uuid("owner_user_id").references(() => users.id, {
+      onDelete: "restrict",
+    }),
+    claimMode: varchar("claim_mode", { length: 24 })
+      .notNull()
+      .default("assigned"),
+    claimedAt: timestamp("claimed_at", { withTimezone: true }),
+    packSchemaVersion: integer("pack_schema_version").notNull().default(1),
+    encryptedClaimVerifier: text("encrypted_claim_verifier"),
+    verifierIv: varchar("verifier_iv", { length: 64 }),
+    verifierAuthTag: varchar("verifier_auth_tag", { length: 64 }),
+    packId: varchar("pack_id", { length: 255 }).notNull(),
+    status: varchar("status", { length: 32 }).notNull().default("active"),
+    encryptedServerShare: text("encrypted_server_share").notNull(),
+    shareIv: varchar("share_iv", { length: 64 }).notNull(),
+    shareAuthTag: varchar("share_auth_tag", { length: 64 }).notNull(),
+    licenseGeneration: integer("license_generation").notNull().default(1),
+    transferCount: integer("transfer_count").notNull().default(0),
+    failedActivationAttempts: integer("failed_activation_attempts")
+      .notNull()
+      .default(0),
+    lockedUntil: timestamp("locked_until", { withTimezone: true }),
+    createdAt: timestamp("created_at", { withTimezone: true })
+      .defaultNow()
+      .notNull(),
+    revokedAt: timestamp("revoked_at", { withTimezone: true }),
+    revokedBy: uuid("revoked_by").references(() => users.id, {
+      onDelete: "set null",
+    }),
+    revocationReason: text("revocation_reason"),
+  },
+  (table) => ({
+    orgDocIdx: index("idx_protected_pack_licenses_org_doc").on(
+      table.organizationId,
+      table.documentId,
+    ),
+    ownerIdx: index("idx_protected_pack_licenses_owner").on(
+      table.ownerUserId,
+    ),
+    packIdIdx: index("idx_protected_pack_licenses_pack_id").on(table.packId),
+    statusIdx: index("idx_protected_pack_licenses_status").on(table.status),
+    unclaimedIdx: index("idx_protected_pack_licenses_unclaimed")
+      .on(table.id)
+      .where(
+        sql`${table.claimMode} = 'first_claim' AND ${table.ownerUserId} IS NULL`,
+      ),
+  }),
+);
+
+export const protectedPackDevices = pgTable(
+  "protected_pack_devices",
+  {
+    id: uuid("id").defaultRandom().primaryKey(),
+    licenseId: uuid("license_id")
+      .notNull()
+      .references(() => protectedPackLicenses.id, { onDelete: "restrict" }),
+    publicKeySign: text("public_key_sign").notNull(),
+    publicKeyWrap: text("public_key_wrap").notNull(),
+    deviceLabel: varchar("device_label", { length: 255 }),
+    status: varchar("status", { length: 32 }).notNull().default("active"),
+    activatedAt: timestamp("activated_at", { withTimezone: true })
+      .defaultNow()
+      .notNull(),
+    lastVerifiedAt: timestamp("last_verified_at", { withTimezone: true })
+      .defaultNow()
+      .notNull(),
+    revokedAt: timestamp("revoked_at", { withTimezone: true }),
+    revokedBy: uuid("revoked_by").references(() => users.id, {
+      onDelete: "set null",
+    }),
+  },
+  (table) => ({
+    oneActiveDevicePerLicenseIdx: uniqueIndex(
+      "idx_protected_pack_devices_one_active",
+    )
+      .on(table.licenseId)
+      .where(sql`${table.status} = 'active'`),
+    licenseIdx: index("idx_protected_pack_devices_license").on(table.licenseId),
+    pubSignIdx: index("idx_protected_pack_devices_pub_sign").on(
+      table.publicKeySign,
+    ),
+  }),
+);
+
+export const protectedPackActivationEvents = pgTable(
+  "protected_pack_activation_events",
+  {
+    id: uuid("id").defaultRandom().primaryKey(),
+    licenseId: uuid("license_id")
+      .notNull()
+      .references(() => protectedPackLicenses.id, { onDelete: "restrict" }),
+    deviceId: uuid("device_id").references(() => protectedPackDevices.id, {
+      onDelete: "set null",
+    }),
+    actorUserId: uuid("actor_user_id").references(() => users.id, {
+      onDelete: "set null",
+    }),
+    eventType: varchar("event_type", { length: 48 }).notNull(),
+    ipAddress: varchar("ip_address", { length: 64 }),
+    userAgent: text("user_agent"),
+    metadata: jsonb("metadata")
+      .$type<Record<string, unknown>>()
+      .notNull()
+      .default({}),
+    createdAt: timestamp("created_at", { withTimezone: true })
+      .defaultNow()
+      .notNull(),
+  },
+  (table) => ({
+    licenseTimeIdx: index("idx_protected_pack_events_license_time").on(
+      table.licenseId,
+      table.createdAt,
+      table.id,
+    ),
+    deviceIdx: index("idx_protected_pack_events_device")
+      .on(table.deviceId)
+      .where(sql`${table.deviceId} IS NOT NULL`),
+  }),
+);
+
+export type ProtectedPackLicenseRecord =
+  typeof protectedPackLicenses.$inferSelect;
+export type NewProtectedPackLicenseRecord =
+  typeof protectedPackLicenses.$inferInsert;
+
+export type ProtectedPackDeviceRecord =
+  typeof protectedPackDevices.$inferSelect;
+export type NewProtectedPackDeviceRecord =
+  typeof protectedPackDevices.$inferInsert;
+
+export type ProtectedPackActivationEventRecord =
+  typeof protectedPackActivationEvents.$inferSelect;
+export type NewProtectedPackActivationEventRecord =
+  typeof protectedPackActivationEvents.$inferInsert;

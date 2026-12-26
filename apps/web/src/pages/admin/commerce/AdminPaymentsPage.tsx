@@ -150,21 +150,21 @@ export function AdminPaymentsPage() {
       <AdminCommerceNavigation />
 
       {/* Filter and Search Bar */}
-      <div className="border border-[var(--color-border)] rounded-2xl p-4 bg-[var(--color-surface)] shadow-sm flex flex-col sm:flex-row items-center justify-between gap-4">
-        <form onSubmit={handleSearchSubmit} className="relative w-full sm:w-80 flex items-center">
+      <div className="border border-[var(--color-border)] rounded-2xl p-4 bg-[var(--color-surface)] shadow-sm flex flex-col lg:flex-row items-stretch lg:items-center justify-between gap-4">
+        <form onSubmit={handleSearchSubmit} className="relative w-full lg:w-80 min-w-0 flex items-center">
           <input
             type="text"
             placeholder="جستجو با شماره پیگیری، نام، ایمیل..."
             value={search}
             onChange={(e) => setSearch(e.target.value)}
-            className="w-full bg-[var(--color-surface-warm)] border border-[var(--color-border)] rounded-xl ps-10 pe-4 py-2.5 text-sm text-[var(--color-text)] placeholder:text-[var(--color-text-muted)] focus:outline-none focus:border-[var(--color-primary-default)]"
+            className="w-full min-w-0 bg-[var(--color-surface-warm)] border border-[var(--color-border)] rounded-xl ps-10 pe-4 py-2.5 text-base md:text-sm text-[var(--color-text)] placeholder:text-[var(--color-text-muted)] focus:outline-none focus:border-[var(--color-primary-default)]"
           />
           <Search className="w-4 h-4 text-[var(--color-text-muted)] absolute start-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
         </form>
 
-        <div className="flex flex-wrap items-center gap-3 w-full sm:w-auto">
+        <div className="grid grid-cols-1 sm:grid-cols-2 lg:flex lg:flex-wrap items-center gap-3 w-full lg:w-auto min-w-0">
           {/* Status Filter */}
-          <div className="flex items-center gap-2">
+          <div className="flex items-center gap-2 w-full lg:w-auto min-w-0">
             <Filter className="w-4 h-4 text-[var(--color-text-muted)] shrink-0" />
             <select
               value={statusFilter}
@@ -172,7 +172,7 @@ export function AdminPaymentsPage() {
                 setStatusFilter(e.target.value);
                 setPage(1);
               }}
-              className="bg-[var(--color-surface-warm)] border border-[var(--color-border)] rounded-xl ps-3 pe-8 py-2 text-sm text-[var(--color-text)] focus:outline-none focus:border-[var(--color-primary-default)] cursor-pointer"
+              className="w-full lg:w-auto min-w-0 max-w-full bg-[var(--color-surface-warm)] border border-[var(--color-border)] rounded-xl ps-3 pe-8 py-2 text-base md:text-sm text-[var(--color-text)] focus:outline-none focus:border-[var(--color-primary-default)] cursor-pointer"
             >
               <option value="all">همه وضعیت‌ها</option>
               <option value="pending_admin_review">⚡ در انتظار بررسی ادمین (کارت‌به‌کارت)</option>
@@ -186,18 +186,19 @@ export function AdminPaymentsPage() {
           </div>
 
           {/* Gateway Filter */}
-          <div className="flex items-center gap-2">
+          <div className="flex items-center gap-2 w-full lg:w-auto min-w-0">
             <select
               value={gatewayFilter}
               onChange={(e) => {
                 setGatewayFilter(e.target.value);
                 setPage(1);
               }}
-              className="bg-[var(--color-surface-warm)] border border-[var(--color-border)] rounded-xl ps-3 pe-8 py-2 text-sm text-[var(--color-text)] focus:outline-none focus:border-[var(--color-primary-default)] cursor-pointer"
+              className="w-full lg:w-auto min-w-0 max-w-full bg-[var(--color-surface-warm)] border border-[var(--color-border)] rounded-xl ps-3 pe-8 py-2 text-base md:text-sm text-[var(--color-text)] focus:outline-none focus:border-[var(--color-primary-default)] cursor-pointer"
             >
               <option value="all">همه درگاه‌ها و روش‌ها</option>
               <option value="card_to_card">⚡ کارت‌به‌کارت (Card-to-Card)</option>
               <option value="zarinpal">زرین‌پال (ZarinPal)</option>
+              <option value="coupon_free">رایگان (کوپن ۱۰۰٪)</option>
               <option value="mock">درگاه آزمایشی (Mock)</option>
             </select>
           </div>
@@ -268,7 +269,11 @@ export function AdminPaymentsPage() {
                     </span>
                   ) : (
                     <span className="px-2 py-0.5 rounded-md text-[11px] font-medium bg-[var(--color-surface-warm)] text-[var(--color-text-muted)] border border-[var(--color-border)]">
-                      {p.gateway === "zarinpal" ? "زرین‌پال" : p.gateway}
+                      {p.gateway === "zarinpal"
+                        ? "زرین‌پال"
+                        : p.gateway === "coupon_free"
+                        ? "رایگان (کوپن ۱۰۰٪)"
+                        : p.gateway}
                     </span>
                   )}
                 </td>
@@ -470,7 +475,7 @@ export function AdminPaymentsPage() {
                   value={rejectionReason}
                   onChange={(e) => setRejectionReason(e.target.value)}
                   placeholder="مثال: فیش واریزی نامعتبر است / مبلغ واریز نشده است..."
-                  className="w-full bg-[var(--color-surface-warm)] border border-[var(--color-border)] rounded-xl p-3 text-xs text-[var(--color-text)] placeholder-[var(--color-text-muted)] focus:outline-none focus:border-rose-500"
+                  className="w-full bg-[var(--color-surface-warm)] border border-[var(--color-border)] rounded-xl p-3 text-base md:text-xs text-[var(--color-text)] placeholder-[var(--color-text-muted)] focus:outline-none focus:border-rose-500"
                 />
               </div>
 
@@ -543,10 +548,113 @@ export function AdminPaymentsPage() {
                 <span className="font-bold text-[var(--color-primary-default)]">{inspectingPayment.productTitle}</span>
               </div>
               <div>
-                <span className="text-[var(--color-text-muted)]">مبلغ: </span>
+                <span className="text-[var(--color-text-muted)]">مبلغ نهایی: </span>
                 <span className="font-black text-[var(--color-primary-default)]">{formatToman(inspectingPayment.amount)}</span>
               </div>
             </div>
+
+            {/* Pricing Breakdown & Receipt Amount Verification */}
+            {(() => {
+              const validation = inspectingPayment.initialValidationResult as {
+                pricing?: {
+                  originalAmount?: number;
+                  discountAmount?: number;
+                  payableAmount?: number;
+                  couponCode?: string | null;
+                };
+                amountCheck?: {
+                  status?: "matched" | "mismatch" | "unknown" | "insufficient_info";
+                  expectedAmount?: number;
+                  extractedAmount?: number | null;
+                  difference?: number | null;
+                  currency?: "toman" | "rial" | null;
+                  amountMatched?: boolean | null;
+                };
+              } | undefined;
+
+              const pricing = validation?.pricing;
+              const amountCheck = validation?.amountCheck;
+
+              return (
+                <div className="space-y-2.5">
+                  {pricing && (pricing.discountAmount ?? 0) > 0 && (
+                    <div className="p-3 rounded-xl bg-emerald-500/5 border border-emerald-500/20 text-xs grid grid-cols-2 sm:grid-cols-4 gap-2">
+                      <div>
+                        <span className="text-[var(--color-text-muted)] block text-[11px]">مبلغ اولیه:</span>
+                        <span className="font-bold text-[var(--color-text)]">
+                          {formatToman(pricing.originalAmount ?? inspectingPayment.amount + (pricing.discountAmount ?? 0))}
+                        </span>
+                      </div>
+                      <div>
+                        <span className="text-[var(--color-text-muted)] block text-[11px]">کد تخفیف:</span>
+                        <span className="font-mono font-bold text-emerald-600 dark:text-emerald-400">
+                          {pricing.couponCode || "—"}
+                        </span>
+                      </div>
+                      <div>
+                        <span className="text-[var(--color-text-muted)] block text-[11px]">مبلغ تخفیف:</span>
+                        <span className="font-bold text-emerald-600 dark:text-emerald-400">
+                          - {formatToman(pricing.discountAmount ?? 0)}
+                        </span>
+                      </div>
+                      <div>
+                        <span className="text-[var(--color-text-muted)] block text-[11px]">مبلغ نهایی:</span>
+                        <span className="font-black text-[var(--color-primary-default)]">
+                          {formatToman(pricing.payableAmount ?? inspectingPayment.amount)}
+                        </span>
+                      </div>
+                    </div>
+                  )}
+
+                  {amountCheck?.status === "matched" && (
+                    <div className="p-3 rounded-xl bg-emerald-500/10 border border-emerald-500/25 text-emerald-700 dark:text-emerald-300 text-xs flex items-center justify-between gap-2">
+                      <span className="font-bold flex items-center gap-1.5">
+                        <CheckCircle className="w-4 h-4 shrink-0" />
+                        مبلغ استخراج‌شده از رسید با مبلغ قابل پرداخت منطبق است
+                      </span>
+                      {typeof amountCheck.extractedAmount === "number" && (
+                        <span className="font-mono font-bold whitespace-nowrap">
+                          {formatToman(amountCheck.extractedAmount)}
+                        </span>
+                      )}
+                    </div>
+                  )}
+
+                  {amountCheck?.status === "mismatch" && (
+                    <div className="p-3 rounded-xl bg-rose-500/10 border border-rose-500/30 text-rose-700 dark:text-rose-300 text-xs space-y-1">
+                      <div className="font-bold flex items-center gap-1.5">
+                        <AlertTriangle className="w-4 h-4 shrink-0" />
+                        هشدار: مغایرت مبلغ رسید با مبلغ مورد انتظار
+                      </div>
+                      <div className="flex flex-wrap gap-3 text-[11px]">
+                        <span>مبلغ مورد انتظار: <strong>{formatToman(amountCheck.expectedAmount ?? inspectingPayment.amount)}</strong></span>
+                        <span>مبلغ استخراج‌شده: <strong>{typeof amountCheck.extractedAmount === "number" ? formatToman(amountCheck.extractedAmount) : "—"}</strong></span>
+                        <span>اختلاف: <strong dir="ltr">{typeof amountCheck.difference === "number" ? formatToman(amountCheck.difference) : "—"}</strong></span>
+                      </div>
+                    </div>
+                  )}
+
+                  {amountCheck?.status === "unknown" && (
+                    <div className="p-3 rounded-xl bg-amber-500/10 border border-amber-500/25 text-amber-800 dark:text-amber-300 text-xs flex items-center gap-1.5">
+                      <AlertTriangle className="w-4 h-4 shrink-0" />
+                      <span>مبلغ از متن رسید قابل تشخیص نبود — نیازمند بررسی دستی ادمین.</span>
+                    </div>
+                  )}
+
+                  {amountCheck?.status === "insufficient_info" && (
+                    <div className="p-3 rounded-xl bg-[var(--color-surface-warm)] border border-[var(--color-border)] text-[var(--color-text-muted)] text-xs">
+                      متن رسید برای تطبیق خودکار مبلغ ارسال نشده است (ورود دستی — نیازمند بررسی ادمین).
+                    </div>
+                  )}
+
+                  {!amountCheck && (
+                    <div className="p-3 rounded-xl bg-[var(--color-surface-warm)] border border-[var(--color-border)] text-[var(--color-text-muted)] text-xs">
+                      این پرداخت قبل از فعال‌سازی تطبیق خودکار مبلغ ثبت شده است (بررسی دستی ادمین).
+                    </div>
+                  )}
+                </div>
+              );
+            })()}
 
             {/* 1. Structured Extracted Data */}
             <div className="space-y-2.5">
@@ -569,6 +677,20 @@ export function AdminPaymentsPage() {
                     return (
                       <span className="text-[10px] px-2 py-0.5 rounded-full bg-[var(--color-primary-default)]/15 text-[var(--color-primary-default)] border border-[var(--color-primary-default)]/30 font-medium">
                         قواعد بانکی ⚡
+                      </span>
+                    );
+                  }
+                  if (validation?.paymentExtraction?.sanitizedPaymentText) {
+                    return (
+                      <span className="text-[10px] px-2 py-0.5 rounded-full bg-[var(--color-surface-warm)] text-[var(--color-text-muted)] border border-[var(--color-border)]">
+                        متن پیست‌شده
+                      </span>
+                    );
+                  }
+                  if (inspectingPayment.receiptUrl) {
+                    return (
+                      <span className="text-[10px] px-2 py-0.5 rounded-full bg-[var(--color-surface-warm)] text-[var(--color-text-muted)] border border-[var(--color-border)]">
+                        تصویر فیش
                       </span>
                     );
                   }
@@ -624,7 +746,9 @@ export function AdminPaymentsPage() {
                 }
                 return (
                   <div className="p-3 rounded-xl bg-[var(--color-surface-warm)] border border-[var(--color-border)] text-xs text-[var(--color-text-muted)] italic">
-                    متن خامی برای این تراکنش ارسال نشده است (ورود مستقیم فیلدها توسط کاربر).
+                    {inspectingPayment.receiptUrl
+                      ? "متن پیامکی ثبت نشده است؛ لطفاً تصویر فیش پیوست‌شده را بررسی نمایید."
+                      : "متن خامی برای این تراکنش ارسال نشده است."}
                   </div>
                 );
               })()}

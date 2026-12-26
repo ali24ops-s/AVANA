@@ -16,6 +16,7 @@
       "@/*": ["src/*"],
       "@avana/contracts": ["../../packages/contracts/src/index.ts"],
       "@avana/domain": ["../../packages/domain/src/index.ts"],
+      "@avana/pack-renderer": ["../../packages/pack-renderer/src/index.ts"],
       "@avana/ui": ["../../packages/ui/src/index.ts"]
     }
   },

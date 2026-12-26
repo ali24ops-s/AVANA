@@ -101,6 +101,8 @@ export type AuthState = {
   clearError: () => void;
 };
 
+export const PACK_VIEWER_USER_ID_KEY = "avana_pack_viewer_user_id";
+
 const AuthContext = createContext<AuthState | null>(null);
 
 /**
@@ -169,6 +171,15 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       if (prevId && prevId !== nextId) {
         cleanupUserSessionCache(queryClient);
       }
+      if (typeof window !== "undefined") {
+        try {
+          if (nextId) {
+            window.localStorage?.setItem(PACK_VIEWER_USER_ID_KEY, nextId);
+          }
+        } catch {
+          // Ignore storage errors (e.g. private browsing restrictions)
+        }
+      }
       currentUserIdRef.current = nextId;
       setUser(nextUser);
     },
@@ -191,6 +202,27 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       currentUserIdRef.current = nextId;
     }
   }, [user?.id, queryClient]);
+
+  // Cross-tab sign-out & account-switch synchronization (never deletes IndexedDB offline packs).
+  useEffect(() => {
+    if (typeof window === "undefined") return;
+    const handleStorage = (ev: StorageEvent) => {
+      if (ev.key !== PACK_VIEWER_USER_ID_KEY && ev.key !== null) return;
+      const nextId = ev.newValue?.trim() || null;
+      const shouldClear =
+        nextId === null ||
+        (currentUserIdRef.current !== null &&
+          currentUserIdRef.current !== nextId);
+      if (!shouldClear) return;
+      cleanupUserSessionCache(queryClient);
+      currentUserIdRef.current = null;
+      setUser(null);
+      setMemberships([]);
+      setError(null);
+    };
+    window.addEventListener("storage", handleStorage);
+    return () => window.removeEventListener("storage", handleStorage);
+  }, [queryClient]);
 
   // Stable API references across renders (useRef to avoid infinite loops)
   const authApiRef = useRef(
@@ -235,6 +267,13 @@ export function AuthProvider({ children }: { children: ReactNode }) {
           }
         }
 
+        if (typeof window !== "undefined") {
+          try {
+            window.localStorage?.removeItem(PACK_VIEWER_USER_ID_KEY);
+          } catch {
+            // Ignore storage errors
+          }
+        }
         setAuthenticatedUser(null);
         setMemberships([]);
         setError(null);
@@ -540,6 +579,12 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   const signOut = useCallback(async () => {
     if (typeof window !== "undefined") {
       window.sessionStorage?.setItem("avana_worker_logged_out", "true");
+      try {
+        // Clear active viewer user marker WITHOUT deleting offline IndexedDB packs.
+        window.localStorage?.removeItem(PACK_VIEWER_USER_ID_KEY);
+      } catch {
+        // Ignore storage errors
+      }
     }
     // Synchronously cancel in-flight queries and purge sensitive caches before anything else
     cleanupUserSessionCache(queryClient);

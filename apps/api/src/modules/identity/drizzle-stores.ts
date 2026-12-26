@@ -20,6 +20,7 @@ import {
   passwordResetTokens,
   auditLogs,
   organizationMemberships,
+  protectedPackLicenses,
 } from "@avana/database/schema";
 import type { SessionRecord, SessionStore } from "./session-store.js";
 import type {
@@ -960,8 +961,23 @@ export class DrizzleUserStore implements UserStore {
   }
 
   async deleteUser(userId: UserId): Promise<void> {
-    await this.db.delete(auditLogs).where(eq(auditLogs.actorId, userId));
-    await this.db.delete(users).where(eq(users.id, userId));
+    await this.db.transaction(async (tx) => {
+      const [ownedProtectedPackLicense] = await tx
+        .select({ id: protectedPackLicenses.id })
+        .from(protectedPackLicenses)
+        .where(eq(protectedPackLicenses.ownerUserId, userId))
+        .limit(1);
+
+      if (ownedProtectedPackLicense) {
+        throw new DomainError(
+          "conflict",
+          "کاربر مالک یک یا چند لایسنس بسته محافظت‌شده است و امکان حذف حساب آن وجود ندارد.",
+        );
+      }
+
+      await tx.delete(auditLogs).where(eq(auditLogs.actorId, userId));
+      await tx.delete(users).where(eq(users.id, userId));
+    });
   }
 }
 

@@ -6,6 +6,8 @@ import {
   generateRandomCode,
   generateBulkPromotionCodes,
   isWalletTopupProduct,
+  selectBestWalletTopupCashbackCampaign,
+  calculateSafeWalletTopupRefund,
   type PromotionRecord,
   type PromotionCodeRecord,
   asPromotionId,
@@ -321,6 +323,195 @@ describe("Promotions Domain Primitives & Invariants", () => {
       for (const c of codes) {
         expect(existing.has(c)).toBe(false);
       }
+    });
+  });
+
+  describe("4. Wallet Top-up Cashback, Caps, Selection & Safe Refund Policy", () => {
+    const cashbackPromo: PromotionRecord = {
+      ...basePromotion,
+      benefitType: "percentage_cashback",
+      benefitValue: 20,
+      maxDiscountAmount: 100_000,
+      minOrderAmount: 50_000,
+      maxEligibleAmount: 300_000,
+      perUserCashbackLimit: 120_000,
+      totalCashbackBudget: 500_000,
+      triggerType: "auto",
+      priority: 10,
+    };
+
+    const walletTopupItem = {
+      productId: "44444444-4444-4444-8444-444444444444",
+      productType: "wallet_topup",
+      price: 100_000,
+    };
+
+    it("caps percentage cashback with maxEligibleAmount and maxDiscountAmount", () => {
+      // 100k -> 20% = 20k
+      const r1 = calculatePromotionBenefit({
+        benefitType: "percentage_cashback",
+        benefitValue: 20,
+        maxDiscountAmount: 50_000,
+        maxEligibleAmount: 200_000,
+        eligibleSubtotal: 100_000,
+        orderTotal: 100_000,
+      });
+      expect(r1.cashbackAmount).toBe(20_000);
+      expect(r1.payableAmount).toBe(100_000);
+
+      // 500k with maxEligibleAmount=200k -> 20% of 200k = 40k
+      const r2 = calculatePromotionBenefit({
+        benefitType: "percentage_cashback",
+        benefitValue: 20,
+        maxDiscountAmount: 50_000,
+        maxEligibleAmount: 200_000,
+        eligibleSubtotal: 500_000,
+        orderTotal: 500_000,
+      });
+      expect(r2.eligibleSubtotal).toBe(200_000);
+      expect(r2.cashbackAmount).toBe(40_000);
+      expect(r2.payableAmount).toBe(500_000);
+
+      // 500k with maxDiscountAmount=30k -> capped at 30k
+      const r3 = calculatePromotionBenefit({
+        benefitType: "percentage_cashback",
+        benefitValue: 20,
+        maxDiscountAmount: 30_000,
+        maxEligibleAmount: 500_000,
+        eligibleSubtotal: 500_000,
+        orderTotal: 500_000,
+      });
+      expect(r3.cashbackAmount).toBe(30_000);
+    });
+
+    it("applies remaining per-user and total campaign cashback budgets", () => {
+      const r = calculatePromotionBenefit({
+        benefitType: "percentage_cashback",
+        benefitValue: 20,
+        remainingUserCashbackBudget: 15_000,
+        remainingTotalCashbackBudget: 50_000,
+        eligibleSubtotal: 200_000,
+        orderTotal: 200_000,
+      });
+      expect(r.cashbackAmount).toBe(15_000);
+    });
+
+    it("allows cashback on wallet_topup only when explicitly targeted", () => {
+      const targeted = validatePromotionEligibility(cashbackPromo, null, {
+        userId: sampleUser,
+        items: [walletTopupItem],
+        productRestrictions: [
+          {
+            id: "r-1",
+            promotionId: cashbackPromo.id,
+            productId: null,
+            productType: "wallet_topup",
+            createdAt: "",
+          },
+        ],
+        now: new Date("2026-06-01T12:00:00.000Z"),
+      });
+      expect(targeted.valid).toBe(true);
+      expect(targeted.benefit?.cashbackAmount).toBe(20_000);
+
+      // Untargeted cashback must still reject wallet_topup
+      const untargeted = validatePromotionEligibility(cashbackPromo, null, {
+        userId: sampleUser,
+        items: [walletTopupItem],
+        productRestrictions: [],
+        now: new Date("2026-06-01T12:00:00.000Z"),
+      });
+      expect(untargeted.valid).toBe(false);
+
+      // Discount promotion must ALWAYS reject wallet_topup even if targeted
+      const discountTargeted = validatePromotionEligibility(basePromotion, null, {
+        userId: sampleUser,
+        items: [walletTopupItem],
+        productRestrictions: [
+          {
+            id: "r-2",
+            promotionId: basePromotion.id,
+            productId: null,
+            productType: "wallet_topup",
+            createdAt: "",
+          },
+        ],
+        now: new Date("2026-06-01T12:00:00.000Z"),
+      });
+      expect(discountTargeted.valid).toBe(false);
+    });
+
+    it("rejects when perUserCashbackLimit is exhausted", () => {
+      const res = validatePromotionEligibility(cashbackPromo, null, {
+        userId: sampleUser,
+        items: [walletTopupItem],
+        productRestrictions: [
+          {
+            id: "r-1",
+            promotionId: cashbackPromo.id,
+            productId: null,
+            productType: "wallet_topup",
+            createdAt: "",
+          },
+        ],
+        userUsedCashbackAmount: 120_000,
+        now: new Date("2026-06-01T12:00:00.000Z"),
+      });
+      expect(res.valid).toBe(false);
+      expect(res.reason).toContain("سقف دریافت کش‌بک");
+    });
+
+    it("deterministically picks single best campaign by priority, then cashback amount", () => {
+      const lowPrioHighCash = {
+        promotion: { ...cashbackPromo, id: asPromotionId("aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa"), priority: 1 },
+        cashbackAmount: 50_000,
+        eligibleSubtotal: 100_000,
+      };
+      const highPrioLowCash = {
+        promotion: { ...cashbackPromo, id: asPromotionId("bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb"), priority: 5 },
+        cashbackAmount: 20_000,
+        eligibleSubtotal: 100_000,
+      };
+      const winner = selectBestWalletTopupCashbackCampaign([lowPrioHighCash, highPrioLowCash]);
+      expect(winner?.promotion.id).toBe(highPrioLowCash.promotion.id);
+
+      // Equal priority -> higher cashback wins
+      const tieWinner = selectBestWalletTopupCashbackCampaign([
+        { ...lowPrioHighCash, promotion: { ...lowPrioHighCash.promotion, priority: 5 } },
+        highPrioLowCash,
+      ]);
+      expect(tieWinner?.promotion.id).toBe(lowPrioHighCash.promotion.id);
+    });
+
+    it("evaluates conservative refund policy safely for single-bucket wallets", () => {
+      // Full balance intact -> safe_full_refund
+      const full = calculateSafeWalletTopupRefund({
+        topupPrincipalAmount: 100_000,
+        cashbackGrantedAmount: 20_000,
+        currentWalletBalance: 120_000,
+      });
+      expect(full.status).toBe("safe_full_refund");
+      expect(full.maxRefundablePrincipal).toBe(100_000);
+      expect(full.cashbackClawbackAmount).toBe(20_000);
+
+      // Partial spend -> manual_review_required with conservative cap (balance - cashback)
+      const partial = calculateSafeWalletTopupRefund({
+        topupPrincipalAmount: 100_000,
+        cashbackGrantedAmount: 20_000,
+        currentWalletBalance: 70_000,
+      });
+      expect(partial.status).toBe("manual_review_required");
+      expect(partial.maxRefundablePrincipal).toBe(50_000);
+      expect(partial.cashbackClawbackAmount).toBe(20_000);
+
+      // Balance <= cashback -> not_refundable
+      const depleted = calculateSafeWalletTopupRefund({
+        topupPrincipalAmount: 100_000,
+        cashbackGrantedAmount: 20_000,
+        currentWalletBalance: 15_000,
+      });
+      expect(depleted.status).toBe("not_refundable");
+      expect(depleted.maxRefundablePrincipal).toBe(0);
     });
   });
 });

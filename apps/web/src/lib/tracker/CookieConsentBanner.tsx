@@ -9,7 +9,8 @@
  * - Supports reopening settings at any time via avana:open-privacy-settings event.
  */
 
-import React, { useState, useEffect } from "react";
+import React, { useState, useEffect, useCallback } from "react";
+import { useInRouterContext, useLocation } from "react-router-dom";
 import {
   getConsentStatus,
   setConsent,
@@ -28,10 +29,52 @@ import {
 } from "@avana/ui";
 import { ShieldCheck, BarChart3, Settings2 } from "lucide-react";
 
+function isStandalonePackRoute(pathname: string): boolean {
+  return (
+    pathname === "/pack-viewer" ||
+    pathname.startsWith("/pack-viewer/") ||
+    pathname === "/protected-pack/activate" ||
+    pathname.startsWith("/protected-pack/activate/")
+  );
+}
+
+const RouterPathnameWatcher: React.FC<{ onChange: (pathname: string) => void }> = ({
+  onChange,
+}) => {
+  const { pathname } = useLocation();
+  useEffect(() => {
+    onChange(pathname);
+  }, [pathname, onChange]);
+  return null;
+};
+
 export const CookieConsentBanner: React.FC = () => {
+  const inRouter = useInRouterContext();
+  const [pathname, setPathname] = useState<string>(() =>
+    typeof window !== "undefined" ? window.location.pathname : "/",
+  );
+  const handlePathnameChange = useCallback((next: string) => {
+    setPathname(next);
+  }, []);
   const [status, setStatus] = useState<ConsentStatus | "loading">("loading");
   const [isSettingsOpen, setIsSettingsOpen] = useState<boolean>(false);
   const [analyticsToggle, setAnalyticsToggle] = useState<boolean>(false);
+  const [hasBottomNav, setHasBottomNav] = useState<boolean>(false);
+
+  const showBanner = status === "pending";
+  const isPackRoute = isStandalonePackRoute(pathname);
+  const shouldObserveBottomNav = showBanner && !isPackRoute;
+
+  useEffect(() => {
+    if (!shouldObserveBottomNav || typeof document === "undefined") return;
+    const checkBottomNav = () => {
+      setHasBottomNav(Boolean(document.querySelector('[data-mobile-bottom-nav="true"]')));
+    };
+    checkBottomNav();
+    const observer = new MutationObserver(checkBottomNav);
+    observer.observe(document.body, { childList: true, subtree: true });
+    return () => observer.disconnect();
+  }, [shouldObserveBottomNav]);
 
   useEffect(() => {
     const current = getConsentStatus();
@@ -79,34 +122,44 @@ export const CookieConsentBanner: React.FC = () => {
     setIsSettingsOpen(false);
   };
 
-  const showBanner = status === "pending";
+  const bannerPositionClass = isPackRoute
+    ? "relative w-full z-40 px-3 py-1.5 pb-[calc(0.375rem+env(safe-area-inset-bottom,0px))] sm:p-4 sm:pb-[calc(1rem+env(safe-area-inset-bottom,0px))] md:p-6 md:pb-[calc(1.5rem+env(safe-area-inset-bottom,0px))]"
+    : hasBottomNav
+      ? "fixed bottom-[calc(4rem+env(safe-area-inset-bottom,0px))] md:bottom-0 inset-x-0 z-50 px-3 py-1.5 sm:p-4 md:p-6 md:pb-[calc(1.5rem+env(safe-area-inset-bottom,0px))]"
+      : "fixed bottom-0 inset-x-0 z-50 px-3 py-1.5 pb-[calc(0.375rem+env(safe-area-inset-bottom,0px))] sm:p-4 sm:pb-[calc(1rem+env(safe-area-inset-bottom,0px))] md:p-6 md:pb-[calc(1.5rem+env(safe-area-inset-bottom,0px))]";
 
   return (
     <>
+      {inRouter && <RouterPathnameWatcher onChange={handlePathnameChange} />}
       {showBanner && (
         <aside
           role="region"
           aria-label="تنظیمات حریم خصوصی و رضایت تحلیل‌ها"
-          className="fixed bottom-[calc(4rem+env(safe-area-inset-bottom,0px))] md:bottom-0 inset-x-0 z-50 p-3 sm:p-4 md:p-6 bg-[var(--color-surface)] border-t border-[var(--color-border)] shadow-2xl transition-all duration-300 ease-in-out text-[var(--color-text)] font-sans"
+          className={`avana-cookie-banner ${bannerPositionClass} bg-[var(--color-surface)] border-t border-[var(--color-border)] shadow-2xl transition-all duration-300 ease-in-out text-[var(--color-text)] font-sans`}
           dir="rtl"
         >
-          <div className="max-w-6xl mx-auto flex flex-col sm:flex-row items-start sm:items-center justify-between gap-4">
-            <div className="flex-1 space-y-1">
-              <h2 className="text-sm md:text-base font-semibold text-[var(--color-text)]">
+          <div className="avana-cookie-banner-inner max-w-6xl mx-auto flex flex-col sm:flex-row items-stretch sm:items-center justify-between gap-1.5 sm:gap-4">
+            <div className="avana-cookie-banner-text flex-1 min-w-0 space-y-0.5 sm:space-y-1">
+              <h2 className="avana-cookie-banner-title text-xs md:text-base font-semibold leading-4 md:leading-normal text-[var(--color-text)] truncate sm:whitespace-normal">
                 حریم خصوصی و تحلیل عملکرد
               </h2>
-              <p className="text-xs md:text-sm text-[var(--color-text-muted)] leading-relaxed">
-                برای بهبود تجربه یادگیری و بررسی ترافیک صفحات، از ابزارهای آماری و
-                تحلیلی استفاده می‌کنیم.
+              <p className="avana-cookie-banner-desc text-[11px] md:text-sm text-[var(--color-text-muted)] leading-4 sm:leading-relaxed">
+                <span className="sm:hidden" aria-hidden="true">
+                  بهبود تجربه یادگیری با ابزارهای تحلیلی.
+                </span>
+                <span className="sr-only sm:not-sr-only">
+                  برای بهبود تجربه یادگیری و بررسی ترافیک صفحات، از ابزارهای آماری و
+                  تحلیلی استفاده می‌کنیم.
+                </span>
               </p>
             </div>
 
-            <div className="flex items-center gap-3 w-full sm:w-auto shrink-0 justify-end">
+            <div className="avana-cookie-banner-actions flex items-center gap-2 sm:gap-3 w-full sm:w-auto shrink-0 justify-end">
               <Button
                 variant="outline"
                 size="md"
                 onClick={handleDeclineAll}
-                className="flex-1 sm:flex-initial px-4"
+                className="avana-cookie-banner-btn flex-1 sm:flex-initial px-3 sm:px-4"
               >
                 رد
               </Button>
@@ -114,7 +167,7 @@ export const CookieConsentBanner: React.FC = () => {
                 variant="primary"
                 size="md"
                 onClick={handleAcceptAll}
-                className="flex-1 sm:flex-initial px-5"
+                className="avana-cookie-banner-btn flex-1 sm:flex-initial px-3 sm:px-5"
               >
                 پذیرش تحلیل‌ها
               </Button>

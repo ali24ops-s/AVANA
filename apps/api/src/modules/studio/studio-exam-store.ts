@@ -524,6 +524,10 @@ export function sanitizeErrorMessage(
   if (!errorCode && !errorMessage) return null;
 
   switch (errorCode) {
+    case "AI_SERVICE_TEMPORARILY_UNAVAILABLE":
+      return "در حال حاضر سرویس هوش مصنوعی با حجم بالایی از درخواست‌ها مواجه است. لطفاً چند دقیقه دیگر دوباره تلاش کنید.";
+    case "service_unavailable":
+      return "سرویس هوش مصنوعی موقتاً در دسترس نیست. لطفاً دقایقی دیگر دوباره تلاش کنید.";
     case "gemini_timeout":
       return "پاسخ مدل هوش مصنوعی با تأخیر مواجه شد.";
     case "rate_limit_exceeded":
@@ -547,7 +551,7 @@ export function sanitizeErrorMessage(
   }
 
   const sensitiveRegex =
-    /(api[_-]?key|token|bearer|google\.com|googleapis|axios|fetch|at\s+\w+\s+\(|node:internal)/i;
+    /(api[_-]?key|token|bearer|google\.com|googleapis|axios|fetch|at\s+\w+\s+\(|node:internal|gemini|http\s+\d{3}|high demand|overloaded|service unavailable)/i;
   if (sensitiveRegex.test(errorMessage)) {
     return "خطای غیرمنتظره در ارتباط با سرویس هوش مصنوعی.";
   }

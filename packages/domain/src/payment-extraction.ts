@@ -25,6 +25,8 @@ export interface ExtractedPaymentData {
   amount: number | null; // Canonical amount in Tomans (integer)
   rawAmount: number | null; // Raw numeric value found in text
   currency: "toman" | "rial" | null;
+  unitInferred?: boolean; // True when currency unit was inferred from expectedAmount rather than explicit text
+  ambiguousAmount?: boolean; // True when multiple distinct transfer amount candidates were found
   trackingNumber: string | null;
   sourceCardLast4: string | null;
   paymentDate: string | null; // e.g. "1405/06/11" or "2026-09-02"
@@ -119,6 +121,48 @@ export function sanitizePaymentText(rawText: string): string {
 }
 
 /**
+ * Safely parses a raw currency amount string supporting:
+ * - Persian (۰-۹), Arabic (٠-٩), and ASCII (0-9) digits
+ * - Comma / Arabic thousands separators (`,`, `٬`, `،`) and spaces
+ * - Dot thousands separators (e.g. `299.000` -> `299000`, `1.250.000` -> `1250000`)
+ * - Standard decimals (e.g. `299000.00` -> `299000`, `299000.5` -> `299001`)
+ * - Returns `null` for ambiguous or malformed inputs (e.g. `12.34.56`, `299.1234`, `0`, negatives)
+ */
+export function parseNormalizedAmount(rawInput: string): number | null {
+  if (!rawInput || typeof rawInput !== "string") return null;
+
+  const ascii = normalizePersianDigits(rawInput)
+    .replace(/[,٬،\s\u00A0\u200C]+/g, "")
+    .trim();
+
+  if (!ascii) return null;
+
+  let value: number;
+
+  if (!ascii.includes(".")) {
+    if (!/^\d+$/.test(ascii)) return null;
+    value = Number(ascii);
+  } else if (/^\d{1,3}(?:\.\d{3})+$/.test(ascii)) {
+    // Dot used strictly as thousands separator (e.g. 299.000 or 1.250.000)
+    value = Number(ascii.replace(/\./g, ""));
+  } else if (/^\d+\.\d{1,2}$/.test(ascii)) {
+    // Standard decimal representation (e.g. 299000.00 or 299000.5)
+    const parsedFloat = Number(ascii);
+    if (!Number.isFinite(parsedFloat)) return null;
+    value = Math.round(parsedFloat);
+  } else {
+    // Ambiguous or invalid dotted format (e.g. 12.34.56 or 299.1234)
+    return null;
+  }
+
+  if (!Number.isSafeInteger(value) || value <= 0) {
+    return null;
+  }
+
+  return value;
+}
+
+/**
  * Extracts structured payment information from raw SMS / receipt text using rules & regexes.
  */
 export function extractPaymentInfoFromRules(
@@ -132,6 +176,8 @@ export function extractPaymentInfoFromRules(
   let amount: number | null = null;
   let rawAmount: number | null = null;
   let currency: "toman" | "rial" | null = null;
+  let unitInferred = false;
+  let ambiguousAmount = false;
   let trackingNumber: string | null = null;
   let sourceCardLast4: string | null = null;
   let paymentDate: string | null = null;
@@ -152,57 +198,176 @@ export function extractPaymentInfoFromRules(
     : undefined;
 
   // ---------------------------------------------------------------------------
-  // 1. Amount Extraction (Currency-aware)
+  // 1. Amount Extraction (Currency-aware, Multi-amount Safe)
   // ---------------------------------------------------------------------------
-  // Look for currency indicators: "تومان", "ت", "ریال", "Rials", "Tomans", "IRT", "IRR"
-  const amountPatterns = [
-    // Label + Amount + Currency: مبلغ: 299,000 تومان or مبلغ 2990000 ریال
-    /(?:مبلغ|واریز|پرداخت|کسر|برداشت|واریز\s*شد|کسر\s*شد|بهای|انتقال|موفق|fee|amount)\s*[:：\-]?\s*([0-9,٬،.\s]+)\s*(تومان|ت|ریال|tomans?|rials?|irt|irr)?/gi,
-    // Amount + Currency directly: 299,000 تومان or 2,990,000 ریال
-    /([0-9,٬،.]{4,})\s*(تومان|ت|ریال|tomans?|rials?|irt|irr)/gi,
-  ];
+  // Collect ALL amount candidates, exclude balance/fee/commission lines,
+  // prioritize explicit transaction labels, and mark ambiguous if multiple distinct
+  // candidates remain. Rial -> Toman conversion happens exclusively here.
+  const EXCLUDED_AMOUNT_LABEL_RE =
+    /(?:مانده|موجودی|کارمزد|هزینه\s*تراکنش|هزینه|balance|available|remain(?:ing)?|fee|commission|vat|tax)/i;
 
-  for (const regex of amountPatterns) {
-    let match: RegExpExecArray | null;
-    while ((match = regex.exec(asciiText)) !== null) {
-      const rawNumStr = match[1].replace(/[,٬،\s]/g, "").trim();
-      const unit = (match[2] || "").trim().toLowerCase();
-      const parsedNum = parseInt(rawNumStr, 10);
+  const EXPLICIT_TRANSFER_LABEL_RE =
+    /(?:مبلغ|واریز(?:\s*شد)?|پرداخت(?:\s*شد)?|کسر(?:\s*شد)?|برداشت(?:\s*شد)?|بهای|انتقال(?:\s*موفق|\s*وجه)?|amount|paid|transfer(?:red)?)/i;
 
-      if (!isNaN(parsedNum) && parsedNum > 0) {
-        rawAmount = parsedNum;
-        if (unit === "ریال" || unit === "rial" || unit === "rials" || unit === "irr") {
-          currency = "rial";
-          amount = Math.round(parsedNum / 10); // Convert Rial to Toman
-          confidence.amount = "high";
-        } else if (unit === "تومان" || unit === "ت" || unit === "toman" || unit === "tomans" || unit === "irt") {
-          currency = "toman";
-          amount = parsedNum;
-          confidence.amount = "high";
-        } else {
-          // No explicit unit: compare with expected amount if given
-          if (options.expectedAmount) {
-            if (parsedNum === options.expectedAmount) {
-              amount = parsedNum;
-              currency = "toman";
-              confidence.amount = "high";
-            } else if (parsedNum === options.expectedAmount * 10) {
-              amount = options.expectedAmount;
-              currency = "rial";
-              confidence.amount = "high";
-            } else {
-              amount = parsedNum;
-              confidence.amount = "medium";
-            }
-          } else {
-            amount = parsedNum;
-            confidence.amount = "medium";
-          }
-        }
-        break;
+  interface AmountCandidate {
+    tomanAmount: number;
+    rawAmount: number;
+    currency: "toman" | "rial" | null;
+    unitInferred: boolean;
+    hasExplicitLabel: boolean;
+    confidence: ConfidenceLevel;
+  }
+
+  const normalizeCandidate = (
+    parsedNum: number,
+    unit: string,
+    hasExplicitLabel: boolean,
+  ): AmountCandidate => {
+    if (unit === "ریال" || unit === "rial" || unit === "rials" || unit === "irr") {
+      return {
+        tomanAmount: Math.round(parsedNum / 10),
+        rawAmount: parsedNum,
+        currency: "rial",
+        unitInferred: false,
+        hasExplicitLabel,
+        confidence: "high",
+      };
+    }
+    if (
+      unit === "تومان" ||
+      unit === "ت" ||
+      unit === "toman" ||
+      unit === "tomans" ||
+      unit === "irt"
+    ) {
+      return {
+        tomanAmount: parsedNum,
+        rawAmount: parsedNum,
+        currency: "toman",
+        unitInferred: false,
+        hasExplicitLabel,
+        confidence: "high",
+      };
+    }
+    // No explicit currency unit in text
+    if (options.expectedAmount) {
+      const matchesToman = parsedNum === options.expectedAmount;
+      const matchesRial = parsedNum === options.expectedAmount * 10;
+      if (matchesToman && !matchesRial) {
+        return {
+          tomanAmount: parsedNum,
+          rawAmount: parsedNum,
+          currency: "toman",
+          unitInferred: true,
+          hasExplicitLabel,
+          confidence: "medium",
+        };
+      }
+      if (matchesRial && !matchesToman) {
+        return {
+          tomanAmount: options.expectedAmount,
+          rawAmount: parsedNum,
+          currency: "rial",
+          unitInferred: true,
+          hasExplicitLabel,
+          confidence: "medium",
+        };
       }
     }
-    if (amount !== null) break;
+    return {
+      tomanAmount: parsedNum,
+      rawAmount: parsedNum,
+      currency: null,
+      unitInferred: false,
+      hasExplicitLabel,
+      confidence: "low",
+    };
+  };
+
+  const labeledCandidates: AmountCandidate[] = [];
+  const unlabeledCandidates: AmountCandidate[] = [];
+
+  // Process line-by-line so balance/fee labels on one line never bleed into another
+  const lines = asciiText.split(/\r?\n/);
+  const labeledAmountRegex =
+    /(?:^|[^\p{L}])(مبلغ|واریز(?:\s*شد)?|پرداخت(?:\s*شد)?|کسر(?:\s*شد)?|برداشت(?:\s*شد)?|بهای|انتقال(?:\s*موفق|\s*وجه)?|amount|paid|transfer(?:red)?)\s*[:：\-]?\s*([0-9][0-9,٬،.\s\u00A0\u200C]*[0-9]|[0-9]+)\s*(تومان|ت|ریال|tomans?|rials?|irt|irr)?(?=\s|$|[-–,،؛;:])/giu;
+  const unlabeledAmountRegex =
+    /([0-9][0-9,٬،.\s\u00A0\u200C]{2,}[0-9])\s*(تومان|ت|ریال|tomans?|rials?|irt|irr)(?=\s|$|[-–,،؛;:])/gi;
+
+  for (const rawLine of lines) {
+    const line = rawLine.trim();
+    if (!line) continue;
+
+    // Track character spans already matched by explicit transfer labels
+    let foundLabeledOnLine = false;
+    labeledAmountRegex.lastIndex = 0;
+    let match: RegExpExecArray | null;
+    while ((match = labeledAmountRegex.exec(line)) !== null) {
+      const label = match[1] || "";
+      const prefixBeforeMatch = line.slice(Math.max(0, match.index - 20), match.index);
+      if (EXCLUDED_AMOUNT_LABEL_RE.test(label) || EXCLUDED_AMOUNT_LABEL_RE.test(prefixBeforeMatch)) {
+        continue;
+      }
+      const parsedNum = parseNormalizedAmount(match[2]);
+      if (parsedNum === null || parsedNum <= 0) continue;
+
+      const unit = (match[3] || "").trim().toLowerCase();
+      // Skip bare numbers without currency that look like dates or card prefixes on label lines
+      if (!unit && (match[2].includes("/") || match[2].includes("-"))) continue;
+      // Avoid picking up 4-digit card last4 after "برداشت از:" when there is no unit
+      if (!unit && !EXPLICIT_TRANSFER_LABEL_RE.test(label)) continue;
+
+      labeledCandidates.push(normalizeCandidate(parsedNum, unit, true));
+      foundLabeledOnLine = true;
+    }
+
+    if (foundLabeledOnLine) continue;
+
+    // If line is explicitly a balance / fee line, never treat it as transfer amount
+    if (EXCLUDED_AMOUNT_LABEL_RE.test(line)) {
+      continue;
+    }
+
+    unlabeledAmountRegex.lastIndex = 0;
+    while ((match = unlabeledAmountRegex.exec(line)) !== null) {
+      const prefixBeforeMatch = line.slice(Math.max(0, match.index - 25), match.index);
+      if (EXCLUDED_AMOUNT_LABEL_RE.test(prefixBeforeMatch)) {
+        continue;
+      }
+      const parsedNum = parseNormalizedAmount(match[1]);
+      if (parsedNum === null || parsedNum <= 0) continue;
+      const unit = (match[2] || "").trim().toLowerCase();
+      unlabeledCandidates.push(normalizeCandidate(parsedNum, unit, false));
+    }
+  }
+
+  const chosenPool =
+    labeledCandidates.length > 0 ? labeledCandidates : unlabeledCandidates;
+
+  // Deduplicate by canonical Toman amount
+  const distinctByToman = new Map<number, AmountCandidate>();
+  for (const cand of chosenPool) {
+    const existing = distinctByToman.get(cand.tomanAmount);
+    if (!existing || (!existing.currency && cand.currency)) {
+      distinctByToman.set(cand.tomanAmount, cand);
+    }
+  }
+
+  if (distinctByToman.size === 1) {
+    const [winner] = distinctByToman.values();
+    amount = winner.tomanAmount;
+    rawAmount = winner.rawAmount;
+    currency = winner.currency;
+    unitInferred = winner.unitInferred;
+    confidence.amount = winner.confidence;
+  } else if (distinctByToman.size > 1) {
+    // Multiple distinct valid candidates -> ambiguous, NEVER pick blindly
+    ambiguousAmount = true;
+    amount = null;
+    rawAmount = null;
+    currency = null;
+    unitInferred = false;
+    confidence.amount = "low";
   }
 
   // ---------------------------------------------------------------------------
@@ -349,6 +514,8 @@ export function extractPaymentInfoFromRules(
       amount,
       rawAmount,
       currency,
+      ...(unitInferred ? { unitInferred: true } : {}),
+      ...(ambiguousAmount ? { ambiguousAmount: true } : {}),
       trackingNumber,
       sourceCardLast4,
       paymentDate,

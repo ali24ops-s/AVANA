@@ -52,6 +52,7 @@ export interface StageTokenBreakdown {
   flashcard?: { inputTokens: number; outputTokens: number };
   quiz?: { inputTokens: number; outputTokens: number };
   review_summary?: { inputTokens: number; outputTokens: number };
+  mind_map?: { inputTokens: number; outputTokens: number };
 }
 
 export interface CostEstimateResult {
@@ -173,6 +174,21 @@ export function calculateEstimatedGenerationCost(
     };
     totalInputTokens += reviewInput;
     totalOutputTokens += reviewOutput;
+  }
+
+  // 6. Stage 6: Interactive Hierarchical Mind Map (Skeleton + Hydration + Coverage)
+  if (typesToEstimate.has("mind_map")) {
+    // Skeleton pass reads full source outline; hydration batches process grouped nodes.
+    const hydrationBatches = Math.max(1, Math.ceil(sessionsCount / 4));
+    const mindMapInput = 1200 + Math.round(safeTokens * 1.05) + hydrationBatches * 900;
+    const mindMapOutput = 900 + sessionsCount * 420;
+
+    breakdown.mind_map = {
+      inputTokens: mindMapInput,
+      outputTokens: mindMapOutput,
+    };
+    totalInputTokens += mindMapInput;
+    totalOutputTokens += mindMapOutput;
   }
 
   // Calculate Cost in USD

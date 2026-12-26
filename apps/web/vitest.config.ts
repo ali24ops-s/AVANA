@@ -7,12 +7,20 @@ const __dirname = path.dirname(__filename);
 
 export default defineProject({
   resolve: {
-    alias: {
-      "@": path.resolve(__dirname, "src"),
-      "@avana/ui": path.resolve(__dirname, "../../packages/ui/src/index.ts"),
-      "@avana/contracts": path.resolve(__dirname, "../../packages/contracts/src/index.ts"),
-      "@avana/domain": path.resolve(__dirname, "../../packages/domain/src/index.ts"),
-    },
+    alias: [
+      { find: "@", replacement: path.resolve(__dirname, "src") },
+      { find: "@avana/ui", replacement: path.resolve(__dirname, "../../packages/ui/src/index.ts") },
+      { find: "@avana/contracts", replacement: path.resolve(__dirname, "../../packages/contracts/src/index.ts") },
+      { find: "@avana/domain", replacement: path.resolve(__dirname, "../../packages/domain/src/index.ts") },
+      {
+        find: "@avana/pack-renderer/styles.css",
+        replacement: path.resolve(__dirname, "../../packages/pack-renderer/src/styles/pack-renderer.css"),
+      },
+      {
+        find: "@avana/pack-renderer",
+        replacement: path.resolve(__dirname, "../../packages/pack-renderer/src/index.ts"),
+      },
+    ],
   },
   test: {
     name: "web",

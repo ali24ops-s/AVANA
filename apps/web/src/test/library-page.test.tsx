@@ -1895,7 +1895,6 @@ describe("Public Content Library & Content Packs Web UI Suite", () => {
       );
 
       await waitFor(() => {
-        expect(screen.getByText("آماده انتشار در کتابخانه عمومی آوانا")).toBeDefined();
         expect(screen.getByRole("button", { name: /انتشار در کتابخانه/i })).toBeDefined();
       });
     });
@@ -1925,7 +1924,6 @@ describe("Public Content Library & Content Packs Web UI Suite", () => {
       );
 
       await waitFor(() => {
-        expect(screen.queryByText("آماده انتشار در کتابخانه عمومی آوانا")).toBeNull();
         expect(screen.queryByRole("button", { name: /انتشار در کتابخانه/i })).toBeNull();
       });
     });
@@ -1955,7 +1953,6 @@ describe("Public Content Library & Content Packs Web UI Suite", () => {
       );
 
       await waitFor(() => {
-        expect(screen.queryByText("آماده انتشار در کتابخانه عمومی آوانا")).toBeNull();
         expect(screen.queryByRole("button", { name: /انتشار در کتابخانه/i })).toBeNull();
       });
     });
@@ -1985,7 +1982,6 @@ describe("Public Content Library & Content Packs Web UI Suite", () => {
       );
 
       await waitFor(() => {
-        expect(screen.getByText("آماده انتشار در کتابخانه عمومی آوانا")).toBeDefined();
         expect(screen.getByRole("button", { name: /انتشار در کتابخانه/i })).toBeDefined();
       });
     });
@@ -2015,7 +2011,6 @@ describe("Public Content Library & Content Packs Web UI Suite", () => {
       );
 
       await waitFor(() => {
-        expect(screen.getByText("آماده انتشار در کتابخانه عمومی آوانا")).toBeDefined();
         expect(screen.getByRole("button", { name: /انتشار در کتابخانه/i })).toBeDefined();
       });
     });
@@ -2045,7 +2040,6 @@ describe("Public Content Library & Content Packs Web UI Suite", () => {
       );
 
       await waitFor(() => {
-        expect(screen.getByText("آماده انتشار در کتابخانه عمومی آوانا")).toBeDefined();
         expect(screen.getByRole("button", { name: /انتشار در کتابخانه/i })).toBeDefined();
       });
     });
@@ -2075,7 +2069,6 @@ describe("Public Content Library & Content Packs Web UI Suite", () => {
       );
 
       await waitFor(() => {
-        expect(screen.queryByText("آماده انتشار در کتابخانه عمومی آوانا")).toBeNull();
         expect(screen.queryByRole("button", { name: /انتشار در کتابخانه/i })).toBeNull();
       });
     });
@@ -2105,7 +2098,6 @@ describe("Public Content Library & Content Packs Web UI Suite", () => {
       );
 
       await waitFor(() => {
-        expect(screen.getByText("آماده انتشار در کتابخانه عمومی آوانا")).toBeDefined();
         expect(screen.getByRole("button", { name: /انتشار در کتابخانه/i })).toBeDefined();
       });
     });

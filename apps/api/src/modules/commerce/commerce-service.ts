@@ -34,6 +34,7 @@ import {
   calculateSubscriptionExpiry,
   generateOrderNumber,
   sanitizePaymentText,
+  extractPaymentInfoFromRules,
   calculateSpecialExamPrice,
   type SubscriptionCreditBonusesConfig,
   normalizePersianDigits,
@@ -54,6 +55,11 @@ import {
   type Ga4MeasurementProtocolService,
   dispatchOrderGa4Purchase,
 } from "../observability/ga4-measurement-protocol.js";
+import {
+  MAX_PAYMENT_TEXT_LENGTH,
+  buildReceiptUrl,
+  parseReceiptUrl,
+} from "./receipt-security.js";
 
 export interface CheckoutInput {
   productId: ProductId;
@@ -103,7 +109,106 @@ export interface CommercePaymentOptions {
   mockPaymentEnabled?: boolean;
 }
 
+export type ReceiptAmountMatchStatus =
+  | "matched"
+  | "mismatch"
+  | "unknown"
+  | "insufficient_info";
+
+export interface ReceiptAmountCheckResult {
+  status: ReceiptAmountMatchStatus;
+  expectedAmount: number;
+  extractedAmount: number | null;
+  difference: number | null;
+  currency: "toman" | "rial" | null;
+  amountMatched: boolean | null;
+  unitInferred?: boolean;
+  ambiguous?: boolean;
+}
+
+/**
+ * Evaluates extracted receipt amount against server-authoritative expected payable amount.
+ * Strictly advisory (never auto-rejects a payment).
+ */
+export function evaluateReceiptAmountCheck(params: {
+  rawPaymentText?: string;
+  expectedAmount: number;
+  destinationCardNumber?: string;
+}): ReceiptAmountCheckResult {
+  const { rawPaymentText, expectedAmount, destinationCardNumber } = params;
+  const trimmed = rawPaymentText?.trim() ?? "";
+
+  if (!trimmed) {
+    return {
+      status: "insufficient_info",
+      expectedAmount,
+      extractedAmount: null,
+      difference: null,
+      currency: null,
+      amountMatched: null,
+    };
+  }
+
+  const extracted = extractPaymentInfoFromRules(trimmed, {
+    expectedAmount,
+    destinationCardNumber,
+  });
+
+  if (extracted.data.ambiguousAmount) {
+    return {
+      status: "unknown",
+      expectedAmount,
+      extractedAmount: null,
+      difference: null,
+      currency: null,
+      amountMatched: null,
+      ambiguous: true,
+    };
+  }
+
+  if (extracted.data.amount === null) {
+    return {
+      status: "unknown",
+      expectedAmount,
+      extractedAmount: null,
+      difference: null,
+      currency: extracted.data.currency,
+      amountMatched: null,
+    };
+  }
+
+  const difference = extracted.data.amount - expectedAmount;
+  const unitInferred = extracted.data.unitInferred === true;
+
+  if (difference === 0) {
+    return {
+      status: "matched",
+      expectedAmount,
+      extractedAmount: extracted.data.amount,
+      difference: 0,
+      currency: extracted.data.currency,
+      amountMatched: true,
+      ...(unitInferred ? { unitInferred: true } : {}),
+    };
+  }
+
+  return {
+    status: "mismatch",
+    expectedAmount,
+    extractedAmount: extracted.data.amount,
+    difference,
+    currency: extracted.data.currency,
+    amountMatched: false,
+    ...(unitInferred ? { unitInferred: true } : {}),
+  };
+}
+
 export class CommerceService {
+  private readonly inFlightFreeOrders = new Map<
+    string,
+    Promise<CardToCardSubmissionResult>
+  >();
+
   constructor(
     private readonly store: CommerceStore,
     private readonly gateway: PaymentGateway,
@@ -890,8 +995,10 @@ export class CommerceService {
     if (this.promotionService) {
       try {
         await this.promotionService.finalizePromotionForPaidOrder(order.id, payment.id);
-      } catch {
-        // Handled silently to prevent failing payment response
+      } catch (promoErr) {
+        process.stderr.write(
+          `[COMMERCE] Failed to finalize promotion for order ${order.id}, payment ${payment.id}: ${String(promoErr)}\n`,
+        );
       }
     }
 
@@ -1034,6 +1141,17 @@ export class CommerceService {
           "حداقل مبلغ شارژ کیف پول ۱۰,۰۰۰ تومان است.",
         );
       }
+
+      // Auto-evaluate and reserve the single best active wallet top-up cashback campaign
+      if (this.promotionService?.evaluateAndReserveAutoWalletTopupCashback) {
+        promoEvalResult =
+          await this.promotionService.evaluateAndReserveAutoWalletTopupCashback({
+            userId: actor.userId,
+            orderAmount: payableAmount,
+            productId: product.id,
+            productType: product.type,
+          });
+      }
     } else {
       if (
         !input.amount ||
@@ -1047,28 +1165,138 @@ export class CommerceService {
       }
     }
 
-    // 4. Validate Tracking Number
-    const rawTrack = input.trackingNumber ? String(input.trackingNumber) : "";
-    const trackingNumber = rawTrack
-      ? normalizePersianDigits(rawTrack).trim()
+    // 4. Validate raw payment text length consistently with extraction endpoint
+    let trimmedRawPaymentText: string | undefined;
+    if (input.rawPaymentText !== undefined && input.rawPaymentText !== null) {
+      if (typeof input.rawPaymentText !== "string") {
+        throw new DomainError("bad_request", "متن فیش بانکی نامعتبر است.");
+      }
+      const trimmed = input.rawPaymentText.trim();
+      if (trimmed.length > MAX_PAYMENT_TEXT_LENGTH) {
+        throw new DomainError(
+          "bad_request",
+          `متن فیش بانکی بیش از حد مجاز (حداکثر ${MAX_PAYMENT_TEXT_LENGTH} کاراکتر) طولانی است.`,
+        );
+      }
+      if (trimmed.length > 0) {
+        trimmedRawPaymentText = trimmed;
+      }
+    }
+
+    const hasReceiptUrlInput =
+      typeof input.receiptUrl === "string" && input.receiptUrl.trim().length > 0;
+    const hasEvidence = Boolean(trimmedRawPaymentText || hasReceiptUrlInput);
+
+    // 4.5 Best-effort rule extraction from pasted text when structured fields are omitted
+    const ruleExtracted = trimmedRawPaymentText
+      ? extractPaymentInfoFromRules(trimmedRawPaymentText, {
+          expectedAmount: payableAmount,
+          destinationCardNumber: c2cInfo.destinationCardNumber,
+        })
+      : null;
+
+    // 5. Validate Tracking Number & Source Card Last 4 Digits
+    // - Required when neither pasted text nor receipt image is supplied (legacy direct input).
+    // - Optional when pasted text and/or receipt image is supplied; strictly validated if explicitly passed.
+    const rawTrackInput =
+      input.trackingNumber !== undefined && input.trackingNumber !== null
+        ? String(input.trackingNumber)
+        : "";
+    const explicitTracking = rawTrackInput
+      ? normalizePersianDigits(rawTrackInput).trim()
       : "";
-    if (!trackingNumber || trackingNumber.length < 3) {
+    const extractedTrackingCandidate = ruleExtracted?.data.trackingNumber
+      ? normalizePersianDigits(String(ruleExtracted.data.trackingNumber)).trim()
+      : "";
+    const trackingNumber: string | null = explicitTracking
+      ? explicitTracking
+      : extractedTrackingCandidate.length >= 3
+        ? extractedTrackingCandidate
+        : null;
+
+    if (!hasEvidence) {
+      if (!trackingNumber || trackingNumber.length < 3) {
+        throw new DomainError(
+          "bad_request",
+          "شماره پیگیری / شماره ارجاع بانکی الزامی و نامعتبر است.",
+        );
+      }
+    } else if (explicitTracking && explicitTracking.length < 3) {
       throw new DomainError(
         "bad_request",
         "شماره پیگیری / شماره ارجاع بانکی الزامی و نامعتبر است.",
       );
     }
 
-    // 5. Validate Source Card Last 4 Digits
-    const rawLast4 = input.sourceCardLast4 ? String(input.sourceCardLast4) : "";
-    const sourceCardLast4 = rawLast4
-      ? normalizePersianDigits(rawLast4).replace(/\D/g, "").slice(0, 4)
+    const rawLast4Input =
+      input.sourceCardLast4 !== undefined && input.sourceCardLast4 !== null
+        ? String(input.sourceCardLast4)
+        : "";
+    const explicitLast4 = rawLast4Input
+      ? normalizePersianDigits(rawLast4Input).replace(/\D/g, "").slice(0, 4)
       : "";
-    if (!/^\d{4}$/.test(sourceCardLast4)) {
+    const extractedLast4Candidate = ruleExtracted?.data.sourceCardLast4
+      ? normalizePersianDigits(String(ruleExtracted.data.sourceCardLast4))
+          .replace(/\D/g, "")
+          .slice(0, 4)
+      : "";
+    const sourceCardLast4: string | null = explicitLast4
+      ? explicitLast4
+      : /^\d{4}$/.test(extractedLast4Candidate)
+        ? extractedLast4Candidate
+        : null;
+
+    if (!hasEvidence) {
+      if (!sourceCardLast4 || !/^\d{4}$/.test(sourceCardLast4)) {
+        throw new DomainError(
+          "bad_request",
+          "۴ رقم آخر کارت مبدأ باید دقیقاً ۴ رقم عددی باشد.",
+        );
+      }
+    } else if (explicitLast4 && !/^\d{4}$/.test(explicitLast4)) {
       throw new DomainError(
         "bad_request",
         "۴ رقم آخر کارت مبدأ باید دقیقاً ۴ رقم عددی باشد.",
       );
+    }
+
+    const resolvedPayerName =
+      input.payerName?.trim() || ruleExtracted?.data.payerName?.trim() || null;
+    const resolvedPaymentDate =
+      input.paymentDate?.trim() || ruleExtracted?.data.paymentDate?.trim() || undefined;
+
+    // 5.6 Validate receipt URL ownership, storage origin, and non-reuse
+    let canonicalReceiptUrl: string | null = null;
+    if (input.receiptUrl !== undefined && input.receiptUrl !== null) {
+      const trimmedReceiptUrl = String(input.receiptUrl).trim();
+      if (trimmedReceiptUrl.length > 0) {
+        const parsedReceipt = parseReceiptUrl(trimmedReceiptUrl);
+        if (!parsedReceipt) {
+          throw new DomainError(
+            "bad_request",
+            "آدرس تصویر فیش واریزی نامعتبر است.",
+          );
+        }
+        if (
+          actor.role !== "platform_admin" &&
+          (!parsedReceipt.ownerUserId ||
+            parsedReceipt.ownerUserId !== actor.userId.toLowerCase())
+        ) {
+          throw new DomainError(
+            "forbidden",
+            "شما اجازه استفاده از این تصویر فیش پرداخت را ندارید.",
+          );
+        }
+        const existingReceiptPayment =
+          await this.store.findPaymentByReceiptUrl(parsedReceipt.storageKey);
+        if (existingReceiptPayment) {
+          throw new DomainError(
+            "conflict",
+            "این تصویر فیش قبلاً برای پرداخت دیگری استفاده شده است.",
+          );
+        }
+        canonicalReceiptUrl = buildReceiptUrl(parsedReceipt.storageKey);
+      }
     }
 
     // 6. Anti-Fraud Rule #7: Prevent multiple concurrent pending payments for the same user
@@ -1082,56 +1310,75 @@ export class CommerceService {
       );
     }
 
-    // 7. Anti-Fraud Rule #6: Composite Duplicate Detection
-    const trackingNumberPersian = toPersianDigits(trackingNumber);
-    const sourceCardLast4Persian = toPersianDigits(sourceCardLast4);
+    // 7. Anti-Fraud Rule #6: Composite Duplicate Detection (when tracking number is available)
+    const paymentId = asPaymentId(randomUUID());
+    let paymentIdempotencyKey = `pay_c2c_payment:${paymentId}`;
 
-    let duplicatePayment = await this.store.findDuplicateCardToCardPayment({
-      trackingNumber,
-      amount: input.amount,
-      sourceCardLast4,
-    });
-    if (
-      !duplicatePayment &&
-      (trackingNumber !== trackingNumberPersian || sourceCardLast4 !== sourceCardLast4Persian)
-    ) {
-      duplicatePayment = await this.store.findDuplicateCardToCardPayment({
-        trackingNumber: trackingNumberPersian,
-        amount: input.amount,
-        sourceCardLast4: sourceCardLast4Persian,
-      });
-    }
-    if (duplicatePayment) {
-      throw new DomainError(
-        "conflict",
-        "این پرداخت با این مشخصات و شماره پیگیری قبلاً در سیستم ثبت شده است.",
-      );
-    }
+    if (trackingNumber) {
+      const trackingNumberPersian = toPersianDigits(trackingNumber);
 
-    // Global tracking number check for non-rejected payments (check both ASCII and Persian equivalents)
-    let existingByTracking =
-      await this.store.findPaymentByTrackingNumber(trackingNumber);
-    if (!existingByTracking && trackingNumber !== trackingNumberPersian) {
-      existingByTracking =
-        await this.store.findPaymentByTrackingNumber(trackingNumberPersian);
-    }
-    if (
-      existingByTracking &&
-      existingByTracking.status !== "admin_rejected" &&
-      existingByTracking.status !== "failed" &&
-      existingByTracking.status !== "cancelled"
-    ) {
-      throw new DomainError(
-        "conflict",
-        "این شماره پیگیری قبلاً برای پرداخت دیگری استفاده شده است.",
-      );
+      if (sourceCardLast4) {
+        const sourceCardLast4Persian = toPersianDigits(sourceCardLast4);
+        let duplicatePayment = await this.store.findDuplicateCardToCardPayment({
+          trackingNumber,
+          amount: input.amount,
+          sourceCardLast4,
+        });
+        if (
+          !duplicatePayment &&
+          (trackingNumber !== trackingNumberPersian ||
+            sourceCardLast4 !== sourceCardLast4Persian)
+        ) {
+          duplicatePayment = await this.store.findDuplicateCardToCardPayment({
+            trackingNumber: trackingNumberPersian,
+            amount: input.amount,
+            sourceCardLast4: sourceCardLast4Persian,
+          });
+        }
+        if (duplicatePayment) {
+          throw new DomainError(
+            "conflict",
+            "این پرداخت با این مشخصات و شماره پیگیری قبلاً در سیستم ثبت شده است.",
+          );
+        }
+      }
+
+      // Global tracking number check for active (non-rejected/non-failed/non-cancelled) payments
+      // (check both ASCII and Persian equivalents)
+      let existingByTracking =
+        await this.store.findActivePaymentByTrackingNumber(trackingNumber);
+      if (!existingByTracking && trackingNumber !== trackingNumberPersian) {
+        existingByTracking =
+          await this.store.findActivePaymentByTrackingNumber(trackingNumberPersian);
+      }
+      if (existingByTracking) {
+        throw new DomainError(
+          "conflict",
+          "این شماره پیگیری قبلاً برای پرداخت دیگری استفاده شده است.",
+        );
+      }
+
+      // Compute deterministic idempotency key:
+      // - First attempt uses legacy format `pay_c2c_${trackingNumber}`
+      // - Resubmissions after admin_rejected/failed/cancelled use `pay_c2c_${trackingNumber}:retry:${count + 1}`
+      //   so two concurrent resubmissions still collide on the UNIQUE constraint!
+      const priorAttemptsAscii =
+        await this.store.countPaymentsByTrackingNumber(trackingNumber);
+      const priorAttemptsPersian =
+        trackingNumber !== trackingNumberPersian
+          ? await this.store.countPaymentsByTrackingNumber(trackingNumberPersian)
+          : 0;
+      const totalPriorAttempts = priorAttemptsAscii + priorAttemptsPersian;
+      paymentIdempotencyKey =
+        totalPriorAttempts === 0
+          ? `pay_c2c_${trackingNumber}`
+          : `pay_c2c_${trackingNumber}:retry:${totalPriorAttempts + 1}`;
     }
 
     // 8. Prepare IDs and Expiration
     const now = new Date();
     const nowIso = now.toISOString();
     const orderId = asOrderId(randomUUID());
-    const paymentId = asPaymentId(randomUUID());
     const entitlementId = asUserEntitlementId(randomUUID());
     const orderNumber = generateOrderNumber("C2C");
 
@@ -1199,19 +1446,19 @@ export class CommerceService {
         method: "card_to_card",
         trackingNumber,
         sourceCardLast4,
-        payerName: input.payerName?.trim() || null,
+        payerName: resolvedPayerName,
         type: product.type,
         ...(input.analytics ? { analytics: input.analytics } : {}),
         ...(promoEvalResult ? {
-
-          couponCode: input.couponCode,
+          couponCode: input.couponCode ?? null,
+          triggerType: input.couponCode ? "coupon" : "auto",
           promotionId: promoEvalResult.promotionId,
           redemptionId: promoEvalResult.redemptionId,
           discountAmount: promoEvalResult.discountAmount,
           cashbackAmount: promoEvalResult.cashbackAmount,
           benefitType: promoEvalResult.benefitType,
           benefitValue: promoEvalResult.benefitValue,
-          originalAmount: product.price,
+          originalAmount: product.type === "wallet_topup" ? payableAmount : product.price,
         } : {}),
       },
       createdAt: nowIso,
@@ -1228,11 +1475,11 @@ export class CommerceService {
       authority: null,
       transactionId: trackingNumber,
       status: "pending_admin_review",
-      idempotencyKey: `pay_c2c_${trackingNumber}`,
+      idempotencyKey: paymentIdempotencyKey,
       rawCallbackMetadata: null,
       paidAt: (() => {
-        if (!input.paymentDate) return nowIso;
-        const parsed = new Date(input.paymentDate);
+        if (!resolvedPaymentDate) return nowIso;
+        const parsed = new Date(resolvedPaymentDate);
         if (isNaN(parsed.getTime()) || parsed.getFullYear() < 2000) {
           return nowIso;
         }
@@ -1240,21 +1487,43 @@ export class CommerceService {
       })(),
       trackingNumber,
       sourceCardLast4,
-      payerName: input.payerName?.trim() || null,
-      receiptUrl: input.receiptUrl?.trim() || null,
-      initialValidationResult: {
-        amountMatched: true,
-        formatValid: true,
-        checkedAt: nowIso,
-        planTitle: product.title,
-        paymentExtraction: input.rawPaymentText
-          ? {
-              sanitizedPaymentText: sanitizePaymentText(input.rawPaymentText),
-              extractionMethod: input.extractionMethod || "manual",
-              extractedAt: nowIso,
-            }
-          : undefined,
-      },
+      payerName: resolvedPayerName,
+      receiptUrl: canonicalReceiptUrl,
+      initialValidationResult: (() => {
+        const amountCheck = evaluateReceiptAmountCheck({
+          rawPaymentText: trimmedRawPaymentText,
+          expectedAmount: payableAmount,
+          destinationCardNumber: c2cInfo.destinationCardNumber,
+        });
+        const detectedExtractionMethod =
+          input.extractionMethod ??
+          (ruleExtracted &&
+          (ruleExtracted.data.trackingNumber ||
+            ruleExtracted.data.sourceCardLast4 ||
+            ruleExtracted.data.amount !== null)
+            ? "rule"
+            : "manual");
+        return {
+          amountMatched: amountCheck.amountMatched,
+          formatValid: true,
+          checkedAt: nowIso,
+          planTitle: product.title,
+          amountCheck,
+          pricing: {
+            originalAmount: product.type === "wallet_topup" ? payableAmount : product.price,
+            discountAmount: promoEvalResult?.discountAmount ?? 0,
+            payableAmount,
+            couponCode: input.couponCode ?? null,
+          },
+          paymentExtraction: trimmedRawPaymentText
+            ? {
+                sanitizedPaymentText: sanitizePaymentText(trimmedRawPaymentText),
+                extractionMethod: detectedExtractionMethod,
+                extractedAt: nowIso,
+              }
+            : undefined,
+        };
+      })(),
       rejectionReason: null,
       reviewedAt: null,
       reviewedBy: null,
@@ -1278,17 +1547,23 @@ export class CommerceService {
       };
     }
 
-    // 9. Execute Atomic Transaction (Order + Payment + Sub? + Entitlement?)
+    // 9. Execute Atomic Transaction (Order + Payment + Sub? + Entitlement? + Redemption link?)
     const result = await this.store.submitCardToCardTransaction({
       order: orderRecord,
       payment: paymentRecord,
       subscription: subscriptionRecord,
       entitlement: entitlementRecord,
+      linkRedemption:
+        promoEvalResult && this.promotionService
+          ? async (createdOrderId, tx) => {
+              await this.promotionService!.linkRedemptionToOrder(
+                promoEvalResult.redemptionId,
+                createdOrderId,
+                tx,
+              );
+            }
+          : undefined,
     });
-
-    if (promoEvalResult && this.promotionService) {
-      await this.promotionService.linkRedemptionToOrder(promoEvalResult.redemptionId, orderId);
-    }
 
     // 10. Emit Audit Log
     if (this.auditService) {
@@ -1306,9 +1581,9 @@ export class CommerceService {
             productTitle: product.title,
             productType: product.type,
             amount: input.amount,
-            trackingNumber,
-            sourceCardLast4,
-            payerName: input.payerName?.trim() || undefined,
+            trackingNumber: trackingNumber || undefined,
+            sourceCardLast4: sourceCardLast4 || undefined,
+            payerName: resolvedPayerName || undefined,
             paymentDate: paymentRecord.paidAt || undefined,
             expiresAt: entitlementExpiresAt,
             requestId,
@@ -1349,6 +1624,578 @@ export class CommerceService {
         ).catch(() => {});
       }
       throw err;
+    }
+  }
+
+  /**
+   * Atomically completes a 100%-discounted (free) order backed by a server-verified coupon.
+   *
+   * Security guarantees:
+   * - Zero amount alone never authorizes completion; a valid coupon reducing payableAmount to 0 is mandatory.
+   * - Rejects wallet_topup.
+   * - Creates Order (paid, amount=0), Payment record (gateway="coupon_free", status="paid", amount=0),
+   *   Subscription/Entitlement, links & finalizes the Promotion Redemption inside a single DB transaction.
+   * - Never creates a zero-amount wallet transaction or card-to-card receipt record.
+   */
+  async completeFreeOrder(
+    actor: Actor,
+    input: {
+      productId: ProductId;
+      couponCode: string;
+      idempotencyKey?: string;
+      analytics?: Record<string, unknown>;
+    },
+    requestId: string,
+  ): Promise<CardToCardSubmissionResult> {
+    const trimmedCoupon = input.couponCode?.trim() ?? "";
+    const normalizedCoupon = trimmedCoupon.toUpperCase();
+    if (!trimmedCoupon) {
+      throw new DomainError(
+        "bad_request",
+        "برای تکمیل سفارش رایگان، وارد کردن کد تخفیف ۱۰۰ درصدی معتبر الزامی است.",
+      );
+    }
+
+    const rawIdempotencyKey = input.idempotencyKey?.trim() ?? "";
+    if (rawIdempotencyKey.length > 0) {
+      if (
+        rawIdempotencyKey.length > 120 ||
+        !/^[A-Za-z0-9_.:-]+$/.test(rawIdempotencyKey)
+      ) {
+        throw new DomainError(
+          "bad_request",
+          "کلید Idempotency نامعتبر است.",
+        );
+      }
+    }
+    const scopedIdempotencyKey = rawIdempotencyKey
+      ? `pay_free_${actor.userId}:${rawIdempotencyKey}`
+      : null;
+
+    const resolveExistingFreeOrder = async (
+      existingPayment: PaymentRecord,
+      productType: string,
+    ): Promise<CardToCardSubmissionResult> => {
+      if (existingPayment.userId !== actor.userId) {
+        throw new DomainError(
+          "forbidden",
+          "شما اجازه استفاده از این کلید عملیات را ندارید.",
+        );
+      }
+      const existingOrder = await this.store.findOrderById(existingPayment.orderId);
+      if (!existingOrder) {
+        throw new DomainError("conflict", "سفارش مرتبط با این کلید یافت نشد.");
+      }
+      const existingMeta = (existingOrder.metadata ?? {}) as Record<string, unknown>;
+      const existingCoupon =
+        typeof existingMeta.couponCode === "string"
+          ? existingMeta.couponCode.toUpperCase()
+          : "";
+      if (
+        existingOrder.productId !== input.productId ||
+        existingCoupon !== normalizedCoupon
+      ) {
+        throw new DomainError(
+          "conflict",
+          "این کلید Idempotency قبلاً برای محصول یا کد تخفیف دیگری استفاده شده است.",
+        );
+      }
+
+      const subs = await this.store.listSubscriptionsByUser(actor.userId);
+      const existingSub = subs.find((s) => s.orderId === existingOrder.id);
+      const ents = await this.store.listActiveEntitlements(actor.userId);
+      const existingEnt = ents.find((e) => e.orderId === existingOrder.id);
+
+      return {
+        success: true,
+        orderId: existingOrder.id,
+        paymentId: existingPayment.id,
+        subscriptionId: existingSub?.id,
+        status: existingPayment.status,
+        subscriptionStatus: existingSub?.status,
+        expiresAt: existingSub?.expiresAt ?? existingEnt?.expiresAt ?? undefined,
+        entitlementId: existingEnt?.id,
+        attemptId:
+          existingEnt?.resourceType === "special_exam"
+            ? (existingEnt.resourceId ?? undefined)
+            : undefined,
+        message:
+          productType === "special_exam"
+            ? "سفارش رایگان با کد تخفیف ۱۰۰ درصدی تکمیل شد و آزمون ویژه آماده است."
+            : "سفارش رایگان با کد تخفیف ۱۰۰ درصدی با موفقیت تکمیل و دسترسی شما فعال شد.",
+      };
+    };
+
+    const promotionService = this.promotionService;
+    if (!promotionService) {
+      throw new DomainError(
+        "bad_request",
+        "سیستم کد تخفیف در حال حاضر در دسترس نیست.",
+      );
+    }
+
+    const product = await this.getProduct(input.productId);
+    if (product.type === "wallet_topup") {
+      throw new DomainError(
+        "bad_request",
+        "امکان تکمیل رایگان برای شارژ کیف پول وجود ندارد.",
+      );
+    }
+
+    if (scopedIdempotencyKey) {
+      const existingPayment =
+        await this.store.findPaymentByIdempotencyKey(scopedIdempotencyKey);
+      if (existingPayment) {
+        return resolveExistingFreeOrder(existingPayment, product.type);
+      }
+      const inFlight = this.inFlightFreeOrders.get(scopedIdempotencyKey);
+      if (inFlight) {
+        const winnerResult = await inFlight;
+        // Re-validate ownership, productId, and couponCode against the committed winner
+        const winnerPayment =
+          await this.store.findPaymentByIdempotencyKey(scopedIdempotencyKey);
+        if (winnerPayment) {
+          return resolveExistingFreeOrder(winnerPayment, product.type);
+        }
+        return winnerResult;
+      }
+    }
+
+    const executeFreeOrder = async (): Promise<CardToCardSubmissionResult> => {
+
+    if (product.targetType === "content_pack" && product.targetId && this.contentPackStore) {
+      const pack = await this.contentPackStore.findById(product.targetId as import("@avana/domain").ContentPackId);
+      if (
+        !pack ||
+        pack.status !== "published" ||
+        pack.deletedAt !== null ||
+        pack.metadata.accessType !== "paid"
+      ) {
+        throw new DomainError(
+          "bad_request",
+          "این بسته آموزشی در حال حاضر منتشر نشده یا قابل خرید نیست.",
+        );
+      }
+    }
+
+    if (product.targetType === "content" && product.targetId && this.lessonStore) {
+      const lesson = await this.lessonStore.findById(product.targetId as import("@avana/domain").LessonId);
+      if (
+        !lesson ||
+        lesson.publicationStatus !== "published" ||
+        lesson.deletedAt !== null
+      ) {
+        throw new DomainError(
+          "bad_request",
+          "این محتوای آموزشی در حال حاضر منتشر نشده یا قابل خرید نیست.",
+        );
+      }
+    }
+
+    if (product.type === "special_exam") {
+      const qCount = Number((product.metadata as Record<string, unknown>)?.questionCount) || 20;
+      const expectedPrice = calculateSpecialExamPrice(qCount);
+      if (product.price !== expectedPrice) {
+        throw new DomainError(
+          "bad_request",
+          `قیمت آزمون ویژه (${product.price} تومان) با فرمول قیمت‌گذاری (${expectedPrice} تومان برای ${qCount} سؤال) مطابقت ندارد.`,
+        );
+      }
+    }
+
+    const useAtomicTxReservation =
+      typeof promotionService.reservePromotionRedemption === "function";
+
+    let promoEvalResult: Awaited<
+      ReturnType<PromotionService["evaluateAndReservePromotion"]>
+    > | null = null;
+    let promoValidationPreview: {
+      promotionId: string;
+      discountAmount: number;
+      cashbackAmount: number;
+      payableAmount: number;
+      benefitType: string;
+      benefitValue: number;
+    } | null = null;
+
+    if (useAtomicTxReservation) {
+      // Read-only pre-check before starting the atomic transaction.
+      // Authoritative row-locked validation, reservation, and finalization all run
+      // inside `submitCardToCardTransaction` on the exact same DB transaction `tx`,
+      // eliminating cross-connection cancellation races on duplicate idempotency keys.
+      const precheck = await promotionService.validateCoupon(
+        trimmedCoupon,
+        actor.userId,
+        [
+          {
+            productId: product.id,
+            productType: product.type,
+            price: product.price,
+          },
+        ],
+      );
+      if (!precheck.valid || !precheck.benefit || !precheck.promotion) {
+        if (scopedIdempotencyKey) {
+          const winnerPayment =
+            await this.store.findPaymentByIdempotencyKey(scopedIdempotencyKey);
+          if (winnerPayment) {
+            return resolveExistingFreeOrder(winnerPayment, product.type);
+          }
+        }
+        throw new DomainError("bad_request", precheck.reason || "کد تخفیف معتبر نیست.");
+      }
+      if (precheck.benefit.payableAmount !== 0) {
+        throw new DomainError(
+          "bad_request",
+          "این کد تخفیف شامل تخفیف ۱۰۰ درصدی نیست و امکان تکمیل رایگان وجود ندارد.",
+        );
+      }
+      promoValidationPreview = {
+        promotionId: String(precheck.promotion.id),
+        discountAmount: precheck.benefit.discountAmount,
+        cashbackAmount: precheck.benefit.cashbackAmount,
+        payableAmount: precheck.benefit.payableAmount,
+        benefitType: precheck.promotion.benefitType,
+        benefitValue: precheck.promotion.benefitValue,
+      };
+    } else {
+      try {
+        promoEvalResult = await promotionService.evaluateAndReservePromotion({
+          userId: actor.userId,
+          code: trimmedCoupon,
+          orderAmount: product.price,
+          productId: product.id,
+          productType: product.type,
+        });
+      } catch (reserveErr) {
+        // Cross-connection idempotent replay: if a concurrent call with the same
+        // idempotencyKey already consumed the last coupon slot and committed, replay it.
+        if (scopedIdempotencyKey) {
+          const winnerPayment =
+            await this.store.findPaymentByIdempotencyKey(scopedIdempotencyKey);
+          if (winnerPayment) {
+            return resolveExistingFreeOrder(winnerPayment, product.type);
+          }
+        }
+        throw reserveErr;
+      }
+    }
+
+    const effectivePromo = promoEvalResult ?? promoValidationPreview!;
+    let createdSpecialExamAttemptId: string | null = null;
+    let specialExamAttemptInTx = false;
+    const freeOrderId = asOrderId(randomUUID());
+    const freePaymentId = asPaymentId(randomUUID());
+    const effectivePaymentIdempotencyKey =
+      scopedIdempotencyKey ?? `pay_free_${freeOrderId}`;
+
+    try {
+      if (effectivePromo.payableAmount !== 0) {
+        throw new DomainError(
+          "bad_request",
+          "این کد تخفیف شامل تخفیف ۱۰۰ درصدی نیست و امکان تکمیل رایگان وجود ندارد.",
+        );
+      }
+
+      const now = new Date();
+      const nowIso = now.toISOString();
+      const orderId = freeOrderId;
+      const paymentId = freePaymentId;
+      const entitlementId = asUserEntitlementId(randomUUID());
+      const orderNumber = generateOrderNumber("FREE");
+
+      let subscriptionRecord: UserSubscriptionRecord | undefined;
+      let entitlementResourceType: EntitlementResourceType = "subscription";
+      let entitlementResourceId: string | null = null;
+      let entitlementExpiresAt: string | null = null;
+
+      if (product.type === "subscription") {
+        const subscriptionId = asUserSubscriptionId(randomUUID());
+        const durationDays = product.durationDays ?? 30;
+        const existingSub = await this.store.findActiveSubscription(actor.userId, now);
+        const baseDate =
+          existingSub && new Date(existingSub.expiresAt).getTime() > now.getTime()
+            ? new Date(existingSub.expiresAt)
+            : now;
+        entitlementExpiresAt = calculateSubscriptionExpiry(baseDate, durationDays).toISOString();
+
+        subscriptionRecord = {
+          id: subscriptionId,
+          userId: actor.userId,
+          productId: product.id,
+          orderId,
+          status: "active",
+          startedAt: nowIso,
+          expiresAt: entitlementExpiresAt,
+          createdAt: nowIso,
+          updatedAt: nowIso,
+        };
+        entitlementResourceType = "subscription";
+        entitlementResourceId = null;
+      } else if (product.type === "content_pack") {
+        entitlementResourceType = "content_pack";
+        entitlementResourceId = product.targetId;
+        entitlementExpiresAt = null;
+      } else if (product.type === "course") {
+        entitlementResourceType = "course";
+        entitlementResourceId =
+          ((product.metadata as Record<string, unknown>)?.courseId as string | undefined) ??
+          product.targetId;
+        entitlementExpiresAt = null;
+      } else if (product.type === "content") {
+        entitlementResourceType = "content";
+        entitlementResourceId = product.targetId;
+        entitlementExpiresAt = null;
+      } else if (product.type === "special_exam") {
+        entitlementResourceType = "special_exam";
+        entitlementResourceId = null;
+        entitlementExpiresAt = null;
+      }
+
+      const orderRecord: OrderRecord = {
+        id: orderId,
+        userId: actor.userId,
+        productId: product.id,
+        orderNumber,
+        amount: 0,
+        currency: product.currency,
+        status: "paid",
+        metadata: {
+          method: "coupon_free",
+          type: product.type,
+          couponCode: normalizedCoupon,
+          promotionId: effectivePromo.promotionId,
+          ...(promoEvalResult?.redemptionId ? { redemptionId: promoEvalResult.redemptionId } : {}),
+          discountAmount: effectivePromo.discountAmount,
+          cashbackAmount: effectivePromo.cashbackAmount,
+          benefitType: effectivePromo.benefitType,
+          benefitValue: effectivePromo.benefitValue,
+          originalAmount: product.price,
+          ...(input.analytics ? { analytics: input.analytics } : {}),
+        },
+        createdAt: nowIso,
+        updatedAt: nowIso,
+      };
+
+      const paymentRecord: PaymentRecord = {
+        id: paymentId,
+        orderId,
+        userId: actor.userId,
+        amount: 0,
+        currency: product.currency,
+        gateway: "coupon_free",
+        authority: null,
+        transactionId: `free_${orderId}`,
+        status: "paid",
+        idempotencyKey: effectivePaymentIdempotencyKey,
+        rawCallbackMetadata: null,
+        paidAt: nowIso,
+        trackingNumber: null,
+        sourceCardLast4: null,
+        payerName: null,
+        receiptUrl: null,
+        initialValidationResult: {
+          amountMatched: true,
+          formatValid: true,
+          checkedAt: nowIso,
+          planTitle: product.title,
+          pricing: {
+            originalAmount: product.price,
+            discountAmount: effectivePromo.discountAmount,
+            payableAmount: 0,
+            couponCode: normalizedCoupon,
+          },
+        },
+        rejectionReason: null,
+        reviewedAt: nowIso,
+        reviewedBy: null,
+        createdAt: nowIso,
+        updatedAt: nowIso,
+      };
+
+      const entitlementRecord: UserEntitlementRecord | undefined =
+        product.type === "special_exam" && !this.studyService
+          ? undefined
+          : {
+              id: entitlementId,
+              userId: actor.userId,
+              resourceType: entitlementResourceType,
+              resourceId: entitlementResourceId,
+              sourceType: "purchase",
+              orderId,
+              startsAt: nowIso,
+              expiresAt: entitlementExpiresAt,
+              createdAt: nowIso,
+              updatedAt: nowIso,
+            };
+
+      const result = await this.store.submitCardToCardTransaction({
+        order: orderRecord,
+        payment: paymentRecord,
+        subscription: subscriptionRecord,
+        entitlement: entitlementRecord,
+        beforeEntitlement:
+          product.type === "special_exam" && this.studyService
+            ? async (createdOrderId, tx) => {
+                const attemptResult =
+                  await this.studyService!.createSpecialExamAttempt(
+                    actor,
+                    ((product.metadata as Record<string, unknown>)?.organizationId as string | undefined) ||
+                      "00000000-0000-0000-0000-000000000001",
+                    product,
+                    createdOrderId,
+                    { tx },
+                  );
+                createdSpecialExamAttemptId = attemptResult.attempt.id;
+                specialExamAttemptInTx = Boolean(tx);
+                return attemptResult.attempt.id;
+              }
+            : undefined,
+        linkRedemption: async (createdOrderId, tx) => {
+          if (tx && useAtomicTxReservation) {
+            const reserved = await promotionService.reservePromotionRedemption(tx, {
+              rawCode: trimmedCoupon,
+              userId: actor.userId,
+              orderId: createdOrderId,
+              items: [
+                {
+                  productId: product.id,
+                  productType: product.type,
+                  price: product.price,
+                },
+              ],
+              orderOriginalAmount: product.price,
+            });
+            if (reserved.benefit.payableAmount !== 0) {
+              throw new DomainError(
+                "bad_request",
+                "این کد تخفیف شامل تخفیف ۱۰۰ درصدی نیست و امکان تکمیل رایگان وجود ندارد.",
+              );
+            }
+          } else {
+            await promotionService.linkRedemptionToOrder(
+              promoEvalResult!.redemptionId,
+              createdOrderId,
+              tx,
+            );
+          }
+          const finalizeRes = tx
+            ? await promotionService.finalizePromotionForPaidOrder(
+                tx,
+                createdOrderId,
+                paymentId,
+                nowIso,
+              )
+            : await promotionService.finalizePromotionForPaidOrder(
+                createdOrderId,
+                paymentId,
+                nowIso,
+              );
+          if (!finalizeRes.finalized) {
+            throw new DomainError(
+              "conflict",
+              "رزرو کد تخفیف معتبر نیست یا توسط درخواست دیگری لغو شده است.",
+            );
+          }
+        },
+      });
+
+      if (this.auditService) {
+        await this.auditService.emit([
+          {
+            actorId: actor.userId,
+            organizationId: null,
+            action: "payment.completed",
+            entityType: "payment",
+            entityId: paymentId,
+            createdAt: nowIso,
+            details: {
+              method: "coupon_free",
+              orderId,
+              productId: product.id,
+              productTitle: product.title,
+              productType: product.type,
+              originalAmount: product.price,
+              discountAmount: effectivePromo.discountAmount,
+              amount: 0,
+              couponCode: trimmedCoupon.toUpperCase(),
+              requestId,
+              userId: actor.userId,
+            },
+          },
+        ]);
+      }
+
+      if (this.notificationService) {
+        void this.notificationService.notifyPurchaseCompleted(actor.userId, {
+          paymentId,
+          orderId,
+          productTitle: product.title,
+          productType: product.type,
+          targetId: product.targetId,
+        });
+      }
+
+      return {
+        success: true,
+        orderId: result.order.id,
+        paymentId: result.payment.id,
+        subscriptionId: result.subscription?.id,
+        status: result.payment.status,
+        subscriptionStatus: result.subscription?.status,
+        expiresAt: result.subscription?.expiresAt ?? entitlementExpiresAt ?? undefined,
+        entitlementId: result.entitlement?.id,
+        attemptId:
+          entitlementResourceType === "special_exam"
+            ? (result.entitlement?.resourceId ?? createdSpecialExamAttemptId ?? undefined)
+            : undefined,
+        message:
+          product.type === "special_exam"
+            ? "سفارش رایگان با کد تخفیف ۱۰۰ درصدی تکمیل شد و آزمون ویژه آماده است."
+            : "سفارش رایگان با کد تخفیف ۱۰۰ درصدی با موفقیت تکمیل و دسترسی شما فعال شد.",
+      };
+    } catch (err) {
+      if (promoEvalResult?.redemptionId) {
+        await promotionService
+          .cancelPromotionRedemptionById?.(
+            promoEvalResult.redemptionId,
+            "free_order_completion_failed",
+          )
+          .catch(() => {});
+      }
+
+      // Compensation logging only when attempt was NOT created inside a DB transaction
+      if (createdSpecialExamAttemptId && !specialExamAttemptInTx) {
+        process.stderr.write(
+          `[COMMERCE] Orphan special_exam attempt requires cleanup: attemptId=${createdSpecialExamAttemptId}, orderId=${freeOrderId}, userId=${actor.userId}, error=${String(err)}\n`,
+        );
+      }
+
+      // Handle concurrent duplicate race with the same client idempotency key:
+      // - Winner hit UNIQUE(idempotency_key) -> conflict
+      // - OR winner's evaluateAndReservePromotion cancelled loser's unlinked pending reservation
+      if (scopedIdempotencyKey) {
+        const winnerPayment =
+          await this.store.findPaymentByIdempotencyKey(scopedIdempotencyKey);
+        if (winnerPayment) {
+          return resolveExistingFreeOrder(winnerPayment, product.type);
+        }
+      }
+
+      throw err;
+    }
+    };
+
+    if (!scopedIdempotencyKey) {
+      return executeFreeOrder();
+    }
+
+    const runPromise = executeFreeOrder();
+    this.inFlightFreeOrders.set(scopedIdempotencyKey, runPromise);
+    try {
+      return await runPromise;
+    } finally {
+      this.inFlightFreeOrders.delete(scopedIdempotencyKey);
     }
   }
 

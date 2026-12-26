@@ -318,23 +318,79 @@ export class CourseService {
     });
   }
 
+  private isOfficialCourse(course: CourseRecord): boolean {
+    return (
+      course.isOfficial === true ||
+      (Boolean(this.systemOrganizationId) &&
+        course.organizationId === this.systemOrganizationId)
+    );
+  }
+
+  private isPrivilegedForOfficialCourse(
+    fullActor: Actor,
+    courseOrganizationId: OrganizationId,
+  ): boolean {
+    const systemOrgMembership = fullActor.memberships?.find(
+      (m) =>
+        Boolean(this.systemOrganizationId) &&
+        m.organizationId === this.systemOrganizationId,
+    );
+    const effectiveSystemRole = systemOrgMembership?.role ?? null;
+
+    return (
+      fullActor.globalRole === "platform_admin" ||
+      fullActor.role === "platform_admin" ||
+      fullActor.globalRole === "course_editor" ||
+      fullActor.role === "course_editor" ||
+      (fullActor.globalRole === "content_worker" &&
+        Boolean(this.systemOrganizationId) &&
+        courseOrganizationId === this.systemOrganizationId) ||
+      effectiveSystemRole === "organization_admin" ||
+      effectiveSystemRole === "content_worker" ||
+      effectiveSystemRole === "course_editor"
+    );
+  }
+
   /**
    * List courses enrolled/selected by the authenticated user in the given organization.
+   * Aligns visibility with getCourse / getCourseLearning: unpublished official/system
+   * courses are hidden from non-privileged learners.
    * Courses are sorted according to academic field relevance, with CANONICAL_COURSES priority order as tie-breaker.
    */
   async listMyCourses(
     actor: Actor,
     organizationId: OrganizationId,
   ): Promise<CourseRecord[]> {
-    await this.resolveActorAndAuthorize(actor, organizationId, "course:read", {
-      resourceType: "course",
-    });
+    const fullActor = await this.resolveActorAndAuthorize(
+      actor,
+      organizationId,
+      "course:read",
+      {
+        resourceType: "course",
+      },
+    );
 
     const courses = await this.store.listUserCourses(
       actor.userId,
       organizationId,
       this.systemOrganizationId,
     );
+
+    const visibleCourses = courses.filter((course) => {
+      if (this.isOfficialCourse(course)) {
+        const isPublished = (course.status ?? "published") === "published";
+        if (
+          !isPublished &&
+          !this.isPrivilegedForOfficialCourse(
+            fullActor,
+            course.organizationId as OrganizationId,
+          )
+        ) {
+          return false;
+        }
+      }
+      return true;
+    });
 
     let userMajor: string | null = null;
     if (this.userStore && actor.userId) {
@@ -349,7 +405,7 @@ export class CourseService {
     }
 
     const canonicalOrder: readonly string[] = CANONICAL_COURSES;
-    return courses.slice().sort((a, b) => {
+    return visibleCourses.slice().sort((a, b) => {
       const scoreA = scoreCourseRelevance(a.targetAcademicFields, userMajor).score;
       const scoreB = scoreCourseRelevance(b.targetAcademicFields, userMajor).score;
       if (scoreB !== scoreA) {
@@ -436,6 +492,11 @@ export class CourseService {
 
   /**
    * Atomically synchronize the user's selected courses.
+   *
+   * - Validates newly requested course IDs independently of pre-existing memberships.
+   * - Prevents adding unauthorized, cross-tenant, or unpublished official courses.
+   * - Preserves hidden/historical memberships (e.g., official courses moved to 'review'
+   *   or soft-deleted courses) instead of blocking sync or silently deleting them.
    */
   async syncMyCourses(
     actor: Actor,
@@ -446,12 +507,38 @@ export class CourseService {
       resourceType: "course",
     });
 
-    // Verify all specified courses exist and are accessible
-    for (const cId of courseIds) {
-      await this.getCourse(actor, organizationId, cId);
+    const requestedUniqueIds = Array.from(new Set(courseIds));
+    const rawExistingIds = this.store.listUserCourseIds
+      ? await this.store.listUserCourseIds(actor.userId)
+      : (await this.store.listUserCourses(actor.userId)).map((c) => c.id);
+    const existingIdSet = new Set<CourseId>(rawExistingIds);
+
+    // Determine which existing memberships are currently visible to the user in "My Courses"
+    const currentlyVisibleCourses = await this.listMyCourses(actor, organizationId);
+    const visibleIdSet = new Set<CourseId>(currentlyVisibleCourses.map((c) => c.id));
+
+    // Preserve historical/hidden memberships that cannot be managed in the visible catalog UI
+    const preservedHiddenIds = rawExistingIds.filter((id) => !visibleIdSet.has(id));
+
+    // Validate every newly added course ID against full tenant & publication rules
+    const newlyRequestedIds = requestedUniqueIds.filter((id) => !existingIdSet.has(id));
+    for (const cId of newlyRequestedIds) {
+      const course = await this.getCourse(actor, organizationId, cId);
+      const isOfficial = this.isOfficialCourse(course);
+      const isOwnOrgCourse = course.organizationId === organizationId;
+      if (!isOfficial && !isOwnOrgCourse && course.status !== "published") {
+        throw new DomainError(
+          "bad_request",
+          "این دوره در حال حاضر برای ثبت‌نام در دسترس نیست.",
+        );
+      }
     }
 
-    await this.store.syncUserCourses(actor.userId, courseIds);
+    const finalTargetIds = Array.from(
+      new Set<CourseId>([...requestedUniqueIds, ...preservedHiddenIds]),
+    );
+
+    await this.store.syncUserCourses(actor.userId, finalTargetIds);
     return this.listMyCourses(actor, organizationId);
   }
 
@@ -611,24 +698,14 @@ export class CourseService {
       },
     );
 
-    // Unpublished official courses must not be accessible to students or unrelated organization admins
-    const systemOrgMembership = fullActor.memberships?.find(
-      (m) => !!this.systemOrganizationId && m.organizationId === this.systemOrganizationId,
+    // Unpublished official/system courses must not be accessible to students or unrelated organization admins
+    const isPrivilegedAdmin = this.isPrivilegedForOfficialCourse(
+      fullActor,
+      course.organizationId as OrganizationId,
     );
-    const effectiveSystemRole = systemOrgMembership?.role ?? null;
-
-    const isPrivilegedAdmin =
-      fullActor.globalRole === "platform_admin" ||
-      fullActor.role === "platform_admin" ||
-      fullActor.globalRole === "course_editor" ||
-      fullActor.role === "course_editor" ||
-      (fullActor.globalRole === "content_worker" && !!this.systemOrganizationId && course.organizationId === this.systemOrganizationId) ||
-      effectiveSystemRole === "organization_admin" ||
-      effectiveSystemRole === "content_worker" ||
-      effectiveSystemRole === "course_editor";
 
     if (
-      course.isOfficial === true &&
+      this.isOfficialCourse(course) &&
       course.status !== "published" &&
       !isPrivilegedAdmin
     ) {
@@ -1669,24 +1746,14 @@ export class CourseService {
       throw new DomainError("not_found", "Course not found");
     }
 
-    // Unpublished official courses must not be accessible to students or unrelated organization admins
-    const systemOrgMembership = fullActor.memberships?.find(
-      (m) => !!this.systemOrganizationId && m.organizationId === this.systemOrganizationId,
+    // Unpublished official/system courses must not be accessible to students or unrelated organization admins
+    const isPrivilegedAdmin = this.isPrivilegedForOfficialCourse(
+      fullActor,
+      course.organizationId as OrganizationId,
     );
-    const effectiveSystemRole = systemOrgMembership?.role ?? null;
-
-    const isPrivilegedAdmin =
-      fullActor.globalRole === "platform_admin" ||
-      fullActor.role === "platform_admin" ||
-      fullActor.globalRole === "course_editor" ||
-      fullActor.role === "course_editor" ||
-      (fullActor.globalRole === "content_worker" && !!this.systemOrganizationId && course.organizationId === this.systemOrganizationId) ||
-      effectiveSystemRole === "organization_admin" ||
-      effectiveSystemRole === "content_worker" ||
-      effectiveSystemRole === "course_editor";
 
     if (
-      course.isOfficial === true &&
+      this.isOfficialCourse(course) &&
       course.status !== "published" &&
       !isPrivilegedAdmin
     ) {

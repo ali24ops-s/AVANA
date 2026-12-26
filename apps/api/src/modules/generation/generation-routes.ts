@@ -23,6 +23,7 @@ import {
   type GeneratedContentId,
   type GeneratedContentType,
   type GenerationJobId,
+  type ModuleId,
   type OrganizationId,
   parseDocumentId,
   parseGeneratedContentId,
@@ -49,7 +50,7 @@ import type {
   ModuleStore,
   LessonStore,
 } from "../learning/learning-store.js";
-import type { CourseStore } from "../courses/course-store.js";
+import type { CoursePublicationStore, CourseStore } from "../courses/course-store.js";
 import type {
   GeneratedContentStore,
   GeneratedContentCitationStore,
@@ -71,6 +72,11 @@ import type { AuditService } from "../../observability/audit-service.js";
 import type { OrganizationStore } from "../organizations/organization-store.js";
 import type { NotificationService } from "../notifications/notification-service.js";
 import type { EntitlementService } from "../commerce/entitlement-service.js";
+import type { MindMapService } from "../study/mind-map-service.js";
+import type { PersonalSummaryStore } from "../study/personal-summary-store.js";
+import { PackExportService, type AvanaPackSectionType } from "./pack-export-service.js";
+import { ProtectedPackLicenseService } from "./protected-pack-license-service.js";
+import type { ProtectedPackLicenseStore } from "./protected-pack-license-store.js";
 
 export interface GenerationRouteOptions {
   sessionService: AuthMiddlewareDeps["sessionService"];
@@ -86,6 +92,7 @@ export interface GenerationRouteOptions {
   organizationStore?: OrganizationStore;
   auditService?: AuditService;
   courseStore?: CourseStore;
+  coursePublicationStore?: CoursePublicationStore;
   moduleStore?: ModuleStore;
   lessonStore?: LessonStore;
   flashcardStore?: FlashcardStore;
@@ -103,6 +110,11 @@ export interface GenerationRouteOptions {
   entitlementService?: EntitlementService;
   questionPatternStore?: import("./question-patterns-store.js").QuestionPatternStore;
   sourcePackStore?: import("../source-packs/source-pack-store.js").SourcePackStore;
+  mindMapService?: MindMapService;
+  personalSummaryStore?: PersonalSummaryStore;
+  protectedPackLicenseStore?: ProtectedPackLicenseStore;
+  protectedPackActivationUrl?: string;
+  serverEncryptionKey?: string | Buffer;
 }
 
 const UUID_RE =
@@ -200,6 +212,13 @@ export const generationRoutes: FastifyPluginAsync<
     service.setSourcePackStore(opts.sourcePackStore);
     if (adminService) {
       adminService.setSourcePackStore(opts.sourcePackStore);
+    }
+  }
+
+  if (opts.personalSummaryStore) {
+    service.contentStatusService.setPersonalSummaryStore(opts.personalSummaryStore);
+    if (adminService) {
+      adminService.contentStatusService.setPersonalSummaryStore(opts.personalSummaryStore);
     }
   }
 
@@ -383,6 +402,7 @@ export const generationRoutes: FastifyPluginAsync<
         flashcards?: boolean;
         exam?: boolean;
         review_summary?: boolean;
+        mind_map?: boolean;
       };
       id: string;
     };
@@ -400,6 +420,7 @@ export const generationRoutes: FastifyPluginAsync<
       if (body.flashcards === true) requestedTypes.push("flashcard");
       if (body.exam === true) requestedTypes.push("quiz");
       if (body.review_summary === true) requestedTypes.push("review_summary");
+      if (body.mind_map === true) requestedTypes.push("mind_map");
     }
     if (requestedTypes.length === 0) {
       requestedTypes = ["lesson", "flashcard", "quiz", "review_summary"];
@@ -440,6 +461,7 @@ export const generationRoutes: FastifyPluginAsync<
         quiz: estimate.userPrice.stagePrices.quiz?.roundedPriceToman,
         review_summary:
           estimate.userPrice.stagePrices.review_summary?.roundedPriceToman,
+        mind_map: estimate.userPrice.stagePrices.mind_map?.roundedPriceToman,
       },
     };
   };
@@ -458,31 +480,40 @@ export const generationRoutes: FastifyPluginAsync<
 
   // -----------------------------------------------------------------------
   // POST /v1/organizations/:organizationId/courses/:courseId/documents/:documentId/generate
+  // POST /v1/organizations/:organizationId/documents/:documentId/generate
+  // Shared handler; standalone route works without courseId.
   // -----------------------------------------------------------------------
-  app.post(
-    "/v1/organizations/:organizationId/courses/:courseId/documents/:documentId/generate",
-    { preHandler: [requireAuth] },
-    async (request, reply) => {
-      const actor = getActor(request);
-      const params = request.params as {
-        organizationId: string;
-        courseId: string;
-        documentId: string;
+  const handleGenerateDocument = async (request: unknown, reply: { code: (code: number) => unknown }) => {
+      const req = request as {
+        id: string;
+        params: {
+          organizationId: string;
+          courseId?: string;
+          documentId: string;
+        };
+        body?: {
+          types?: string[];
+          lesson?: boolean;
+          flashcards?: boolean;
+          exam?: boolean;
+          review_summary?: boolean;
+          mind_map?: boolean;
+          force?: boolean;
+          prompt_version?: string;
+          question_pattern_id?: string | null;
+          question_pattern_version?: number | null;
+          question_pattern_ids?: string[] | null;
+        };
       };
+      const actor = getActor(req);
+      const params = req.params;
       const organizationId = getOrganizationId(params);
       const documentId = getDocumentId(params);
-      const courseId = await resolveCourseIdForActor(params.courseId, actor);
+      const explicitCourseId = params.courseId
+        ? await resolveCourseIdForActor(params.courseId, actor)
+        : undefined;
 
-      const body = (request.body ?? {}) as {
-        types?: string[];
-        lesson?: boolean;
-        flashcards?: boolean;
-        exam?: boolean;
-        prompt_version?: string;
-        question_pattern_id?: string | null;
-        question_pattern_version?: number | null;
-        question_pattern_ids?: string[] | null;
-      };
+      const body = req.body ?? {};
 
       let requestedTypes: GeneratedContentType[] = [];
       if (Array.isArray(body.types) && body.types.length > 0) {
@@ -491,6 +522,8 @@ export const generationRoutes: FastifyPluginAsync<
         if (body.lesson === true) requestedTypes.push("lesson");
         if (body.flashcards === true) requestedTypes.push("flashcard");
         if (body.exam === true) requestedTypes.push("quiz");
+        if (body.review_summary === true) requestedTypes.push("review_summary");
+        if (body.mind_map === true) requestedTypes.push("mind_map");
       }
       if (requestedTypes.length === 0) {
         requestedTypes = ["lesson"];
@@ -507,8 +540,10 @@ export const generationRoutes: FastifyPluginAsync<
         throw new DomainError("not_found", "Document not found");
       }
 
-      // Course validation & authorization check if courseStore is wired
-      if (opts.courseStore) {
+      const courseId = explicitCourseId ?? doc.courseId ?? undefined;
+
+      // Course validation & authorization check when a course is specified
+      if (opts.courseStore && courseId) {
         const sysOrgId =
           opts.systemOrganizationId ??
           (process.env.SYSTEM_ORGANIZATION_ID as OrganizationId);
@@ -531,15 +566,21 @@ export const generationRoutes: FastifyPluginAsync<
         }
       }
 
-      await assertDocumentAssociatedWithCourse(
-        { documentStore: opts.documentStore, sourcePackStore: opts.sourcePackStore },
-        documentId,
-        courseId,
-        organizationId,
-      );
+      if (explicitCourseId) {
+        await assertDocumentAssociatedWithCourse(
+          { documentStore: opts.documentStore, sourcePackStore: opts.sourcePackStore },
+          documentId,
+          explicitCourseId,
+          organizationId,
+        );
+      }
 
       // Server-side validation against DB content status:
-      // Filter out any requested types that already exist in DB
+      // Filter out any requested types that already exist in DB.
+      // `force: true` is scoped strictly to mind_map regeneration so other types are unaffected.
+      const shouldForceMindMap = Boolean(
+        body.force === true && requestedTypes.includes("mind_map"),
+      );
       const contentStatus = await service.getDocumentContentStatus(
         actor,
         organizationId,
@@ -551,6 +592,9 @@ export const generationRoutes: FastifyPluginAsync<
         if (t === "lesson" && contentStatus.lesson.generated) return false;
         if (t === "flashcard" && contentStatus.flashcards.generated) return false;
         if (t === "quiz" && contentStatus.exam.generated) return false;
+        if (t === "mind_map" && contentStatus.mind_map?.generated && !shouldForceMindMap) {
+          return false;
+        }
         return true;
       });
 
@@ -701,7 +745,7 @@ export const generationRoutes: FastifyPluginAsync<
       try {
         result = await queue.enqueueGenerationJob({
           jobId,
-          requestId: request.id,
+          requestId: req.id,
           actorUserId: actor.userId,
           actorRole: actor.role,
           organizationId,
@@ -710,6 +754,7 @@ export const generationRoutes: FastifyPluginAsync<
           types: nonExistingTypes,
           promptVersion: body.prompt_version,
           generationKey,
+          force: shouldForceMindMap ? true : undefined,
           generationContext,
           questionPatternId: resolvedPatternId,
           questionPatternVersion: resolvedPatternVersion,
@@ -747,11 +792,22 @@ export const generationRoutes: FastifyPluginAsync<
       // Async job accepted — return 202 with the job id the client polls.
       reply.code(202);
       return {
-        request_id: request.id,
+        request_id: req.id,
         job_id: result.generationJobId,
         status: result.status,
       };
-    },
+  };
+
+  app.post(
+    "/v1/organizations/:organizationId/courses/:courseId/documents/:documentId/generate",
+    { preHandler: [requireAuth] },
+    handleGenerateDocument,
+  );
+
+  app.post(
+    "/v1/organizations/:organizationId/documents/:documentId/generate",
+    { preHandler: [requireAuth] },
+    handleGenerateDocument,
   );
 
   // -----------------------------------------------------------------------
@@ -1175,6 +1231,82 @@ export const generationRoutes: FastifyPluginAsync<
     "/v1/organizations/:organizationId/documents/:documentId/generate/jobs/:jobId",
     { preHandler: [requireAuth] },
     handleGetGenerationJob,
+  );
+
+  // -----------------------------------------------------------------------
+  // GET /v1/organizations/:organizationId/documents/:documentId/mind-map
+  // GET /v1/organizations/:organizationId/courses/:courseId/documents/:documentId/mind-map
+  // Reads the latest document-level mind_map directly from generated_contents
+  // without requiring a Course or Module association.
+  // -----------------------------------------------------------------------
+  const handleGetDocumentMindMap = async (request: unknown) => {
+    const req = request as {
+      params: {
+        organizationId: string;
+        courseId?: string;
+        documentId: string;
+      };
+      id: string;
+    };
+    const actor = getActor(req);
+    const organizationId = getOrganizationId(req.params);
+    const documentId = getDocumentId(req.params);
+
+    const contents = await service.listByDocument(
+      actor,
+      organizationId,
+      documentId,
+    );
+
+    const mindMapContents = contents
+      .filter((c) => c.type === "mind_map" && c.payload && typeof c.payload === "object")
+      .sort((a, b) => new Date(b.updated_at).getTime() - new Date(a.updated_at).getTime());
+
+    const latest = mindMapContents[0];
+    if (!latest) {
+      return {
+        request_id: req.id,
+        has_mind_map: false,
+        mind_map: null,
+      };
+    }
+
+    const rawPayload = latest.payload as {
+      title?: string;
+      aiBase?: Record<string, unknown>;
+      promptVersion?: string;
+      model?: string;
+    };
+
+    return {
+      request_id: req.id,
+      has_mind_map: Boolean(rawPayload.aiBase),
+      mind_map: {
+        id: latest.id,
+        document_id: latest.document_id,
+        course_id: latest.course_id,
+        status: latest.status,
+        title: rawPayload.title ?? "نقشه ذهنی",
+        aiBase: rawPayload.aiBase ?? null,
+        model: latest.model ?? rawPayload.model ?? null,
+        prompt_version: latest.prompt_version ?? rawPayload.promptVersion ?? null,
+        token_usage: latest.token_usage,
+        created_at: latest.created_at,
+        updated_at: latest.updated_at,
+      },
+    };
+  };
+
+  app.get(
+    "/v1/organizations/:organizationId/documents/:documentId/mind-map",
+    { preHandler: [requireAuth] },
+    handleGetDocumentMindMap,
+  );
+
+  app.get(
+    "/v1/organizations/:organizationId/courses/:courseId/documents/:documentId/mind-map",
+    { preHandler: [requireAuth] },
+    handleGetDocumentMindMap,
   );
 
   // -----------------------------------------------------------------------
@@ -1744,6 +1876,537 @@ export const generationRoutes: FastifyPluginAsync<
         previous_status: result.previousStatus,
         job_id: result.jobId,
       };
+    },
+  );
+
+  // -----------------------------------------------------------------------
+  // POST /v1/organizations/:organizationId/courses/:courseId/documents/:documentId/pack/export
+  // POST /v1/organizations/:organizationId/documents/:documentId/pack/export
+  // Exports a standalone offline interactive HTML AVANA Pack (Standard & Protected Pack).
+  // -----------------------------------------------------------------------
+  const protectedPackLicenseService = opts.protectedPackLicenseStore
+    ? new ProtectedPackLicenseService({
+        licenseStore: opts.protectedPackLicenseStore,
+        orgStore: organizationStore,
+        serverEncryptionKey: opts.serverEncryptionKey,
+      })
+    : undefined;
+
+  const packExportService = new PackExportService({
+    contentStatusService: service.contentStatusService,
+    documentStore,
+    generatedContentStore,
+    courseStore: opts.courseStore,
+    coursePublicationStore: opts.coursePublicationStore,
+    moduleStore: opts.moduleStore,
+    lessonStore: opts.lessonStore,
+    flashcardStore: opts.flashcardStore,
+    quizStore: opts.quizStore,
+    quizQuestionStore: opts.quizQuestionStore,
+    mindMapService: opts.mindMapService,
+    entitlementService: opts.entitlementService,
+    systemOrganizationId: opts.systemOrganizationId,
+    protectedPackLicenseService,
+    protectedPackActivationUrl: opts.protectedPackActivationUrl,
+  });
+
+  const ALLOWED_PACK_TYPES = new Set<AvanaPackSectionType>([
+    "lesson",
+    "flashcard",
+    "quiz",
+    "review_summary",
+    "mind_map",
+  ]);
+
+  const handleExportAvanaPack = async (request: unknown, reply: unknown) => {
+    const req = request as {
+      params: {
+        organizationId: string;
+        courseId?: string;
+        documentId: string;
+      };
+      body?: {
+        types?: string[];
+      };
+    };
+    const rep = reply as {
+      header: (key: string, value: string) => typeof rep;
+      send: (payload: string) => unknown;
+    };
+
+    const actor = getActor(req);
+    const organizationId = getOrganizationId(req.params);
+    const documentId = getDocumentId(req.params);
+    const courseId = req.params.courseId
+      ? await resolveCourseIdForActor(req.params.courseId, actor)
+      : undefined;
+
+    const rawTypes = Array.isArray(req.body?.types) ? req.body.types : undefined;
+    const requestedTypes = rawTypes
+      ? rawTypes
+          .map((t) => String(t).trim().toLowerCase())
+          .filter((t): t is AvanaPackSectionType =>
+            ALLOWED_PACK_TYPES.has(t as AvanaPackSectionType),
+          )
+      : undefined;
+
+    const result = await packExportService.exportStandardPack({
+      actor,
+      organizationId,
+      documentId,
+      courseId,
+      requestedTypes:
+        requestedTypes && requestedTypes.length > 0 ? requestedTypes : undefined,
+    });
+
+    const encodedFilename = encodeURIComponent(result.filename);
+    return rep
+      .header("Content-Type", "text/html; charset=utf-8")
+      .header(
+        "Content-Disposition",
+        `attachment; filename="avana-pack.html"; filename*=UTF-8''${encodedFilename}`,
+      )
+      .header("X-Avana-Pack-Sections", result.includedSections.join(","))
+      .send(result.html);
+  };
+
+  app.post(
+    "/v1/organizations/:organizationId/courses/:courseId/documents/:documentId/pack/export",
+    { preHandler: [requireAuth] },
+    handleExportAvanaPack,
+  );
+
+  app.post(
+    "/v1/organizations/:organizationId/documents/:documentId/pack/export",
+    { preHandler: [requireAuth] },
+    handleExportAvanaPack,
+  );
+
+  const handleExportProtectedAvanaPack = async (
+    request: unknown,
+    reply: unknown,
+  ) => {
+    const req = request as {
+      ip?: string;
+      headers?: Record<string, string | string[] | undefined>;
+      params: {
+        organizationId: string;
+        courseId?: string;
+        documentId: string;
+      };
+      body?: {
+        types?: string[];
+        password?: unknown;
+        idempotencyKey?: unknown;
+        claimMode?: unknown;
+        ownerUserId?: unknown;
+      };
+    };
+    const rep = reply as {
+      header: (key: string, value: string) => typeof rep;
+      send: (payload: string) => unknown;
+    };
+
+    const actor = getActor(req);
+    const organizationId = getOrganizationId(req.params);
+    const documentId = getDocumentId(req.params);
+    const courseId = req.params.courseId
+      ? await resolveCourseIdForActor(req.params.courseId, actor)
+      : undefined;
+
+    const rawTypes = Array.isArray(req.body?.types) ? req.body.types : undefined;
+    const requestedTypes = rawTypes
+      ? rawTypes
+          .map((t) => String(t).trim().toLowerCase())
+          .filter((t): t is AvanaPackSectionType =>
+            ALLOWED_PACK_TYPES.has(t as AvanaPackSectionType),
+          )
+      : undefined;
+
+    const password =
+      typeof req.body?.password === "string" && req.body.password.length > 0
+        ? req.body.password
+        : undefined;
+    const claimMode =
+      req.body?.claimMode === "first_claim" ? "first_claim" : "assigned";
+    const ownerUserId =
+      typeof req.body?.ownerUserId === "string" && req.body.ownerUserId.trim()
+        ? (req.body.ownerUserId.trim() as import("@avana/domain").UserId)
+        : undefined;
+    const headerIdem = req.headers?.["x-idempotency-key"];
+    const idempotencyKey =
+      typeof req.body?.idempotencyKey === "string"
+        ? req.body.idempotencyKey
+        : typeof headerIdem === "string"
+          ? headerIdem
+          : undefined;
+    const rawUa = req.headers?.["user-agent"];
+    const userAgent = Array.isArray(rawUa) ? rawUa[0] ?? null : rawUa ?? null;
+
+    const result = await packExportService.exportProtectedPack({
+      actor,
+      organizationId,
+      documentId,
+      courseId,
+      requestedTypes:
+        requestedTypes && requestedTypes.length > 0 ? requestedTypes : undefined,
+      password,
+      claimMode,
+      ownerUserId,
+      idempotencyKey,
+      ipAddress: req.ip ?? null,
+      userAgent,
+    });
+
+    const encodedFilename = encodeURIComponent(result.filename);
+    return rep
+      .header("Content-Type", "text/html; charset=utf-8")
+      .header("Cache-Control", "no-store")
+      .header(
+        "Content-Disposition",
+        `attachment; filename="avana-pack-protected.html"; filename*=UTF-8''${encodedFilename}`,
+      )
+      .header("X-Avana-Pack-Sections", result.includedSections.join(","))
+      .header("X-Avana-Pack-License-Id", result.licenseId)
+      .send(result.html);
+  };
+
+  app.post(
+    "/v1/organizations/:organizationId/courses/:courseId/documents/:documentId/pack/export-protected",
+    {
+      preHandler: [requireAuth],
+      config: { rateLimit: { max: 20, timeWindow: "1 minute" } },
+    },
+    handleExportProtectedAvanaPack,
+  );
+
+  app.post(
+    "/v1/organizations/:organizationId/documents/:documentId/pack/export-protected",
+    {
+      preHandler: [requireAuth],
+      config: { rateLimit: { max: 20, timeWindow: "1 minute" } },
+    },
+    handleExportProtectedAvanaPack,
+  );
+
+  // -----------------------------------------------------------------------
+  // Personal AVANA Pack Export routes (authenticated document owner only).
+  // Never accepts ownerUserId or claimMode from client input.
+  // -----------------------------------------------------------------------
+  app.post(
+    "/v1/organizations/:organizationId/documents/:documentId/pack/export-personal",
+    { preHandler: [requireAuth] },
+    async (request: unknown, reply: unknown) => {
+      const req = request as {
+        params: { organizationId: string; documentId: string };
+        body?: { types?: string[] };
+      };
+      const rep = reply as {
+        header: (key: string, value: string) => typeof rep;
+        send: (payload: string) => unknown;
+      };
+
+      const actor = getActor(req);
+      const organizationId = getOrganizationId(req.params);
+      const documentId = getDocumentId(req.params);
+
+      const rawTypes = Array.isArray(req.body?.types) ? req.body.types : undefined;
+      const requestedTypes = rawTypes
+        ? rawTypes
+            .map((t) => String(t).trim().toLowerCase())
+            .filter((t): t is AvanaPackSectionType =>
+              ALLOWED_PACK_TYPES.has(t as AvanaPackSectionType),
+            )
+        : undefined;
+
+      const result = await packExportService.exportPersonalStandardPack({
+        actor,
+        organizationId,
+        documentId,
+        requestedTypes:
+          requestedTypes && requestedTypes.length > 0 ? requestedTypes : undefined,
+      });
+
+      const encodedFilename = encodeURIComponent(result.filename);
+      return rep
+        .header("Content-Type", "text/html; charset=utf-8")
+        .header(
+          "Content-Disposition",
+          `attachment; filename="avana-pack.html"; filename*=UTF-8''${encodedFilename}`,
+        )
+        .header("X-Avana-Pack-Sections", result.includedSections.join(","))
+        .send(result.html);
+    },
+  );
+
+  app.post(
+    "/v1/organizations/:organizationId/documents/:documentId/pack/export-personal-protected",
+    {
+      preHandler: [requireAuth],
+      config: { rateLimit: { max: 20, timeWindow: "1 minute" } },
+    },
+    async (request: unknown, reply: unknown) => {
+      const req = request as {
+        ip?: string;
+        headers?: Record<string, string | string[] | undefined>;
+        params: { organizationId: string; documentId: string };
+        body?: {
+          types?: string[];
+          password?: unknown;
+          idempotencyKey?: unknown;
+        };
+      };
+      const rep = reply as {
+        header: (key: string, value: string) => typeof rep;
+        send: (payload: string) => unknown;
+      };
+
+      const actor = getActor(req);
+      const organizationId = getOrganizationId(req.params);
+      const documentId = getDocumentId(req.params);
+
+      const rawTypes = Array.isArray(req.body?.types) ? req.body.types : undefined;
+      const requestedTypes = rawTypes
+        ? rawTypes
+            .map((t) => String(t).trim().toLowerCase())
+            .filter((t): t is AvanaPackSectionType =>
+              ALLOWED_PACK_TYPES.has(t as AvanaPackSectionType),
+            )
+        : undefined;
+
+      const headerIdem = req.headers?.["x-idempotency-key"];
+      const idempotencyKey =
+        typeof req.body?.idempotencyKey === "string"
+          ? req.body.idempotencyKey
+          : typeof headerIdem === "string"
+            ? headerIdem
+            : undefined;
+      const rawUa = req.headers?.["user-agent"];
+      const userAgent = Array.isArray(rawUa) ? rawUa[0] ?? null : rawUa ?? null;
+
+      const result = await packExportService.exportPersonalProtectedPack({
+        actor,
+        organizationId,
+        documentId,
+        requestedTypes:
+          requestedTypes && requestedTypes.length > 0 ? requestedTypes : undefined,
+        idempotencyKey,
+        ipAddress: req.ip ?? null,
+        userAgent,
+      });
+
+      const encodedFilename = encodeURIComponent(result.filename);
+      return rep
+        .header("Content-Type", "text/html; charset=utf-8")
+        .header("Cache-Control", "no-store")
+        .header(
+          "Content-Disposition",
+          `attachment; filename="avana-pack-protected.html"; filename*=UTF-8''${encodedFilename}`,
+        )
+        .header("X-Avana-Pack-Sections", result.includedSections.join(","))
+        .header("X-Avana-Pack-License-Id", result.licenseId)
+        .send(result.html);
+    },
+  );
+
+  // -----------------------------------------------------------------------
+  // Official Published Course Module AVANA Pack routes.
+  // - GET  .../pack/status            -> published section availability (entitled students & admins)
+  // - POST .../pack/export            -> Standard Pack (official content admins ONLY)
+  // - POST .../pack/export-protected  -> Protected Pack (entitled students & admins; license bound to caller)
+  // Authorized strictly via EntitlementService (non-preview access required).
+  // Serves published content only — never drafts or private source files.
+  // -----------------------------------------------------------------------
+  app.get(
+    "/v1/courses/:courseId/modules/:moduleId/pack/status",
+    { preHandler: [requireAuth] },
+    async (request: unknown) => {
+      const req = request as {
+        id: string;
+        params: { courseId: string; moduleId: string };
+      };
+      const actor = getActor(req);
+      const courseId = await resolveCourseIdForActor(req.params.courseId, actor);
+      const moduleIdRaw = req.params.moduleId?.trim();
+      if (!moduleIdRaw || !UUID_RE.test(moduleIdRaw)) {
+        throw new DomainError("bad_request", "Invalid module ID");
+      }
+
+      const status = await packExportService.getOfficialModulePackStatus({
+        actor,
+        courseId,
+        moduleId: moduleIdRaw as ModuleId,
+      });
+
+      return {
+        request_id: req.id,
+        course_id: status.courseId,
+        module_id: status.moduleId,
+        module_title: status.moduleTitle,
+        sections: status.sections,
+        available_sections: status.availableSections,
+      };
+    },
+  );
+
+  app.post(
+    "/v1/courses/:courseId/modules/:moduleId/pack/export",
+    {
+      preHandler: [requireAuth],
+      config: { rateLimit: { max: 30, timeWindow: "1 minute" } },
+    },
+    async (request: unknown, reply: unknown) => {
+      const req = request as {
+        params: { courseId: string; moduleId: string };
+        body?: { types?: string[] };
+      };
+      const rep = reply as {
+        header: (key: string, value: string) => typeof rep;
+        send: (payload: string) => unknown;
+      };
+
+      const baseActor = getActor(req);
+      const sysOrgId =
+        opts.systemOrganizationId ??
+        (process.env.SYSTEM_ORGANIZATION_ID as OrganizationId);
+      const memberships =
+        baseActor.memberships ??
+        (organizationStore &&
+        typeof organizationStore.listMembershipsByUserId === "function"
+          ? await organizationStore.listMembershipsByUserId(baseActor.userId)
+          : undefined);
+      const actor: Actor = memberships
+        ? { ...baseActor, memberships }
+        : baseActor;
+      if (!canManageOfficialContent(actor, sysOrgId)) {
+        throw new DomainError(
+          "forbidden",
+          "برای دریافت محتوای دوره‌های رسمی، استفاده از نسخه محافظت‌شده (Protected Pack) الزامی است.",
+        );
+      }
+
+      const courseId = await resolveCourseIdForActor(req.params.courseId, actor);
+      const moduleIdRaw = req.params.moduleId?.trim();
+      if (!moduleIdRaw || !UUID_RE.test(moduleIdRaw)) {
+        throw new DomainError("bad_request", "Invalid module ID");
+      }
+
+      const rawTypes = Array.isArray(req.body?.types) ? req.body.types : undefined;
+      const requestedTypes = rawTypes
+        ? rawTypes
+            .map((t) => String(t).trim().toLowerCase())
+            .filter((t): t is AvanaPackSectionType =>
+              ALLOWED_PACK_TYPES.has(t as AvanaPackSectionType),
+            )
+        : undefined;
+
+      if (rawTypes && rawTypes.length > 0 && (!requestedTypes || requestedTypes.length === 0)) {
+        throw new DomainError(
+          "bad_request",
+          "هیچ بخش معتبری برای ساخت بسته آموزشی انتخاب نشده است.",
+        );
+      }
+
+      const result = await packExportService.exportOfficialModuleStandardPack({
+        actor,
+        courseId,
+        moduleId: moduleIdRaw as ModuleId,
+        requestedTypes:
+          requestedTypes && requestedTypes.length > 0 ? requestedTypes : undefined,
+      });
+
+      const encodedFilename = encodeURIComponent(result.filename);
+      return rep
+        .header("Content-Type", "text/html; charset=utf-8")
+        .header(
+          "Content-Disposition",
+          `attachment; filename="avana-pack.html"; filename*=UTF-8''${encodedFilename}`,
+        )
+        .header("X-Avana-Pack-Sections", result.includedSections.join(","))
+        .header("X-Avana-Pack-Id", result.packId)
+        .send(result.html);
+    },
+  );
+
+  app.post(
+    "/v1/courses/:courseId/modules/:moduleId/pack/export-protected",
+    {
+      preHandler: [requireAuth],
+      config: { rateLimit: { max: 20, timeWindow: "1 minute" } },
+    },
+    async (request: unknown, reply: unknown) => {
+      const req = request as {
+        ip?: string;
+        headers?: Record<string, string | string[] | undefined>;
+        params: { courseId: string; moduleId: string };
+        body?: {
+          types?: string[];
+          password?: unknown;
+          idempotencyKey?: unknown;
+        };
+      };
+      const rep = reply as {
+        header: (key: string, value: string) => typeof rep;
+        send: (payload: string) => unknown;
+      };
+
+      const actor = getActor(req);
+      const courseId = await resolveCourseIdForActor(req.params.courseId, actor);
+      const moduleIdRaw = req.params.moduleId?.trim();
+      if (!moduleIdRaw || !UUID_RE.test(moduleIdRaw)) {
+        throw new DomainError("bad_request", "Invalid module ID");
+      }
+
+      const rawTypes = Array.isArray(req.body?.types) ? req.body.types : undefined;
+      const requestedTypes = rawTypes
+        ? rawTypes
+            .map((t) => String(t).trim().toLowerCase())
+            .filter((t): t is AvanaPackSectionType =>
+              ALLOWED_PACK_TYPES.has(t as AvanaPackSectionType),
+            )
+        : undefined;
+
+      if (rawTypes && rawTypes.length > 0 && (!requestedTypes || requestedTypes.length === 0)) {
+        throw new DomainError(
+          "bad_request",
+          "هیچ بخش معتبری برای ساخت بسته آموزشی انتخاب نشده است.",
+        );
+      }
+
+      // Never accept ownerUserId or claimMode from client input on student official-module export.
+      const headerIdem = req.headers?.["x-idempotency-key"];
+      const idempotencyKey =
+        typeof req.body?.idempotencyKey === "string"
+          ? req.body.idempotencyKey
+          : typeof headerIdem === "string"
+            ? headerIdem
+            : undefined;
+      const rawUa = req.headers?.["user-agent"];
+      const userAgent = Array.isArray(rawUa) ? rawUa[0] ?? null : rawUa ?? null;
+
+      const result = await packExportService.exportOfficialModuleProtectedPack({
+        actor,
+        courseId,
+        moduleId: moduleIdRaw as ModuleId,
+        requestedTypes:
+          requestedTypes && requestedTypes.length > 0 ? requestedTypes : undefined,
+        idempotencyKey,
+        ipAddress: req.ip ?? null,
+        userAgent,
+      });
+
+      const encodedFilename = encodeURIComponent(result.filename);
+      return rep
+        .header("Content-Type", "text/html; charset=utf-8")
+        .header("Cache-Control", "no-store")
+        .header(
+          "Content-Disposition",
+          `attachment; filename="avana-pack-protected.html"; filename*=UTF-8''${encodedFilename}`,
+        )
+        .header("X-Avana-Pack-Sections", result.includedSections.join(","))
+        .header("X-Avana-Pack-Id", result.packId)
+        .header("X-Avana-Pack-License-Id", result.licenseId)
+        .send(result.html);
     },
   );
 };

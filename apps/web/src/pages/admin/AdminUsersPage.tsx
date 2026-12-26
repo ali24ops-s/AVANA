@@ -125,7 +125,7 @@ export function AdminUsersPage() {
               setPage(1);
             }}
             aria-label="جستجوی کاربران"
-            className="w-full bg-[var(--color-surface-warm)] border border-[var(--color-border)] rounded-xl ps-10 pe-4 py-2.5 text-sm text-[var(--color-text)] focus:outline-none focus:border-[var(--color-primary-default)] transition-colors placeholder:text-[var(--color-text-muted)]"
+            className="w-full min-h-[44px] sm:min-h-0 bg-[var(--color-surface-warm)] border border-[var(--color-border)] rounded-xl ps-10 pe-4 py-2.5 text-base sm:text-sm text-[var(--color-text)] focus:outline-none focus:border-[var(--color-primary-default)] transition-colors placeholder:text-[var(--color-text-muted)]"
           />
           <Search className="w-4 h-4 text-[var(--color-text-muted)] absolute start-3.5 top-1/2 -translate-y-1/2 pointer-events-none" aria-hidden="true" />
         </div>
@@ -139,7 +139,7 @@ export function AdminUsersPage() {
                 setRoleFilter(e.target.value);
                 setPage(1);
               }}
-              className="w-full bg-[var(--color-surface-warm)] border border-[var(--color-border)] rounded-xl ps-3 pe-8 py-2.5 text-sm text-[var(--color-text)] focus:outline-none focus:border-[var(--color-primary-default)] transition-colors cursor-pointer"
+              className="w-full min-h-[44px] sm:min-h-0 bg-[var(--color-surface-warm)] border border-[var(--color-border)] rounded-xl ps-3 pe-8 py-2.5 text-base sm:text-sm text-[var(--color-text)] focus:outline-none focus:border-[var(--color-primary-default)] transition-colors cursor-pointer"
             >
               {ROLES.map(r => (
                 <option key={r.value} value={r.value}>{r.label}</option>
@@ -155,7 +155,7 @@ export function AdminUsersPage() {
                 setStatusFilter(e.target.value);
                 setPage(1);
               }}
-              className="w-full bg-[var(--color-surface-warm)] border border-[var(--color-border)] rounded-xl ps-3 pe-8 py-2.5 text-sm text-[var(--color-text)] focus:outline-none focus:border-[var(--color-primary-default)] transition-colors cursor-pointer"
+              className="w-full min-h-[44px] sm:min-h-0 bg-[var(--color-surface-warm)] border border-[var(--color-border)] rounded-xl ps-3 pe-8 py-2.5 text-base sm:text-sm text-[var(--color-text)] focus:outline-none focus:border-[var(--color-primary-default)] transition-colors cursor-pointer"
             >
               {STATUSES.map(s => (
                 <option key={s.value} value={s.value}>{s.label}</option>
@@ -396,7 +396,7 @@ export function AdminUsersPage() {
                   id="newRoleSelect"
                   value={newRole}
                   onChange={(e) => setNewRole(e.target.value)}
-                  className="w-full bg-[var(--color-surface-warm)] border border-[var(--color-border)] text-[var(--color-text)] text-sm rounded-xl ps-3 pe-8 py-3 focus:ring-1 focus:ring-[var(--color-primary-default)] focus:border-[var(--color-primary-default)] transition-shadow outline-none cursor-pointer"
+                  className="w-full min-h-[44px] sm:min-h-0 bg-[var(--color-surface-warm)] border border-[var(--color-border)] text-[var(--color-text)] text-base sm:text-sm rounded-xl ps-3 pe-8 py-3 focus:ring-1 focus:ring-[var(--color-primary-default)] focus:border-[var(--color-primary-default)] transition-shadow outline-none cursor-pointer"
                 >
                   {ROLES.filter(r => r.value !== "all").map(r => (
                     <option key={r.value} value={r.value}>{r.label}</option>

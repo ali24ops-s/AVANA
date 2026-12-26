@@ -64,6 +64,7 @@ export class ApiError extends Error {
       case "rate_limit_exceeded":
         return 429;
       case "service_unavailable":
+      case "AI_SERVICE_TEMPORARILY_UNAVAILABLE":
         return 503;
       case "internal_error":
       default:

@@ -20,6 +20,7 @@
 
 import type { GeneratedContentType } from "./generation.js";
 import { toPersianDigits } from "./persian-numbers.js";
+import { MIND_MAP_COST_TOMAN } from "./wallet.js";
 
 /**
  * Reference Document Metadata & Calibration Constants (Katzung Chapter 40).
@@ -51,6 +52,8 @@ export interface ReferencePricingBaseline {
   examBaselinePriceToman: number;
   /** Fixed flat selling price for review summary across all documents (4,000 Toman). */
   summaryFixedPriceToman: number;
+  /** Baseline selling price for document mind map scaled by volume ratio (defaults to MIND_MAP_COST_TOMAN = 2,500 Toman). */
+  mindMapBaselinePriceToman?: number;
 }
 
 /**
@@ -62,6 +65,7 @@ export const DEFAULT_REFERENCE_PRICING: ReferencePricingBaseline = {
   flashcardBaselinePriceToman: 7_000,
   examBaselinePriceToman: 9_000,
   summaryFixedPriceToman: 4_000,
+  mindMapBaselinePriceToman: MIND_MAP_COST_TOMAN,
 };
 
 export interface ContentGenerationPricingConfig extends ReferencePricingBaseline {
@@ -76,6 +80,7 @@ export interface UpdateContentGenerationPricingInput {
   flashcardBaselinePriceToman?: number;
   examBaselinePriceToman?: number;
   summaryFixedPriceToman?: number;
+  mindMapBaselinePriceToman?: number;
 }
 
 export const DEFAULT_CONTENT_GENERATION_PRICING_CONFIG: ContentGenerationPricingConfig = {
@@ -86,6 +91,7 @@ export const DEFAULT_CONTENT_GENERATION_PRICING_CONFIG: ContentGenerationPricing
   flashcardBaselinePriceToman: DEFAULT_REFERENCE_PRICING.flashcardBaselinePriceToman,
   examBaselinePriceToman: DEFAULT_REFERENCE_PRICING.examBaselinePriceToman,
   summaryFixedPriceToman: DEFAULT_REFERENCE_PRICING.summaryFixedPriceToman,
+  mindMapBaselinePriceToman: DEFAULT_REFERENCE_PRICING.mindMapBaselinePriceToman,
 };
 
 export const AUDIO_GENERATION_PRICE_MULTIPLIER = 2.5;
@@ -122,6 +128,7 @@ export interface ReferenceBasedUserPriceResult {
     flashcard?: StagePriceDetails;
     quiz?: StagePriceDetails;
     review_summary?: StagePriceDetails;
+    mind_map?: StagePriceDetails;
   };
 }
 
@@ -206,6 +213,20 @@ export function calculateReferenceBasedUserPrice(
     const rounded = roundToNearest100Toman(raw);
     stagePrices.review_summary = {
       stage: "review_summary",
+      rawPriceToman: raw,
+      roundedPriceToman: rounded,
+      formattedPrice: `${toPersianDigits(rounded.toLocaleString("en-US"))} تومان`,
+    };
+    totalRoundedToman += rounded;
+  }
+
+  // 5. Mind Map Stage (volume-scaled from MIND_MAP_COST_TOMAN baseline * multiplier)
+  if (typesToPrice.has("mind_map")) {
+    const mindMapBaseline = baseline.mindMapBaselinePriceToman ?? MIND_MAP_COST_TOMAN;
+    const raw = mindMapBaseline * volumeRatio * priceMultiplier;
+    const rounded = Math.max(500, roundToNearest100Toman(raw));
+    stagePrices.mind_map = {
+      stage: "mind_map",
       rawPriceToman: raw,
       roundedPriceToman: rounded,
       formattedPrice: `${toPersianDigits(rounded.toLocaleString("en-US"))} تومان`,

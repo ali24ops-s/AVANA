@@ -18,6 +18,7 @@ vi.mock("../hooks/useCommerce.js", () => ({
   useExtractCardToCardPayment: vi.fn(),
   useUploadPaymentReceipt: vi.fn(),
   useValidateCoupon: vi.fn(),
+  useCompleteFreeOrder: vi.fn(),
 }));
 
 // Mock auth provider
@@ -97,6 +98,12 @@ describe("Pricing & Card-to-Card UX Refactor Suite", () => {
 
     vi.mocked(useCommerceHooks.useUploadPaymentReceipt).mockReturnValue({
       mutateAsync: mockUploadReceiptMutateAsync,
+      isPending: false,
+    } as any);
+
+    vi.mocked(useCommerceHooks.useCompleteFreeOrder).mockReturnValue({
+      mutate: vi.fn(),
+      mutateAsync: vi.fn(),
       isPending: false,
     } as any);
 
@@ -180,240 +187,86 @@ describe("Pricing & Card-to-Card UX Refactor Suite", () => {
     fireEvent.click(continueBtn);
 
     // Now CardToCardPaymentPage is rendered!
-    expect(screen.getByText(/پرداخت کارت‌به‌کارت با استخراج خودکار/)).toBeDefined();
+    expect(screen.getByText(/پرداخت کارت‌به‌کارت و فعال‌سازی فوری/)).toBeDefined();
   });
 
-  it("3. Dedicated CardToCardPaymentPage displays card number, cardholder, exact price, and copy button", () => {
+  it("3. Dedicated CardToCardPaymentPage displays card number without horizontal scroll, empty paste box, and no manual mode, upload box, or benefits", () => {
     renderWithRouter(["/checkout/card-to-card?productId=prod-sub-monthly"]);
 
-    // Destination details
-    expect(screen.getByText("5894 6311 3173 8239")).toBeDefined();
+    // Destination details & no overflow-x-auto scrollbar wrapper
+    const cardNumberEl = screen.getByText("5894 6311 3173 8239");
+    expect(cardNumberEl).toBeDefined();
+    expect(cardNumberEl.parentElement?.className).not.toContain("overflow-x-auto");
     expect(screen.queryByText("علی محمدلو")).toBeNull();
     expect(screen.getAllByText(/۹۹٬۰۰۰/).length).toBeGreaterThanOrEqual(1);
     expect(screen.getByText("کپی")).toBeDefined();
 
-    // Primary Textarea & Extraction button
+    // Unified paste form — NO example placeholder, NO receipt upload box, NO manual entry mode
     expect(screen.getByText("اطلاعات پرداخت")).toBeDefined();
-    expect(screen.getByText("استخراج اطلاعات پرداخت")).toBeDefined();
-    expect(screen.getByText("ورود دستی اطلاعات")).toBeDefined();
+    const textarea = screen.getByRole("textbox", { name: /متن پیامک بانک یا رسید تراکنش/ });
+    expect(textarea).toBeDefined();
+    expect(textarea.getAttribute("placeholder")).toBeNull();
+    expect(screen.queryByText("تصویر فیش واریزی")).toBeNull();
+    expect(screen.queryByText(/برای انتخاب عکس فیش یا ثبت با دوربین کلیک کنید/)).toBeNull();
+    expect(screen.getByText("تأیید و ثبت اطلاعات پرداخت")).toBeDefined();
+    expect(screen.queryByText("استخراج اطلاعات پرداخت")).toBeNull();
+    expect(screen.queryByText("ورود دستی اطلاعات")).toBeNull();
+    expect(screen.queryByPlaceholderText("مثال: ۱۲۳۴۵۶۷۸۹")).toBeNull();
+    expect(screen.queryByPlaceholderText("مثال: ۵۶۷۸")).toBeNull();
+
+    // Benefits list removed
+    expect(screen.queryByText("مزایای اشتراک آوانا پلاس:")).toBeNull();
+    expect(screen.queryByText("دسترسی نامحدود به تمامی درسنامه‌ها")).toBeNull();
   });
 
-  it("4. Automated extraction with complete receipt populates all preview fields", () => {
-    mockExtractMutate.mockImplementation((_data, callbacks) => {
-      callbacks.onSuccess({
-        data: {
-          amount: 99000,
-          currency: "toman",
-          trackingNumber: "TRK-123456",
-          sourceCardLast4: "4321",
-          paymentDate: "1404/12/15",
-          paymentTime: "14:30",
-          payerName: "علی رضایی",
-        },
-        confidence: {
-          amount: "high",
-          trackingNumber: "high",
-          sourceCardLast4: "high",
-          paymentDate: "high",
-          paymentTime: "high",
-          payerName: "medium",
-        },
-        extractionMethod: "rule",
-        missingFields: [],
-        sanitizedText: "...",
-      });
-    });
-
+  it("4. Submits payment directly with pasted bank SMS text", () => {
     renderWithRouter(["/checkout/card-to-card?productId=prod-sub-monthly"]);
 
-    const textarea = screen.getByPlaceholderText(/بانک ملت/);
-    fireEvent.change(textarea, { target: { value: "برداشت از ۴۳۲۱ مبلغ ۹۹۰۰۰ پیگیری ۱۲۳۴۵۶" } });
-
-    const extractBtn = screen.getByText("استخراج اطلاعات پرداخت");
-    fireEvent.click(extractBtn);
-
-    expect(mockExtractMutate).toHaveBeenCalledWith(
-      expect.objectContaining({
-        text: "برداشت از ۴۳۲۱ مبلغ ۹۹۰۰۰ پیگیری ۱۲۳۴۵۶",
-        product_id: "prod-sub-monthly",
-      }),
-      expect.any(Object),
-    );
-
-    // Form preview is now rendered with extracted values
-    expect(screen.getByDisplayValue("TRK-123456")).toBeDefined();
-    expect(screen.getByDisplayValue("4321")).toBeDefined();
-    expect(screen.getByDisplayValue("علی رضایی")).toBeDefined();
-    expect(screen.getByText("تأیید اطلاعات و فعال‌سازی فوری")).toBeDefined();
-    expect(screen.getByText(/با ثبت پرداخت، اشتراک شما فعال می‌شود/)).toBeDefined();
-  });
-
-  it("5. Partial extraction displays missing field banners and prompts user to fill missing data", () => {
-    mockExtractMutate.mockImplementation((_data, callbacks) => {
-      callbacks.onSuccess({
-        data: {
-          amount: 99000,
-          currency: "toman",
-          trackingNumber: null,
-          sourceCardLast4: "4321",
-          paymentDate: "1404/12/15",
-          paymentTime: "14:30",
-          payerName: null,
-        },
-        confidence: {
-          amount: "high",
-          trackingNumber: "low",
-          sourceCardLast4: "high",
-          paymentDate: "high",
-          paymentTime: "high",
-          payerName: "low",
-        },
-        extractionMethod: "rule",
-        missingFields: ["trackingNumber"],
-        sanitizedText: "...",
-      });
+    const textarea = screen.getByRole("textbox", { name: /متن پیامک بانک یا رسید تراکنش/ });
+    fireEvent.change(textarea, {
+      target: { value: "برداشت از ۴۳۲۱ مبلغ ۹۹۰۰۰ پیگیری ۱۲۳۴۵۶" },
     });
 
-    renderWithRouter(["/checkout/card-to-card?productId=prod-sub-monthly"]);
-
-    const textarea = screen.getByPlaceholderText(/بانک ملت/);
-    fireEvent.change(textarea, { target: { value: "مبلغ ۹۹۰۰۰ از کارت ۴۳۲۱" } });
-
-    const extractBtn = screen.getByText("استخراج اطلاعات پرداخت");
-    fireEvent.click(extractBtn);
-
-    // Warning banner for missing tracking number
-    expect(screen.getByText(/شماره پیگیری در متن پیدا نشد/)).toBeDefined();
-    expect(screen.getByDisplayValue("4321")).toBeDefined();
-  });
-
-  it("6. Extraction failure shows error alert and gracefully switches to manual entry mode", () => {
-    mockExtractMutate.mockImplementation((_data, callbacks) => {
-      callbacks.onError({
-        message: "متن پیامک ناخوانا است",
-      });
-    });
-
-    renderWithRouter(["/checkout/card-to-card?productId=prod-sub-monthly"]);
-
-    const textarea = screen.getByPlaceholderText(/بانک ملت/);
-    fireEvent.change(textarea, { target: { value: "متن نامعتبر و ناخوانا" } });
-
-    const extractBtn = screen.getByText("استخراج اطلاعات پرداخت");
-    fireEvent.click(extractBtn);
-
-    expect(screen.getByText("متن پیامک ناخوانا است")).toBeDefined();
-    expect(screen.getByText("حالت ورود دستی اطلاعات پرداخت")).toBeDefined();
-  });
-
-  it("7. User can manually correct extracted values and submit updated data", () => {
-    mockExtractMutate.mockImplementation((_data, callbacks) => {
-      callbacks.onSuccess({
-        data: {
-          amount: 99000,
-          currency: "toman",
-          trackingNumber: "AUTO-111",
-          sourceCardLast4: "1111",
-          paymentDate: "1404/12/15",
-          paymentTime: "14:30",
-          payerName: "نام اولیه",
-        },
-        confidence: {
-          amount: "high",
-          trackingNumber: "high",
-          sourceCardLast4: "high",
-          paymentDate: "high",
-          paymentTime: "high",
-          payerName: "medium",
-        },
-        extractionMethod: "rule",
-        missingFields: [],
-        sanitizedText: "...",
-      });
-    });
-
-    renderWithRouter(["/checkout/card-to-card?productId=prod-sub-monthly"]);
-
-    const textarea = screen.getByPlaceholderText(/بانک ملت/);
-    fireEvent.change(textarea, { target: { value: "متن نمونه" } });
-    fireEvent.click(screen.getByText("استخراج اطلاعات پرداخت"));
-
-    // User edits the tracking number and last 4
-    const trackingInput = screen.getByDisplayValue("AUTO-111");
-    fireEvent.change(trackingInput, { target: { value: "USER-EDITED-999" } });
-
-    const last4Input = screen.getByDisplayValue("1111");
-    fireEvent.change(last4Input, { target: { value: "9988" } });
-
-    const submitBtn = screen.getByText("تأیید اطلاعات و فعال‌سازی فوری");
-    fireEvent.click(submitBtn);
+    fireEvent.click(screen.getByText("تأیید و ثبت اطلاعات پرداخت"));
 
     expect(mockC2cMutate).toHaveBeenCalledWith(
       expect.objectContaining({
         product_id: "prod-sub-monthly",
         amount: 99000,
-        tracking_number: "USER-EDITED-999",
-        source_card_last4: "9988",
+        raw_payment_text: "برداشت از ۴۳۲۱ مبلغ ۹۹۰۰۰ پیگیری ۱۲۳۴۵۶",
       }),
       expect.any(Object),
     );
   });
 
-  it("8. Prevents submission with invalid last4 and displays validation error", () => {
+  it("5. Blocks submission when pasted text is empty", () => {
     renderWithRouter(["/checkout/card-to-card?productId=prod-sub-monthly"]);
 
-    const manualBtn = screen.getByText("ورود دستی اطلاعات");
-    fireEvent.click(manualBtn);
-
-    const trackingInput = screen.getByPlaceholderText("مثال: ۱۲۳۴۵۶۷۸۹");
-    fireEvent.change(trackingInput, { target: { value: "TRK-VALID" } });
-
-    const last4Input = screen.getByPlaceholderText("مثال: ۵۶۷۸");
-    fireEvent.change(last4Input, { target: { value: "99" } }); // invalid 2 digits
-
-    const submitBtn = screen.getByText("تأیید اطلاعات و فعال‌سازی فوری");
-    fireEvent.click(submitBtn);
+    fireEvent.click(screen.getByText("تأیید و ثبت اطلاعات پرداخت"));
 
     expect(mockC2cMutate).not.toHaveBeenCalled();
-    expect(screen.getByText("۴ رقم آخر کارت مبدأ باید دقیقاً ۴ رقم عددی باشد.")).toBeDefined();
+    expect(
+      screen.getByText("لطفاً متن پیامک یا رسید بانکی را در کادر وارد کنید."),
+    ).toBeDefined();
   });
 
-  it("9. Reset button allows re-pasting text", () => {
-    mockExtractMutate.mockImplementation((_data, callbacks) => {
-      callbacks.onSuccess({
-        data: {
-          amount: 99000,
-          currency: "toman",
-          trackingNumber: "TRK-123456",
-          sourceCardLast4: "4321",
-          paymentDate: "1404/12/15",
-          paymentTime: "14:30",
-          payerName: null,
-        },
-        confidence: {
-          amount: "high",
-          trackingNumber: "high",
-          sourceCardLast4: "high",
-          paymentDate: "high",
-          paymentTime: "high",
-          payerName: "low",
-        },
-        extractionMethod: "rule",
-        missingFields: [],
-        sanitizedText: "...",
-      });
-    });
-
+  it("6. Allows submitting payment with pasted text and coupon_code undefined when no coupon applied", () => {
     renderWithRouter(["/checkout/card-to-card?productId=prod-sub-monthly"]);
 
-    const textarea = screen.getByPlaceholderText(/بانک ملت/);
-    fireEvent.change(textarea, { target: { value: "تست" } });
-    fireEvent.click(screen.getByText("استخراج اطلاعات پرداخت"));
+    const textarea = screen.getByRole("textbox", { name: /متن پیامک بانک یا رسید تراکنش/ });
+    fireEvent.change(textarea, { target: { value: "متن رسید بانکی جهت بررسی" } });
 
-    expect(screen.getByText("Paste مجدد متن")).toBeDefined();
-    fireEvent.click(screen.getByText("Paste مجدد متن"));
+    fireEvent.click(screen.getByText("تأیید و ثبت اطلاعات پرداخت"));
 
-    expect(screen.getByPlaceholderText(/بانک ملت/)).toBeDefined();
+    expect(mockC2cMutate).toHaveBeenCalledWith(
+      expect.objectContaining({
+        product_id: "prod-sub-monthly",
+        amount: 99000,
+        coupon_code: undefined,
+        raw_payment_text: "متن رسید بانکی جهت بررسی",
+      }),
+      expect.any(Object),
+    );
   });
 
   it("10. PricingPage renders enhanced hero headline, shared features section, and 12-hour refund policy", () => {
@@ -464,21 +317,16 @@ describe("Pricing & Card-to-Card UX Refactor Suite", () => {
     expect(screen.getByText("بدون انقضا (دائمی)")).toBeDefined();
     expect(screen.getByText("مبلغ شارژ:")).toBeDefined();
 
-    // 3. Subscription-only benefits must NOT be rendered
+    // 3. Benefits list must NOT be rendered
     expect(screen.queryByText("مزایای اشتراک آوانا پلاس:")).toBeNull();
-    expect(screen.getByText("مزایای اعتبار کیف پول آوانا:")).toBeDefined();
+    expect(screen.queryByText("مزایای اعتبار کیف پول آوانا:")).toBeNull();
 
     // 4. Instructions and submit button are tailored for wallet top-up
     expect(
       screen.getByText(/لطفاً مبلغ شارژ فوق را به شماره کارت بالا واریز کنید/),
     ).toBeDefined();
     expect(
-      screen.getByText("ورود دستی اطلاعات"),
-    ).toBeDefined();
-    fireEvent.click(screen.getByText("ورود دستی اطلاعات"));
-
-    expect(
-      screen.getByText("تأیید اطلاعات و ثبت درخواست شارژ"),
+      screen.getByText("تأیید و ثبت درخواست شارژ"),
     ).toBeDefined();
     expect(
       screen.getByText(/با ثبت پرداخت، اطلاعات واریز جهت بررسی و تأیید ادمین ارسال می‌شود/),
@@ -496,117 +344,7 @@ describe("Pricing & Card-to-Card UX Refactor Suite", () => {
     expect(screen.queryByText("اشتراک ۱ ساله")).toBeNull();
   });
 
-  it("13. CardToCardPaymentPage uploads receipt image and submits payment with receipt_url", async () => {
-    mockUploadReceiptMutateAsync.mockResolvedValue({
-      receipt_url: "/v1/commerce/receipts/receipts%2Ftest-receipt-123.jpg",
-      storage_key: "receipts/test-receipt-123.jpg",
-    });
-
-    renderWithRouter(["/checkout/card-to-card?productId=prod-sub-monthly"]);
-
-    // Go to manual form
-    const manualBtn = screen.getByText("ورود دستی اطلاعات");
-    fireEvent.click(manualBtn);
-
-    // Verify upload dropzone exists
-    expect(screen.getByText(/تصویر فیش واریزی/)).toBeDefined();
-    expect(screen.getByText(/برای انتخاب عکس فیش یا ثبت با دوربین کلیک کنید/)).toBeDefined();
-
-    // Fill required fields
-    const trackingInput = screen.getByPlaceholderText("مثال: ۱۲۳۴۵۶۷۸۹");
-    fireEvent.change(trackingInput, { target: { value: "TRK-RECEIPT-999" } });
-
-    const last4Input = screen.getByPlaceholderText("مثال: ۵۶۷۸");
-    fireEvent.change(last4Input, { target: { value: "1234" } });
-
-    // Select a receipt file
-    const fileInput = screen.getByTestId("receipt-file-input") as HTMLInputElement;
-    expect(fileInput).toBeDefined();
-
-    const testFile = new File(["dummy receipt image content"], "my-receipt.png", { type: "image/png" });
-    fireEvent.change(fileInput, { target: { files: [testFile] } });
-
-    // Preview should appear
-    expect(screen.getByText("my-receipt.png")).toBeDefined();
-    expect(screen.getByTitle("تغییر تصویر")).toBeDefined();
-    expect(screen.getByTitle("حذف تصویر")).toBeDefined();
-
-    // Wait for async upload on selection to resolve
-    await vi.waitFor(() => {
-      expect(mockUploadReceiptMutateAsync).toHaveBeenCalledWith(testFile);
-      expect(screen.getByText("آماده ارسال")).toBeDefined();
-    });
-
-    // Submit form
-    const submitBtn = screen.getByText("تأیید اطلاعات و فعال‌سازی فوری");
-    fireEvent.click(submitBtn);
-
-    await vi.waitFor(() => {
-      expect(mockC2cMutate).toHaveBeenCalledWith(
-        expect.objectContaining({
-          product_id: "prod-sub-monthly",
-          tracking_number: "TRK-RECEIPT-999",
-          source_card_last4: "1234",
-          receipt_url: "/v1/commerce/receipts/receipts%2Ftest-receipt-123.jpg",
-        }),
-        expect.any(Object),
-      );
-    });
-  });
-
-  it("14. CardToCardPaymentPage allows removing uploaded receipt image before submit", async () => {
-    mockUploadReceiptMutateAsync.mockResolvedValue({
-      receipt_url: "/v1/commerce/receipts/receipts%2Ftest-receipt-123.jpg",
-      storage_key: "receipts/test-receipt-123.jpg",
-    });
-
-    renderWithRouter(["/checkout/card-to-card?productId=prod-sub-monthly"]);
-
-    const manualBtn = screen.getByText("ورود دستی اطلاعات");
-    fireEvent.click(manualBtn);
-
-    const fileInput = screen.getByTestId("receipt-file-input") as HTMLInputElement;
-    const testFile = new File(["dummy receipt image content"], "my-receipt.png", { type: "image/png" });
-    fireEvent.change(fileInput, { target: { files: [testFile] } });
-
-    expect(screen.getByText("my-receipt.png")).toBeDefined();
-
-    // Click remove button
-    const removeBtn = screen.getByTitle("حذف تصویر");
-    fireEvent.click(removeBtn);
-
-    // Dropzone should be back
-    expect(screen.queryByText("my-receipt.png")).toBeNull();
-    expect(screen.getByText(/برای انتخاب عکس فیش یا ثبت با دوربین کلیک کنید/)).toBeDefined();
-  });
-
-  it("15. CardToCardPaymentPage shows validation errors for invalid file format or size over 5MB", () => {
-    renderWithRouter(["/checkout/card-to-card?productId=prod-sub-monthly"]);
-
-    const manualBtn = screen.getByText("ورود دستی اطلاعات");
-    fireEvent.click(manualBtn);
-
-    const fileInput = screen.getByTestId("receipt-file-input") as HTMLInputElement;
-
-    // Test invalid format (PDF)
-    const pdfFile = new File(["dummy pdf"], "receipt.pdf", { type: "application/pdf" });
-    fireEvent.change(fileInput, { target: { files: [pdfFile] } });
-
-    expect(
-      screen.getByText("فرمت فایل نامعتبر است. لطفاً تصویری با فرمت JPG، PNG یا WebP انتخاب کنید."),
-    ).toBeDefined();
-
-    // Test oversized file (> 5MB)
-    const largeBlob = new Blob([new Uint8Array(6 * 1024 * 1024)], { type: "image/jpeg" });
-    const largeFile = new File([largeBlob], "huge-receipt.jpg", { type: "image/jpeg" });
-    fireEvent.change(fileInput, { target: { files: [largeFile] } });
-
-    expect(
-      screen.getByText("حجم تصویر بیش از ۵ مگابایت است. لطفاً تصویر کم‌حجم‌تری انتخاب نمایید."),
-    ).toBeDefined();
-  });
-
-  it("16. PricingPage automatically scrolls to top (0, 0) on load/navigation", () => {
+  it("13. PricingPage automatically scrolls to top (0, 0) on load/navigation", () => {
     const scrollSpy = vi.fn();
     window.scrollTo = scrollSpy;
 
@@ -615,7 +353,7 @@ describe("Pricing & Card-to-Card UX Refactor Suite", () => {
     expect(scrollSpy).toHaveBeenCalledWith(0, 0);
   });
 
-  it("17. PricingPage displays wallet gift credit callouts and plan highlights for each subscription plan", () => {
+  it("14. PricingPage displays wallet gift credit callouts and plan highlights for each subscription plan", () => {
     renderWithRouter(["/pricing"]);
 
     // Monthly gift: 40,000 Tomans
@@ -626,7 +364,7 @@ describe("Pricing & Card-to-Card UX Refactor Suite", () => {
     expect(screen.getAllByText(/۲۰۰٬۰۰۰ تومان اعتبار کیف پول/).length).toBeGreaterThanOrEqual(1);
   });
 
-  it("18. PricingModal displays gift credit bonuses inside plan cards and selected plan summary", () => {
+  it("15. PricingModal displays gift credit bonuses inside plan cards and selected plan summary", () => {
     renderWithRouter(["/modal-test"]);
 
     // Plan card badges
@@ -638,185 +376,48 @@ describe("Pricing & Card-to-Card UX Refactor Suite", () => {
     expect(screen.getByText(/شامل ۴۰٬۰۰۰ تومان اعتبار هدیه کیف پول پس از فعال‌سازی/)).toBeDefined();
   });
 
-  it("19. CardToCardPaymentPage displays gift credit in order summary and benefits list", () => {
+  it("16. CardToCardPaymentPage displays gift credit in order summary", () => {
     renderWithRouter(["/checkout/card-to-card?productId=prod-sub-monthly"]);
 
     // Order summary row
     expect(screen.getByText("هدیه فعال‌سازی — ویژه اولین خرید اشتراک:")).toBeDefined();
     expect(screen.getByText("۴۰٬۰۰۰ تومان اعتبار کیف پول")).toBeDefined();
-
-    // Benefits list item
-    expect(screen.getByText("۴۰٬۰۰۰ تومان اعتبار هدیه کیف پول (ویژه اولین خرید اشتراک)")).toBeDefined();
+    // Benefits list removed
+    expect(screen.queryByText("۴۰٬۰۰۰ تومان اعتبار هدیه کیف پول (ویژه اولین خرید اشتراک)")).toBeNull();
   });
 
-  it("20. Accepts manual entry of Persian digits (۱۲۳۴) in source card last 4 and normalizes to ASCII", () => {
-    renderWithRouter(["/checkout/card-to-card?productId=prod-sub-monthly"]);
-
-    const manualBtn = screen.getByText("ورود دستی اطلاعات");
-    fireEvent.click(manualBtn);
-
-    const trackingInput = screen.getByPlaceholderText("مثال: ۱۲۳۴۵۶۷۸۹");
-    fireEvent.change(trackingInput, { target: { value: "TRK-100" } });
-
-    const last4Input = screen.getByPlaceholderText("مثال: ۵۶۷۸");
-    // User types Persian digits: ۵۶۷۸
-    fireEvent.change(last4Input, { target: { value: "۵۶۷۸" } });
-    expect(last4Input).toHaveValue("5678");
-
-    const submitBtn = screen.getByText("تأیید اطلاعات و فعال‌سازی فوری");
-    fireEvent.click(submitBtn);
-
-    expect(mockC2cMutate).toHaveBeenCalledWith(
-      expect.objectContaining({
-        source_card_last4: "5678",
-        tracking_number: "TRK-100",
-      }),
-      expect.any(Object),
-    );
-  });
-
-  it("21. Accepts Pasting Persian digits from bank SMS into source card last 4", () => {
-    renderWithRouter(["/checkout/card-to-card?productId=prod-sub-monthly"]);
-
-    const manualBtn = screen.getByText("ورود دستی اطلاعات");
-    fireEvent.click(manualBtn);
-
-    const last4Input = screen.getByPlaceholderText("مثال: ۵۶۷۸");
-    // Paste Persian numerals with surrounding text/dash: - ۹۸۷۶
-    fireEvent.change(last4Input, { target: { value: "۹۸۷۶" } });
-    expect(last4Input).toHaveValue("9876");
-  });
-
-  it("22. Accepts Pasting Arabic digits (١٢٣٤) into source card last 4 and normalizes", () => {
-    renderWithRouter(["/checkout/card-to-card?productId=prod-sub-monthly"]);
-
-    const manualBtn = screen.getByText("ورود دستی اطلاعات");
-    fireEvent.click(manualBtn);
-
-    const last4Input = screen.getByPlaceholderText("مثال: ۵۶۷۸");
-    // Arabic digits: ١٢٣٤
-    fireEvent.change(last4Input, { target: { value: "١٢٣٤" } });
-    expect(last4Input).toHaveValue("1234");
-  });
-
-  it("23. Accepts English digits (1234) in source card last 4", () => {
-    renderWithRouter(["/checkout/card-to-card?productId=prod-sub-monthly"]);
-
-    const manualBtn = screen.getByText("ورود دستی اطلاعات");
-    fireEvent.click(manualBtn);
-
-    const last4Input = screen.getByPlaceholderText("مثال: ۵۶۷۸");
-    fireEvent.change(last4Input, { target: { value: "4321" } });
-    expect(last4Input).toHaveValue("4321");
-  });
-
-  it("24. Accepts tracking number with Persian, Arabic, and English digits and normalizes to ASCII", () => {
-    renderWithRouter(["/checkout/card-to-card?productId=prod-sub-monthly"]);
-
-    const manualBtn = screen.getByText("ورود دستی اطلاعات");
-    fireEvent.click(manualBtn);
-
-    const trackingInput = screen.getByPlaceholderText("مثال: ۱۲۳۴۵۶۷۸۹");
-    // Persian tracking number: ۱۲۳۴۵۶۷۸۹
-    fireEvent.change(trackingInput, { target: { value: "۱۲۳۴۵۶۷۸۹" } });
-    expect(trackingInput).toHaveValue("123456789");
-
-    // Arabic tracking number: ٩٨٧٦٥٤٣٢١
-    fireEvent.change(trackingInput, { target: { value: "٩٨٧٦٥٤٣٢١" } });
-    expect(trackingInput).toHaveValue("987654321");
-
-    // Mixed alphanumeric with dashes: TRK-۱۲۳-abc
-    fireEvent.change(trackingInput, { target: { value: "TRK-۱۲۳-abc" } });
-    expect(trackingInput).toHaveValue("TRK-123-abc");
-  });
-
-  it("25. Rejects incomplete card number or non-numeric characters with validation error", () => {
-    renderWithRouter(["/checkout/card-to-card?productId=prod-sub-monthly"]);
-
-    const manualBtn = screen.getByText("ورود دستی اطلاعات");
-    fireEvent.click(manualBtn);
-
-    const trackingInput = screen.getByPlaceholderText("مثال: ۱۲۳۴۵۶۷۸۹");
-    fireEvent.change(trackingInput, { target: { value: "TRK-VALID" } });
-
-    const last4Input = screen.getByPlaceholderText("مثال: ۵۶۷۸");
-    // User enters non-numeric mixed with 2 digits: "۱۲ab" -> normalized to "12" (incomplete 2 digits)
-    fireEvent.change(last4Input, { target: { value: "۱۲ab" } });
-    expect(last4Input).toHaveValue("12");
-
-    const submitBtn = screen.getByText("تأیید اطلاعات و فعال‌سازی فوری");
-    fireEvent.click(submitBtn);
-
-    expect(mockC2cMutate).not.toHaveBeenCalled();
-    expect(screen.getByText("۴ رقم آخر کارت مبدأ باید دقیقاً ۴ رقم عددی باشد.")).toBeDefined();
-  });
-
-  it("26. Successfully completes checkout without a discount code using full product price", () => {
-    renderWithRouter(["/checkout/card-to-card?productId=prod-sub-monthly"]);
-
-    const manualBtn = screen.getByText("ورود دستی اطلاعات");
-    fireEvent.click(manualBtn);
-
-    const trackingInput = screen.getByPlaceholderText("مثال: ۱۲۳۴۵۶۷۸۹");
-    fireEvent.change(trackingInput, { target: { value: "TRK-NO-COUPON" } });
-
-    const last4Input = screen.getByPlaceholderText("مثال: ۵۶۷۸");
-    fireEvent.change(last4Input, { target: { value: "7788" } });
-
-    const submitBtn = screen.getByText("تأیید اطلاعات و فعال‌سازی فوری");
-    fireEvent.click(submitBtn);
-
-    expect(mockC2cMutate).toHaveBeenCalledWith(
-      expect.objectContaining({
-        product_id: "prod-sub-monthly",
-        amount: 99000,
-        coupon_code: undefined,
-        tracking_number: "TRK-NO-COUPON",
-        source_card_last4: "7788",
-      }),
-      expect.any(Object),
-    );
-  });
-
-  it("27. Displays error alert on API error and allows user to correct and re-submit", () => {
+  it("17. Displays error alert on API error and allows user to update pasted text and re-submit", () => {
     mockC2cMutate.mockImplementationOnce((_data, callbacks) => {
       callbacks.onError({
-        response: { data: { message: "شماره پیگیری نامعتبر است یا تکراری می‌باشد." } },
+        response: { data: { message: "خطا در ثبت رسید، لطفاً مجدداً تلاش کنید." } },
       });
     });
 
     renderWithRouter(["/checkout/card-to-card?productId=prod-sub-monthly"]);
 
-    const manualBtn = screen.getByText("ورود دستی اطلاعات");
-    fireEvent.click(manualBtn);
+    const textarea = screen.getByRole("textbox", { name: /متن پیامک بانک یا رسید تراکنش/ });
+    fireEvent.change(textarea, { target: { value: "متن اولیه پیامک" } });
 
-    const trackingInput = screen.getByPlaceholderText("مثال: ۱۲۳۴۵۶۷۸۹");
-    fireEvent.change(trackingInput, { target: { value: "TRK-FAIL" } });
-
-    const last4Input = screen.getByPlaceholderText("مثال: ۵۶۷۸");
-    fireEvent.change(last4Input, { target: { value: "1122" } });
-
-    const submitBtn = screen.getByText("تأیید اطلاعات و فعال‌سازی فوری");
+    const submitBtn = screen.getByText("تأیید و ثبت اطلاعات پرداخت");
     fireEvent.click(submitBtn);
 
     // Shows API error
-    expect(screen.getByText("شماره پیگیری نامعتبر است یا تکراری می‌باشد.")).toBeDefined();
+    expect(screen.getByText("خطا در ثبت رسید، لطفاً مجدداً تلاش کنید.")).toBeDefined();
 
-    // User corrects tracking number and re-submits
-    fireEvent.change(trackingInput, { target: { value: "TRK-SUCCESS" } });
+    // User updates pasted text and re-submits
+    fireEvent.change(textarea, { target: { value: "متن اصلاح‌شده پیامک" } });
     fireEvent.click(submitBtn);
 
     expect(mockC2cMutate).toHaveBeenCalledTimes(2);
     expect(mockC2cMutate).toHaveBeenLastCalledWith(
       expect.objectContaining({
-        tracking_number: "TRK-SUCCESS",
-        source_card_last4: "1122",
+        raw_payment_text: "متن اصلاح‌شده پیامک",
       }),
       expect.any(Object),
     );
   });
 
-  it("28. Submit button is disabled while submission is pending to prevent duplicate submission", () => {
+  it("18. Submit button is disabled while submission is pending to prevent duplicate submission", () => {
     vi.mocked(useCommerceHooks.useSubmitCardToCardPayment).mockReturnValue({
       mutate: mockC2cMutate,
       isPending: true,
@@ -824,10 +425,7 @@ describe("Pricing & Card-to-Card UX Refactor Suite", () => {
 
     renderWithRouter(["/checkout/card-to-card?productId=prod-sub-monthly"]);
 
-    const manualBtn = screen.getByText("ورود دستی اطلاعات");
-    fireEvent.click(manualBtn);
-
-    const submitBtn = screen.getByRole("button", { name: /در حال اعتبارسنجی و فعال‌سازی آنی/ });
+    const submitBtn = screen.getByRole("button", { name: /در حال ثبت اطلاعات پرداخت/ });
     expect(submitBtn).toBeDisabled();
   });
 });

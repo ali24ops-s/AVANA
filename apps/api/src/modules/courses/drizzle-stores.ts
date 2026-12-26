@@ -542,24 +542,24 @@ export class DrizzleCourseStore implements CourseStore {
     organizationId?: OrganizationId,
     systemOrganizationId?: OrganizationId,
   ): Promise<CourseRecord[]> {
+    const isOfficialOrSystem = systemOrganizationId
+      ? or(
+          eq(courses.isOfficial, true),
+          eq(courses.organizationId, systemOrganizationId),
+        )
+      : eq(courses.isOfficial, true);
+
     const isPublicApproved = and(
       eq(courses.status, "published"),
       or(
-        eq(courses.isOfficial, true),
+        isOfficialOrSystem,
         sql`EXISTS (SELECT 1 FROM ${coursePublications} cp WHERE cp.course_id = ${courses.id} AND cp.status = 'published' AND cp.deleted_at IS NULL)`,
       ),
     );
 
-    const orgFilter =
-      organizationId && systemOrganizationId && systemOrganizationId !== organizationId
-        ? or(
-            eq(courses.organizationId, organizationId),
-            eq(courses.organizationId, systemOrganizationId),
-            isPublicApproved,
-          )
-        : organizationId
-          ? or(eq(courses.organizationId, organizationId), isPublicApproved)
-          : undefined;
+    const orgFilter = organizationId
+      ? or(eq(courses.organizationId, organizationId), isPublicApproved)
+      : undefined;
 
     const whereClause = orgFilter
       ? and(
@@ -596,6 +596,15 @@ export class DrizzleCourseStore implements CourseStore {
       .where(whereClause);
 
     return rows.map(toCourseRecord);
+  }
+
+  async listUserCourseIds(userId: UserId): Promise<CourseId[]> {
+    const rows = await this.db
+      .select({ courseId: courseMemberships.courseId })
+      .from(courseMemberships)
+      .where(eq(courseMemberships.userId, userId));
+
+    return rows.map((row) => row.courseId as CourseId);
   }
 
   async addUserCourse(

@@ -6,6 +6,7 @@
     { "path": "./packages/config" },
     { "path": "./packages/contracts" },
     { "path": "./packages/domain" },
+    { "path": "./packages/pack-renderer" },
     { "path": "./packages/ui" },
     { "path": "./database" }
   ]

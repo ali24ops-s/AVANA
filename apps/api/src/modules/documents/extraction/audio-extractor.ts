@@ -156,6 +156,25 @@ export class AudioTranscriptExtractor implements TextExtractor {
       });
     } catch (err) {
       if (err instanceof ExtractionError) throw err;
+      if (
+        typeof err === "object" &&
+        err !== null &&
+        "code" in err &&
+        typeof (err as { code: unknown }).code === "string"
+      ) {
+        const domainCode = (err as { code: string }).code;
+        if (
+          domainCode === "AI_SERVICE_TEMPORARILY_UNAVAILABLE" ||
+          domainCode === "rate_limit_exceeded" ||
+          domainCode === "timeout" ||
+          domainCode === "service_unavailable"
+        ) {
+          throw new ExtractionError(
+            domainCode,
+            err instanceof Error ? err.message : "Audio transcription failed",
+          );
+        }
+      }
       throw new ExtractionError(
         "audio_transcription_failed",
         err instanceof Error ? err.message : "Audio transcription failed",

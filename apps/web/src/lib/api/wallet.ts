@@ -22,7 +22,10 @@ export type WalletTransactionSource =
   | "generation_refund"
   | "special_exam_purchase"
   | "special_exam_refund"
-  | "admin_adjustment";
+  | "admin_adjustment"
+  | "promotion_cashback"
+  | "referral_reward"
+  | "welcome_gift";
 
 export type WalletReferenceType =
   | "order"
@@ -31,7 +34,9 @@ export type WalletReferenceType =
   | "admin_grant"
   | "document"
   | "system"
-  | "special_exam";
+  | "special_exam"
+  | "promotion"
+  | "referral";
 
 export interface UserWalletTransactionDto {
   id: string;
@@ -71,6 +76,29 @@ export interface UserWalletTopupsResponse {
   topups: UserWalletTopupDto[];
 }
 
+export interface TopupCashbackPreviewResponse {
+  request_id?: string;
+  eligible: boolean;
+  original_amount: number;
+  eligible_amount: number;
+  cashback_amount: number;
+  total_credit_amount: number;
+  campaign: {
+    id: string;
+    name: string;
+    description: string | null;
+    benefit_type: string;
+    benefit_value: number;
+    min_amount: number | null;
+    max_eligible_amount: number | null;
+    per_tx_cap: number | null;
+    per_user_cashback_limit: number | null;
+    remaining_user_cashback: number | null;
+    ends_at: string | null;
+  } | null;
+  reason?: string;
+}
+
 export interface WalletApi {
   getMyWallet(): Promise<UserWalletResponse>;
   getMyTransactions(params?: {
@@ -78,6 +106,7 @@ export interface WalletApi {
     offset?: number;
   }): Promise<UserWalletTransactionsResponse>;
   getMyTopups(): Promise<UserWalletTopupsResponse>;
+  getTopupCashbackPreview(amount: number): Promise<TopupCashbackPreviewResponse>;
 }
 
 export function createWalletApi(client: {
@@ -105,6 +134,11 @@ export function createWalletApi(client: {
     },
     async getMyTopups(): Promise<UserWalletTopupsResponse> {
       return client.get<UserWalletTopupsResponse>("/v1/wallet/me/topups");
+    },
+    async getTopupCashbackPreview(amount: number): Promise<TopupCashbackPreviewResponse> {
+      return client.get<TopupCashbackPreviewResponse>(
+        `/v1/wallet/topup-cashback-preview?amount=${Math.max(0, Math.round(amount))}`,
+      );
     },
   };
 }

@@ -26,6 +26,7 @@ import {
   type PaymentId,
   type ProductId,
   type PromotionBenefitType,
+  type PromotionTriggerType,
   type PromotionId,
   type PromotionRecord,
   type PromotionRedemptionId,
@@ -40,9 +41,13 @@ import {
   asOrderId,
   calculatePromotionBenefit,
   validatePromotionEligibility,
+  selectBestWalletTopupCashbackCampaign,
+  isCashbackBenefitType,
+  isWalletTopupProduct,
   normalizePromotionCode,
   generateBulkPromotionCodes,
   REDEMPTION_RESERVATION_TTL_MINUTES,
+  WALLET_TOPUP_CASHBACK_RESERVATION_TTL_MINUTES,
 } from "@avana/domain";
 import type { WalletService } from "../wallet/wallet-service.js";
 
@@ -57,6 +62,11 @@ export interface CreatePromotionInput {
   benefitValue: number;
   maxDiscountAmount?: number | null;
   minOrderAmount?: number | null;
+  maxEligibleAmount?: number | null;
+  perUserCashbackLimit?: number | null;
+  totalCashbackBudget?: number | null;
+  triggerType?: PromotionTriggerType;
+  priority?: number;
   totalUsageLimit?: number | null;
   perUserUsageLimit?: number | null;
   active?: boolean;
@@ -75,6 +85,11 @@ export interface UpdatePromotionInput {
   benefitValue?: number;
   maxDiscountAmount?: number | null;
   minOrderAmount?: number | null;
+  maxEligibleAmount?: number | null;
+  perUserCashbackLimit?: number | null;
+  totalCashbackBudget?: number | null;
+  triggerType?: PromotionTriggerType;
+  priority?: number;
   totalUsageLimit?: number | null;
   perUserUsageLimit?: number | null;
   active?: boolean;
@@ -93,6 +108,11 @@ export interface PromotionListItem {
   benefitValue: number;
   maxDiscountAmount: number | null;
   minOrderAmount: number | null;
+  maxEligibleAmount: number | null;
+  perUserCashbackLimit: number | null;
+  totalCashbackBudget: number | null;
+  triggerType: PromotionTriggerType;
+  priority: number;
   totalUsageLimit: number | null;
   perUserUsageLimit: number | null;
   active: boolean;
@@ -100,10 +120,34 @@ export interface PromotionListItem {
   endsAt: string | null;
   codesCount: number;
   primaryCode: string | null;
+  isWalletTopupCashback: boolean;
+  productTypes: string[];
   totalRedemptions: number;
   totalDiscountGranted: number;
   totalCashbackGranted: number;
   createdAt: string;
+}
+
+export interface WalletTopupCashbackPreview {
+  eligible: boolean;
+  originalAmount: number;
+  eligibleAmount: number;
+  cashbackAmount: number;
+  totalCreditAmount: number;
+  campaign: {
+    id: string;
+    name: string;
+    description: string | null;
+    benefitType: PromotionBenefitType;
+    benefitValue: number;
+    minAmount: number | null;
+    maxEligibleAmount: number | null;
+    perTxCap: number | null;
+    perUserCashbackLimit: number | null;
+    remainingUserCashback: number | null;
+    endsAt: string | null;
+  } | null;
+  reason?: string;
 }
 
 export interface PromotionDetailResponse {
@@ -147,7 +191,21 @@ export class PromotionService {
   // -------------------------------------------------------------------------
 
   /**
+   * Single SQL predicate defining redemptions that actively occupy quota/budget:
+   * - completed redemptions
+   * - pending redemptions whose reservation TTL has not expired
+   * - pending redemptions linked to a payment actively waiting in admin review
+   *   (`pending_admin_review`), even if the 30-minute reservation TTL has elapsed
+   */
+  private activeRedemptionCondition() {
+    return sql`(${promotionRedemptions.status} = 'completed' OR (${promotionRedemptions.status} = 'pending' AND (${promotionRedemptions.reservationExpiresAt} > NOW() OR (${promotionRedemptions.orderId} IS NOT NULL AND EXISTS (SELECT 1 FROM payments p WHERE p.order_id = ${promotionRedemptions.orderId} AND p.status = 'pending_admin_review')))))`;
+  }
+
+  /**
    * Performs atomic lazy expiration of pending reservations whose TTL has expired.
+   *
+   * IMPORTANT: Never expires a reservation whose linked order has a card-to-card
+   * payment actively waiting in the admin review queue (`pending_admin_review`).
    */
   async lazyExpirePendingRedemptions(txOrDb: DbClient = this.db): Promise<number> {
     const result = await txOrDb
@@ -160,11 +218,364 @@ export class PromotionService {
         and(
           eq(promotionRedemptions.status, "pending"),
           sql`${promotionRedemptions.reservationExpiresAt} <= NOW()`,
+          sql`NOT (
+            ${promotionRedemptions.orderId} IS NOT NULL
+            AND EXISTS (
+              SELECT 1 FROM payments p
+              WHERE p.order_id = ${promotionRedemptions.orderId}
+                AND p.status = 'pending_admin_review'
+            )
+          )`,
         ),
       )
       .returning({ id: promotionRedemptions.id });
 
     return result.length;
+  }
+
+  private mapPromoRowToDomain(promoRow: typeof promotions.$inferSelect): PromotionRecord {
+    return {
+      id: asPromotionId(promoRow.id),
+      name: promoRow.name,
+      description: promoRow.description,
+      benefitType: promoRow.benefitType as PromotionBenefitType,
+      benefitValue: promoRow.benefitValue,
+      maxDiscountAmount: promoRow.maxDiscountAmount,
+      minOrderAmount: promoRow.minOrderAmount,
+      maxEligibleAmount: promoRow.maxEligibleAmount ?? null,
+      perUserCashbackLimit: promoRow.perUserCashbackLimit ?? null,
+      totalCashbackBudget: promoRow.totalCashbackBudget ?? null,
+      triggerType: (promoRow.triggerType as PromotionTriggerType) || "coupon",
+      priority: promoRow.priority ?? 0,
+      totalUsageLimit: promoRow.totalUsageLimit,
+      perUserUsageLimit: promoRow.perUserUsageLimit,
+      active: promoRow.active,
+      startsAt: promoRow.startsAt ? promoRow.startsAt.toISOString() : null,
+      endsAt: promoRow.endsAt ? promoRow.endsAt.toISOString() : null,
+      metadata: (promoRow.metadata as Record<string, unknown>) ?? {},
+      createdAt: promoRow.createdAt.toISOString(),
+      updatedAt: promoRow.updatedAt.toISOString(),
+      deletedAt: promoRow.deletedAt ? promoRow.deletedAt.toISOString() : null,
+    };
+  }
+
+  /**
+   * Server-authoritative preview of the single best active auto-applied
+   * wallet top-up cashback campaign for a user and amount.
+   */
+  async previewWalletTopupCashback(
+    userId: UserId,
+    amount: number,
+    txOrDb: DbClient = this.db,
+  ): Promise<WalletTopupCashbackPreview> {
+    const cleanAmount = Math.max(0, Math.round(amount || 0));
+    const empty: WalletTopupCashbackPreview = {
+      eligible: false,
+      originalAmount: cleanAmount,
+      eligibleAmount: 0,
+      cashbackAmount: 0,
+      totalCreditAmount: cleanAmount,
+      campaign: null,
+    };
+
+    if (cleanAmount <= 0) {
+      return empty;
+    }
+
+    await this.lazyExpirePendingRedemptions(txOrDb);
+
+    // Fetch active automatic cashback promotions
+    const candidateRows = await txOrDb
+      .select()
+      .from(promotions)
+      .where(
+        and(
+          eq(promotions.triggerType, "auto"),
+          eq(promotions.active, true),
+          isNull(promotions.deletedAt),
+          sql`${promotions.benefitType} IN ('percentage_cashback', 'fixed_cashback')`,
+        ),
+      );
+
+    if (candidateRows.length === 0) {
+      return empty;
+    }
+
+    const now = new Date();
+    const eligibleCandidates: {
+      promotion: PromotionRecord;
+      cashbackAmount: number;
+      eligibleSubtotal: number;
+      remainingUserCashback: number | null;
+    }[] = [];
+
+    let fallbackBannerCampaign: WalletTopupCashbackPreview["campaign"] = null;
+
+    for (const promoRow of candidateRows) {
+      const productRestRows = await txOrDb
+        .select()
+        .from(promotionProducts)
+        .where(eq(promotionProducts.promotionId, promoRow.id));
+
+      const targetsWalletTopup = productRestRows.some((pr) =>
+        isWalletTopupProduct({ productId: pr.productId, productType: pr.productType }),
+      );
+      if (!targetsWalletTopup) continue;
+
+      const userRestRows = await txOrDb
+        .select()
+        .from(promotionUsers)
+        .where(eq(promotionUsers.promotionId, promoRow.id));
+
+      const [totalAgg] = await txOrDb
+        .select({
+          count: sql<number>`count(*)::int`,
+          cashbackSum: sql<number>`COALESCE(sum(${promotionRedemptions.cashbackAmount}), 0)::int`,
+        })
+        .from(promotionRedemptions)
+        .where(
+          and(
+            eq(promotionRedemptions.promotionId, promoRow.id),
+            this.activeRedemptionCondition(),
+          ),
+        );
+
+      const [userAgg] = await txOrDb
+        .select({
+          count: sql<number>`count(*)::int`,
+          cashbackSum: sql<number>`COALESCE(sum(${promotionRedemptions.cashbackAmount}), 0)::int`,
+        })
+        .from(promotionRedemptions)
+        .where(
+          and(
+            eq(promotionRedemptions.promotionId, promoRow.id),
+            eq(promotionRedemptions.userId, userId),
+            this.activeRedemptionCondition(),
+          ),
+        );
+
+      const promoDomain = this.mapPromoRowToDomain(promoRow);
+      const userUsedCashback = userAgg?.cashbackSum ?? 0;
+      const remainingUserCashback =
+        promoDomain.perUserCashbackLimit !== null && promoDomain.perUserCashbackLimit !== undefined
+          ? Math.max(0, promoDomain.perUserCashbackLimit - userUsedCashback)
+          : null;
+
+      const validation = validatePromotionEligibility(promoDomain, null, {
+        userId,
+        items: [
+          {
+            productId: "44444444-4444-4444-8444-444444444444",
+            productType: "wallet_topup",
+            price: cleanAmount,
+          },
+        ],
+        productRestrictions: productRestRows.map((pr) => ({
+          id: pr.id,
+          promotionId: asPromotionId(pr.promotionId),
+          productId: pr.productId as ProductId | null,
+          productType: pr.productType,
+          createdAt: pr.createdAt.toISOString(),
+        })),
+        userRestrictions: userRestRows.map((ur) => ({
+          id: ur.id,
+          promotionId: asPromotionId(ur.promotionId),
+          userId: asUserId(ur.userId),
+          createdAt: ur.createdAt.toISOString(),
+        })),
+        totalActiveRedemptionsCount: totalAgg?.count ?? 0,
+        userActiveRedemptionsCount: userAgg?.count ?? 0,
+        userUsedCashbackAmount: userUsedCashback,
+        totalUsedCashbackAmount: totalAgg?.cashbackSum ?? 0,
+        now,
+      });
+
+      if (validation.valid && validation.benefit && validation.benefit.cashbackAmount > 0) {
+        eligibleCandidates.push({
+          promotion: promoDomain,
+          cashbackAmount: validation.benefit.cashbackAmount,
+          eligibleSubtotal: validation.benefit.eligibleSubtotal,
+          remainingUserCashback,
+        });
+      } else if (
+        !fallbackBannerCampaign &&
+        (!promoDomain.startsAt || new Date(promoDomain.startsAt).getTime() <= now.getTime()) &&
+        (!promoDomain.endsAt || new Date(promoDomain.endsAt).getTime() >= now.getTime()) &&
+        promoDomain.minOrderAmount !== null &&
+        cleanAmount < promoDomain.minOrderAmount &&
+        (userRestRows.length === 0 || userRestRows.some((u) => u.userId === userId)) &&
+        (remainingUserCashback === null || remainingUserCashback > 0)
+      ) {
+        fallbackBannerCampaign = {
+          id: promoDomain.id,
+          name: promoDomain.name,
+          description: promoDomain.description,
+          benefitType: promoDomain.benefitType,
+          benefitValue: promoDomain.benefitValue,
+          minAmount: promoDomain.minOrderAmount,
+          maxEligibleAmount: promoDomain.maxEligibleAmount ?? null,
+          perTxCap: promoDomain.maxDiscountAmount ?? null,
+          perUserCashbackLimit: promoDomain.perUserCashbackLimit ?? null,
+          remainingUserCashback,
+          endsAt: promoDomain.endsAt,
+        };
+      }
+    }
+
+    const winner = selectBestWalletTopupCashbackCampaign(eligibleCandidates);
+    if (!winner) {
+      return {
+        ...empty,
+        campaign: fallbackBannerCampaign,
+        reason: fallbackBannerCampaign?.minAmount
+          ? `حداقل مبلغ شارژ برای دریافت هدیه ${fallbackBannerCampaign.minAmount.toLocaleString("fa-IR")} تومان است.`
+          : undefined,
+      };
+    }
+
+    return {
+      eligible: true,
+      originalAmount: cleanAmount,
+      eligibleAmount: winner.eligibleSubtotal,
+      cashbackAmount: winner.cashbackAmount,
+      totalCreditAmount: cleanAmount + winner.cashbackAmount,
+      campaign: {
+        id: winner.promotion.id,
+        name: winner.promotion.name,
+        description: winner.promotion.description,
+        benefitType: winner.promotion.benefitType,
+        benefitValue: winner.promotion.benefitValue,
+        minAmount: winner.promotion.minOrderAmount,
+        maxEligibleAmount: winner.promotion.maxEligibleAmount ?? null,
+        perTxCap: winner.promotion.maxDiscountAmount ?? null,
+        perUserCashbackLimit: winner.promotion.perUserCashbackLimit ?? null,
+        remainingUserCashback: winner.remainingUserCashback,
+        endsAt: winner.promotion.endsAt,
+      },
+    };
+  }
+
+  /**
+   * Race-safe reservation of the single best active auto wallet top-up cashback
+   * campaign for a card-to-card top-up order (72-hour TTL, protected once payment
+   * enters `pending_admin_review`).
+   */
+  async evaluateAndReserveAutoWalletTopupCashback(params: {
+    userId: UserId;
+    orderAmount: number;
+    productId: string;
+    productType?: string;
+    reservationTtlMinutes?: number;
+  }): Promise<{
+    promotionId: PromotionId;
+    redemptionId: PromotionRedemptionId;
+    discountAmount: number;
+    cashbackAmount: number;
+    payableAmount: number;
+    benefitType: PromotionBenefitType;
+    benefitValue: number;
+    promotionName: string;
+  } | null> {
+    return this.db.transaction(async (tx) => {
+      // Lock all active auto cashback promotions first in deterministic id order
+      const candidateIds = await tx
+        .select({ id: promotions.id })
+        .from(promotions)
+        .where(
+          and(
+            eq(promotions.triggerType, "auto"),
+            eq(promotions.active, true),
+            isNull(promotions.deletedAt),
+            sql`${promotions.benefitType} IN ('percentage_cashback', 'fixed_cashback')`,
+          ),
+        )
+        .orderBy(promotions.id)
+        .for("update");
+
+      if (candidateIds.length === 0) {
+        return null;
+      }
+
+      // Cancel stale unlinked pending reservations for this user so retries never self-lock
+      await tx
+        .update(promotionRedemptions)
+        .set({ status: "cancelled", updatedAt: new Date() })
+        .where(
+          and(
+            eq(promotionRedemptions.userId, params.userId),
+            eq(promotionRedemptions.status, "pending"),
+            isNull(promotionRedemptions.orderId),
+            isNull(promotionRedemptions.codeId),
+          ),
+        );
+
+      const preview = await this.previewWalletTopupCashback(
+        params.userId,
+        params.orderAmount,
+        tx,
+      );
+
+      if (!preview.eligible || !preview.campaign || preview.cashbackAmount <= 0) {
+        return null;
+      }
+
+      const now = new Date();
+      const ttlMinutes =
+        params.reservationTtlMinutes ?? WALLET_TOPUP_CASHBACK_RESERVATION_TTL_MINUTES;
+      const reservationExpiresAt = new Date(now.getTime() + ttlMinutes * 60 * 1000);
+
+      const snapshot = {
+        promotionId: preview.campaign.id,
+        promotionName: preview.campaign.name,
+        code: null,
+        triggerType: "auto" as const,
+        benefitType: preview.campaign.benefitType,
+        benefitValue: preview.campaign.benefitValue,
+        maxDiscountAmount: preview.campaign.perTxCap,
+        minOrderAmount: preview.campaign.minAmount,
+        maxEligibleAmount: preview.campaign.maxEligibleAmount,
+        perUserCashbackLimit: preview.campaign.perUserCashbackLimit,
+        appliedAt: now.toISOString(),
+      };
+
+      const redemptionId = randomUUID();
+
+      const [inserted] = await tx
+        .insert(promotionRedemptions)
+        .values({
+          id: redemptionId,
+          promotionId: preview.campaign.id,
+          codeId: null,
+          userId: params.userId,
+          orderId: null,
+          paymentId: null,
+          benefitType: preview.campaign.benefitType,
+          benefitValue: preview.campaign.benefitValue,
+          discountAmount: 0,
+          cashbackAmount: preview.cashbackAmount,
+          orderOriginalAmount: preview.originalAmount,
+          orderFinalAmount: preview.originalAmount,
+          status: "pending",
+          reservationExpiresAt,
+          promotionSnapshot: snapshot,
+          redeemedAt: now,
+          completedAt: null,
+          createdAt: now,
+          updatedAt: now,
+        })
+        .returning();
+
+      return {
+        promotionId: asPromotionId(preview.campaign.id),
+        redemptionId: asPromotionRedemptionId(inserted.id),
+        discountAmount: 0,
+        cashbackAmount: preview.cashbackAmount,
+        payableAmount: preview.originalAmount,
+        benefitType: preview.campaign.benefitType,
+        benefitValue: preview.campaign.benefitValue,
+        promotionName: preview.campaign.name,
+      };
+    });
   }
 
   // -------------------------------------------------------------------------
@@ -243,25 +654,31 @@ export class PromotionService {
       .from(promotionUsers)
       .where(eq(promotionUsers.promotionId, promoRow.id));
 
-    // 4. Count Active Redemptions (Completed + Non-Expired Pending)
+    // 4. Count Active Redemptions (Completed + Non-Expired Pending + Pending Admin Review)
     const [totalCountRow] = await txOrDb
-      .select({ count: sql<number>`count(*)::int` })
+      .select({
+        count: sql<number>`count(*)::int`,
+        cashbackSum: sql<number>`COALESCE(sum(${promotionRedemptions.cashbackAmount}), 0)::int`,
+      })
       .from(promotionRedemptions)
       .where(
         and(
           eq(promotionRedemptions.promotionId, promoRow.id),
-          sql`(${promotionRedemptions.status} = 'completed' OR (${promotionRedemptions.status} = 'pending' AND ${promotionRedemptions.reservationExpiresAt} > NOW()))`,
+          this.activeRedemptionCondition(),
         ),
       );
 
     const [userCountRow] = await txOrDb
-      .select({ count: sql<number>`count(*)::int` })
+      .select({
+        count: sql<number>`count(*)::int`,
+        cashbackSum: sql<number>`COALESCE(sum(${promotionRedemptions.cashbackAmount}), 0)::int`,
+      })
       .from(promotionRedemptions)
       .where(
         and(
           eq(promotionRedemptions.promotionId, promoRow.id),
           eq(promotionRedemptions.userId, userId),
-          sql`(${promotionRedemptions.status} = 'completed' OR (${promotionRedemptions.status} = 'pending' AND ${promotionRedemptions.reservationExpiresAt} > NOW()))`,
+          this.activeRedemptionCondition(),
         ),
       );
 
@@ -273,7 +690,7 @@ export class PromotionService {
         .where(
           and(
             eq(promotionRedemptions.codeId, codeRecord.id),
-            sql`(${promotionRedemptions.status} = 'completed' OR (${promotionRedemptions.status} = 'pending' AND ${promotionRedemptions.reservationExpiresAt} > NOW()))`,
+            this.activeRedemptionCondition(),
           ),
         );
 
@@ -287,24 +704,7 @@ export class PromotionService {
       }
     }
 
-    const promoDomain: PromotionRecord = {
-      id: asPromotionId(promoRow.id),
-      name: promoRow.name,
-      description: promoRow.description,
-      benefitType: promoRow.benefitType as PromotionBenefitType,
-      benefitValue: promoRow.benefitValue,
-      maxDiscountAmount: promoRow.maxDiscountAmount,
-      minOrderAmount: promoRow.minOrderAmount,
-      totalUsageLimit: promoRow.totalUsageLimit,
-      perUserUsageLimit: promoRow.perUserUsageLimit,
-      active: promoRow.active,
-      startsAt: promoRow.startsAt ? promoRow.startsAt.toISOString() : null,
-      endsAt: promoRow.endsAt ? promoRow.endsAt.toISOString() : null,
-      metadata: (promoRow.metadata as Record<string, unknown>) ?? {},
-      createdAt: promoRow.createdAt.toISOString(),
-      updatedAt: promoRow.updatedAt.toISOString(),
-      deletedAt: promoRow.deletedAt ? promoRow.deletedAt.toISOString() : null,
-    };
+    const promoDomain: PromotionRecord = this.mapPromoRowToDomain(promoRow);
 
     const codeDomain: import("@avana/domain").PromotionCodeRecord = {
       id: asPromotionCodeId(codeRecord.id),
@@ -337,6 +737,8 @@ export class PromotionService {
         })),
         totalActiveRedemptionsCount: totalCountRow?.count ?? 0,
         userActiveRedemptionsCount: userCountRow?.count ?? 0,
+        userUsedCashbackAmount: userCountRow?.cashbackSum ?? 0,
+        totalUsedCashbackAmount: totalCountRow?.cashbackSum ?? 0,
         now: new Date(),
       },
     );
@@ -506,15 +908,20 @@ export class PromotionService {
       throw new DomainError("bad_request", "شناسه سفارش برای انتساب به تخفیف نامعتبر است.");
     }
 
-    const [existing] = await txOrDb
+    let existingQuery = txOrDb
       .select({
         id: promotionRedemptions.id,
         orderId: promotionRedemptions.orderId,
         status: promotionRedemptions.status,
       })
       .from(promotionRedemptions)
-      .where(eq(promotionRedemptions.id, redemptionId))
-      .limit(1);
+      .where(eq(promotionRedemptions.id, redemptionId));
+
+    if (typeof (existingQuery as unknown as { for?: unknown }).for === "function") {
+      existingQuery = (existingQuery as unknown as { for: (mode: string) => typeof existingQuery }).for("update");
+    }
+
+    const [existing] = await existingQuery.limit(1);
 
     if (!existing) {
       throw new DomainError("not_found", "رکورد رزرو تخفیف یافت نشد.");
@@ -528,13 +935,23 @@ export class PromotionService {
       throw new DomainError("bad_request", "این رزرو قبلاً به سفارش دیگری متصل شده است.");
     }
 
-    await txOrDb
+    const updated = await txOrDb
       .update(promotionRedemptions)
       .set({
         orderId,
         updatedAt: new Date(),
       })
-      .where(eq(promotionRedemptions.id, redemptionId));
+      .where(
+        and(
+          eq(promotionRedemptions.id, redemptionId),
+          eq(promotionRedemptions.status, "pending"),
+        ),
+      )
+      .returning({ id: promotionRedemptions.id });
+
+    if (updated.length === 0) {
+      throw new DomainError("bad_request", "تنها رزروهای معلق قابل اتصال به سفارش هستند.");
+    }
   }
 
   async cancelPromotionRedemptionById(
@@ -617,6 +1034,14 @@ export class PromotionService {
       throw new DomainError("bad_request", "این پروموشن غیرفعال یا منقضی شده است.");
     }
 
+    // 3.5 Lock Code row (FOR UPDATE) to serialize per-code maxUses checks
+    await tx
+      .select({ id: promotionCodes.id })
+      .from(promotionCodes)
+      .where(eq(promotionCodes.id, codeRecord.id))
+      .for("update")
+      .limit(1);
+
     // 4. Load Restrictions
     const productRestRows = await tx
       .select()
@@ -628,46 +1053,51 @@ export class PromotionService {
       .from(promotionUsers)
       .where(eq(promotionUsers.promotionId, promoRow.id));
 
-    // 5. Count Active Redemptions
+    // 5. Count Active Redemptions (Completed + Non-Expired Pending + Pending Admin Review)
     const [totalCountRow] = await tx
-      .select({ count: sql<number>`count(*)::int` })
+      .select({
+        count: sql<number>`count(*)::int`,
+        cashbackSum: sql<number>`COALESCE(sum(${promotionRedemptions.cashbackAmount}), 0)::int`,
+      })
       .from(promotionRedemptions)
       .where(
         and(
           eq(promotionRedemptions.promotionId, promoRow.id),
-          sql`(${promotionRedemptions.status} = 'completed' OR (${promotionRedemptions.status} = 'pending' AND ${promotionRedemptions.reservationExpiresAt} > NOW()))`,
+          this.activeRedemptionCondition(),
         ),
       );
 
     const [userCountRow] = await tx
-      .select({ count: sql<number>`count(*)::int` })
+      .select({
+        count: sql<number>`count(*)::int`,
+        cashbackSum: sql<number>`COALESCE(sum(${promotionRedemptions.cashbackAmount}), 0)::int`,
+      })
       .from(promotionRedemptions)
       .where(
         and(
           eq(promotionRedemptions.promotionId, promoRow.id),
           eq(promotionRedemptions.userId, params.userId),
-          sql`(${promotionRedemptions.status} = 'completed' OR (${promotionRedemptions.status} = 'pending' AND ${promotionRedemptions.reservationExpiresAt} > NOW()))`,
+          this.activeRedemptionCondition(),
         ),
       );
 
-    const promoDomain: PromotionRecord = {
-      id: asPromotionId(promoRow.id),
-      name: promoRow.name,
-      description: promoRow.description,
-      benefitType: promoRow.benefitType as PromotionBenefitType,
-      benefitValue: promoRow.benefitValue,
-      maxDiscountAmount: promoRow.maxDiscountAmount,
-      minOrderAmount: promoRow.minOrderAmount,
-      totalUsageLimit: promoRow.totalUsageLimit,
-      perUserUsageLimit: promoRow.perUserUsageLimit,
-      active: promoRow.active,
-      startsAt: promoRow.startsAt ? promoRow.startsAt.toISOString() : null,
-      endsAt: promoRow.endsAt ? promoRow.endsAt.toISOString() : null,
-      metadata: (promoRow.metadata as Record<string, unknown>) ?? {},
-      createdAt: promoRow.createdAt.toISOString(),
-      updatedAt: promoRow.updatedAt.toISOString(),
-      deletedAt: promoRow.deletedAt ? promoRow.deletedAt.toISOString() : null,
-    };
+    if (codeRecord.maxUses !== null && codeRecord.maxUses !== undefined && codeRecord.maxUses > 0) {
+      const [codeCountRow] = await tx
+        .select({ count: sql<number>`count(*)::int` })
+        .from(promotionRedemptions)
+        .where(
+          and(
+            eq(promotionRedemptions.codeId, codeRecord.id),
+            this.activeRedemptionCondition(),
+          ),
+        );
+
+      if ((codeCountRow?.count ?? 0) >= codeRecord.maxUses) {
+        throw new DomainError("bad_request", "سقف استفاده از این کد تخفیف تکمیل شده است.");
+      }
+    }
+
+    const promoDomain: PromotionRecord = this.mapPromoRowToDomain(promoRow);
 
     const validation = validatePromotionEligibility(
       promoDomain,
@@ -698,6 +1128,8 @@ export class PromotionService {
         })),
         totalActiveRedemptionsCount: totalCountRow?.count ?? 0,
         userActiveRedemptionsCount: userCountRow?.count ?? 0,
+        userUsedCashbackAmount: userCountRow?.cashbackSum ?? 0,
+        totalUsedCashbackAmount: totalCountRow?.cashbackSum ?? 0,
         now: new Date(),
       },
     );
@@ -753,7 +1185,7 @@ export class PromotionService {
       redemption: {
         id: asPromotionRedemptionId(insertedRedemption.id),
         promotionId: asPromotionId(insertedRedemption.promotionId),
-        codeId: asPromotionCodeId(insertedRedemption.codeId),
+        codeId: insertedRedemption.codeId ? asPromotionCodeId(insertedRedemption.codeId) : null,
         userId: asUserId(insertedRedemption.userId),
         orderId: insertedRedemption.orderId ? asOrderId(insertedRedemption.orderId) : null,
         paymentId: insertedRedemption.paymentId as PaymentId | null,
@@ -959,6 +1391,15 @@ export class PromotionService {
 
     const promoId = randomUUID();
     const now = new Date();
+    const triggerType: PromotionTriggerType =
+      input.triggerType === "auto" ? "auto" : "coupon";
+
+    if (triggerType === "auto" && !isCashbackBenefitType(input.benefitType)) {
+      throw new DomainError(
+        "bad_request",
+        "کمپین‌های خودکار در حال حاضر فقط برای نوع کش‌بک مجاز هستند.",
+      );
+    }
 
     await this.db
       .insert(promotions)
@@ -970,6 +1411,11 @@ export class PromotionService {
         benefitValue: input.benefitValue,
         maxDiscountAmount: input.maxDiscountAmount ?? null,
         minOrderAmount: input.minOrderAmount ?? null,
+        maxEligibleAmount: input.maxEligibleAmount ?? null,
+        perUserCashbackLimit: input.perUserCashbackLimit ?? null,
+        totalCashbackBudget: input.totalCashbackBudget ?? null,
+        triggerType,
+        priority: input.priority ?? 0,
         totalUsageLimit: input.totalUsageLimit ?? null,
         perUserUsageLimit: input.perUserUsageLimit ?? null,
         active: input.active ?? true,
@@ -1067,6 +1513,11 @@ export class PromotionService {
         benefitValue: patch.benefitValue ?? existing.benefitValue,
         maxDiscountAmount: patch.maxDiscountAmount !== undefined ? patch.maxDiscountAmount : existing.maxDiscountAmount,
         minOrderAmount: patch.minOrderAmount !== undefined ? patch.minOrderAmount : existing.minOrderAmount,
+        maxEligibleAmount: patch.maxEligibleAmount !== undefined ? patch.maxEligibleAmount : existing.maxEligibleAmount,
+        perUserCashbackLimit: patch.perUserCashbackLimit !== undefined ? patch.perUserCashbackLimit : existing.perUserCashbackLimit,
+        totalCashbackBudget: patch.totalCashbackBudget !== undefined ? patch.totalCashbackBudget : existing.totalCashbackBudget,
+        triggerType: patch.triggerType !== undefined ? patch.triggerType : existing.triggerType,
+        priority: patch.priority !== undefined ? patch.priority : existing.priority,
         totalUsageLimit: patch.totalUsageLimit !== undefined ? patch.totalUsageLimit : existing.totalUsageLimit,
         perUserUsageLimit: patch.perUserUsageLimit !== undefined ? patch.perUserUsageLimit : existing.perUserUsageLimit,
         active: patch.active !== undefined ? patch.active : existing.active,
@@ -1324,6 +1775,24 @@ export class PromotionService {
           ),
         );
 
+      // Fetch product restrictions for campaign badge clarity
+      const prodRest = await this.db
+        .select({
+          productId: promotionProducts.productId,
+          productType: promotionProducts.productType,
+        })
+        .from(promotionProducts)
+        .where(eq(promotionProducts.promotionId, r.id));
+
+      const productTypes = prodRest
+        .map((p) => p.productType)
+        .filter((t): t is string => Boolean(t));
+      const isWalletTopupCashback =
+        isCashbackBenefitType(r.benefitType) &&
+        prodRest.some((p) =>
+          isWalletTopupProduct({ productId: p.productId, productType: p.productType }),
+        );
+
       items.push({
         id: r.id,
         name: r.name,
@@ -1332,6 +1801,11 @@ export class PromotionService {
         benefitValue: r.benefitValue,
         maxDiscountAmount: r.maxDiscountAmount,
         minOrderAmount: r.minOrderAmount,
+        maxEligibleAmount: r.maxEligibleAmount ?? null,
+        perUserCashbackLimit: r.perUserCashbackLimit ?? null,
+        totalCashbackBudget: r.totalCashbackBudget ?? null,
+        triggerType: (r.triggerType as PromotionTriggerType) || "coupon",
+        priority: r.priority ?? 0,
         totalUsageLimit: r.totalUsageLimit,
         perUserUsageLimit: r.perUserUsageLimit,
         active: r.active,
@@ -1339,6 +1813,8 @@ export class PromotionService {
         endsAt: r.endsAt ? r.endsAt.toISOString() : null,
         codesCount: codes.length,
         primaryCode: codes.length > 0 ? codes[0].code : null,
+        isWalletTopupCashback,
+        productTypes,
         totalRedemptions: statsRow?.totalCount ?? 0,
         totalDiscountGranted: statsRow?.totalDiscount ?? 0,
         totalCashbackGranted: statsRow?.totalCashback ?? 0,
@@ -1424,24 +1900,7 @@ export class PromotionService {
         : null;
 
     return {
-      promotion: {
-        id: asPromotionId(r.id),
-        name: r.name,
-        description: r.description,
-        benefitType: r.benefitType as PromotionBenefitType,
-        benefitValue: r.benefitValue,
-        maxDiscountAmount: r.maxDiscountAmount,
-        minOrderAmount: r.minOrderAmount,
-        totalUsageLimit: r.totalUsageLimit,
-        perUserUsageLimit: r.perUserUsageLimit,
-        active: r.active,
-        startsAt: r.startsAt ? r.startsAt.toISOString() : null,
-        endsAt: r.endsAt ? r.endsAt.toISOString() : null,
-        metadata: (r.metadata as Record<string, unknown>) ?? {},
-        createdAt: r.createdAt.toISOString(),
-        updatedAt: r.updatedAt.toISOString(),
-        deletedAt: r.deletedAt ? r.deletedAt.toISOString() : null,
-      },
+      promotion: this.mapPromoRowToDomain(r),
       codes: await (async () => {
         // Calculate timesUsed per code
         const codeUsageRows = await this.db
@@ -1460,7 +1919,9 @@ export class PromotionService {
 
         const usageMap = new Map<string, number>();
         for (const row of codeUsageRows) {
-          usageMap.set(row.codeId, row.count);
+          if (row.codeId) {
+            usageMap.set(row.codeId, row.count);
+          }
         }
 
         return codes.map((c) => ({
@@ -1589,17 +2050,49 @@ export class InMemoryPromotionService {
   private memoryRedemptions: any[] = [];
   private memoryProductRestrictions: any[] = [];
   private memoryUserRestrictions: any[] = [];
+  private pendingAdminReviewOrderCheck?: (orderId: string) => boolean;
 
   constructor(
     _db?: any,
     private readonly walletService?: WalletService,
-  ) {}
+    options?: { isOrderPendingAdminReview?: (orderId: string) => boolean },
+  ) {
+    this.pendingAdminReviewOrderCheck = options?.isOrderPendingAdminReview;
+  }
+
+  setPendingAdminReviewOrderCheck(checker?: (orderId: string) => boolean): void {
+    this.pendingAdminReviewOrderCheck = checker;
+  }
+
+  private isRedemptionProtectedByPendingReview(redemption: { orderId?: string | null }): boolean {
+    if (!redemption.orderId || !this.pendingAdminReviewOrderCheck) {
+      return false;
+    }
+    return this.pendingAdminReviewOrderCheck(redemption.orderId);
+  }
+
+  private isRedemptionActive(redemption: {
+    status: string;
+    reservationExpiresAt?: string | null;
+    orderId?: string | null;
+  }): boolean {
+    if (redemption.status === "completed") return true;
+    if (redemption.status !== "pending") return false;
+    if (this.isRedemptionProtectedByPendingReview(redemption)) return true;
+    if (!redemption.reservationExpiresAt) return true;
+    return new Date(redemption.reservationExpiresAt).getTime() > Date.now();
+  }
 
   async lazyExpirePendingRedemptions(): Promise<number> {
     const now = new Date();
     let count = 0;
     for (const r of this.memoryRedemptions) {
-      if (r.status === "pending" && r.reservationExpiresAt && new Date(r.reservationExpiresAt) <= now) {
+      if (
+        r.status === "pending" &&
+        r.reservationExpiresAt &&
+        new Date(r.reservationExpiresAt) <= now &&
+        !this.isRedemptionProtectedByPendingReview(r)
+      ) {
         r.status = "cancelled";
         r.updatedAt = now.toISOString();
         count++;
@@ -1637,7 +2130,7 @@ export class InMemoryPromotionService {
     const userRestrictions = this.memoryUserRestrictions.filter((ur) => ur.promotionId === promo.id);
 
     const activeRedemptions = this.memoryRedemptions.filter(
-      (r) => r.promotionId === promo.id && (r.status === "completed" || r.status === "pending"),
+      (r) => r.promotionId === promo.id && this.isRedemptionActive(r),
     );
 
     const userRedemptions = activeRedemptions.filter((r) => r.userId === userId);
@@ -1654,6 +2147,9 @@ export class InMemoryPromotionService {
       }
     }
 
+    const totalUsedCashback = activeRedemptions.reduce((s, r) => s + (r.cashbackAmount || 0), 0);
+    const userUsedCashback = userRedemptions.reduce((s, r) => s + (r.cashbackAmount || 0), 0);
+
     const eligibility = validatePromotionEligibility(promo, codeRec, {
       userId,
       items: items.map((it) => ({
@@ -1665,6 +2161,8 @@ export class InMemoryPromotionService {
       userRestrictions: userRestrictions,
       totalActiveRedemptionsCount: activeRedemptions.length,
       userActiveRedemptionsCount: userRedemptions.length,
+      userUsedCashbackAmount: userUsedCashback,
+      totalUsedCashbackAmount: totalUsedCashback,
       now: new Date(),
     });
 
@@ -1941,6 +2439,11 @@ export class InMemoryPromotionService {
       benefitValue: input.benefitValue,
       maxDiscountAmount: input.maxDiscountAmount ?? null,
       minOrderAmount: input.minOrderAmount ?? null,
+      maxEligibleAmount: input.maxEligibleAmount ?? null,
+      perUserCashbackLimit: input.perUserCashbackLimit ?? null,
+      totalCashbackBudget: input.totalCashbackBudget ?? null,
+      triggerType: input.triggerType ?? "coupon",
+      priority: input.priority ?? 0,
       totalUsageLimit: input.totalUsageLimit ?? null,
       perUserUsageLimit: input.perUserUsageLimit ?? null,
       active: input.active ?? true,
@@ -1952,6 +2455,31 @@ export class InMemoryPromotionService {
       deletedAt: null,
     };
     this.memoryPromotions.push(promo);
+
+    if (input.productRestrictions && input.productRestrictions.length > 0) {
+      for (const pr of input.productRestrictions) {
+        if (pr.productId || pr.productType) {
+          this.memoryProductRestrictions.push({
+            id: randomUUID(),
+            promotionId: promoId,
+            productId: pr.productId || null,
+            productType: pr.productType || null,
+            createdAt: now,
+          });
+        }
+      }
+    }
+
+    if (input.userRestrictions && input.userRestrictions.length > 0) {
+      for (const uid of input.userRestrictions) {
+        this.memoryUserRestrictions.push({
+          id: randomUUID(),
+          promotionId: promoId,
+          userId: uid,
+          createdAt: now,
+        });
+      }
+    }
 
     if (input.code) {
       const normCode = normalizePromotionCode(input.code);
@@ -2004,6 +2532,172 @@ export class InMemoryPromotionService {
         remainingUsage,
       },
     };
+  }
+
+  async previewWalletTopupCashback(
+    userId: UserId,
+    amount: number,
+  ): Promise<WalletTopupCashbackPreview> {
+    const cleanAmount = Math.max(0, Math.round(amount || 0));
+    const empty: WalletTopupCashbackPreview = {
+      eligible: false,
+      originalAmount: cleanAmount,
+      eligibleAmount: 0,
+      cashbackAmount: 0,
+      totalCreditAmount: cleanAmount,
+      campaign: null,
+    };
+    if (cleanAmount <= 0) return empty;
+
+    await this.lazyExpirePendingRedemptions();
+
+    const now = new Date();
+    const candidates = this.memoryPromotions.filter(
+      (p) =>
+        p.triggerType === "auto" &&
+        p.active &&
+        p.deletedAt === null &&
+        isCashbackBenefitType(p.benefitType),
+    );
+
+    const eligibleCandidates: {
+      promotion: PromotionRecord;
+      cashbackAmount: number;
+      eligibleSubtotal: number;
+      remainingUserCashback: number | null;
+    }[] = [];
+
+    for (const promo of candidates) {
+      const prodRest = this.memoryProductRestrictions.filter((pr) => pr.promotionId === promo.id);
+      if (!prodRest.some((pr) => isWalletTopupProduct({ productId: pr.productId, productType: pr.productType }))) {
+        continue;
+      }
+      const userRest = this.memoryUserRestrictions.filter((ur) => ur.promotionId === promo.id);
+      const activeReds = this.memoryRedemptions.filter(
+        (r) => r.promotionId === promo.id && (r.status === "completed" || r.status === "pending"),
+      );
+      const userReds = activeReds.filter((r) => r.userId === userId);
+      const totalUsedCashback = activeReds.reduce((s, r) => s + (r.cashbackAmount || 0), 0);
+      const userUsedCashback = userReds.reduce((s, r) => s + (r.cashbackAmount || 0), 0);
+
+      const validation = validatePromotionEligibility(promo, null, {
+        userId,
+        items: [{ productId: "44444444-4444-4444-8444-444444444444", productType: "wallet_topup", price: cleanAmount }],
+        productRestrictions: prodRest,
+        userRestrictions: userRest,
+        totalActiveRedemptionsCount: activeReds.length,
+        userActiveRedemptionsCount: userReds.length,
+        userUsedCashbackAmount: userUsedCashback,
+        totalUsedCashbackAmount: totalUsedCashback,
+        now,
+      });
+
+      if (validation.valid && validation.benefit && validation.benefit.cashbackAmount > 0) {
+        const remainingUserCashback =
+          promo.perUserCashbackLimit !== null && promo.perUserCashbackLimit !== undefined
+            ? Math.max(0, promo.perUserCashbackLimit - userUsedCashback)
+            : null;
+        eligibleCandidates.push({
+          promotion: promo,
+          cashbackAmount: validation.benefit.cashbackAmount,
+          eligibleSubtotal: validation.benefit.eligibleSubtotal,
+          remainingUserCashback,
+        });
+      }
+    }
+
+    const winner = selectBestWalletTopupCashbackCampaign(eligibleCandidates);
+    if (!winner) return empty;
+
+    return {
+      eligible: true,
+      originalAmount: cleanAmount,
+      eligibleAmount: winner.eligibleSubtotal,
+      cashbackAmount: winner.cashbackAmount,
+      totalCreditAmount: cleanAmount + winner.cashbackAmount,
+      campaign: {
+        id: winner.promotion.id,
+        name: winner.promotion.name,
+        description: winner.promotion.description,
+        benefitType: winner.promotion.benefitType,
+        benefitValue: winner.promotion.benefitValue,
+        minAmount: winner.promotion.minOrderAmount,
+        maxEligibleAmount: winner.promotion.maxEligibleAmount ?? null,
+        perTxCap: winner.promotion.maxDiscountAmount ?? null,
+        perUserCashbackLimit: winner.promotion.perUserCashbackLimit ?? null,
+        remainingUserCashback: winner.remainingUserCashback,
+        endsAt: winner.promotion.endsAt,
+      },
+    };
+  }
+
+  async evaluateAndReserveAutoWalletTopupCashback(params: {
+    userId: UserId;
+    orderAmount: number;
+    productId: string;
+    productType?: string;
+    reservationTtlMinutes?: number;
+  }) {
+    const release = await this.acquireReservationLock();
+    try {
+      const preview = await this.previewWalletTopupCashback(params.userId, params.orderAmount);
+      if (!preview.eligible || !preview.campaign || preview.cashbackAmount <= 0) {
+        return null;
+      }
+
+      const redemptionId = randomUUID();
+      const now = new Date();
+      const ttlMinutes =
+        params.reservationTtlMinutes ?? WALLET_TOPUP_CASHBACK_RESERVATION_TTL_MINUTES;
+      const expiresAt = new Date(now.getTime() + ttlMinutes * 60 * 1000);
+
+      this.memoryRedemptions.push({
+        id: redemptionId,
+        promotionId: preview.campaign.id,
+        codeId: null,
+        orderId: null,
+        paymentId: null,
+        userId: params.userId,
+        benefitType: preview.campaign.benefitType,
+        benefitValue: preview.campaign.benefitValue,
+        discountAmount: 0,
+        cashbackAmount: preview.cashbackAmount,
+        orderOriginalAmount: preview.originalAmount,
+        orderFinalAmount: preview.originalAmount,
+        status: "pending",
+        redeemedAt: now.toISOString(),
+        reservationExpiresAt: expiresAt.toISOString(),
+        completedAt: null,
+        promotionSnapshot: {
+          promotionId: preview.campaign.id,
+          promotionName: preview.campaign.name,
+          code: null,
+          triggerType: "auto",
+          benefitType: preview.campaign.benefitType,
+          benefitValue: preview.campaign.benefitValue,
+          maxDiscountAmount: preview.campaign.perTxCap,
+          minOrderAmount: preview.campaign.minAmount,
+          maxEligibleAmount: preview.campaign.maxEligibleAmount,
+          perUserCashbackLimit: preview.campaign.perUserCashbackLimit,
+          appliedAt: now.toISOString(),
+        },
+        createdAt: now.toISOString(),
+        updatedAt: now.toISOString(),
+      });
+
+      return {
+        promotionId: asPromotionId(preview.campaign.id),
+        redemptionId: asPromotionRedemptionId(redemptionId),
+        discountAmount: 0,
+        cashbackAmount: preview.cashbackAmount,
+        payableAmount: preview.originalAmount,
+        benefitType: preview.campaign.benefitType,
+        benefitValue: preview.campaign.benefitValue,
+        promotionName: preview.campaign.name,
+      };
+    } finally {
+      release();
+    }
   }
 
   async listRedemptions(params: { promotionId?: string; limit?: number }): Promise<{ items: any[]; totalCount: number }> {

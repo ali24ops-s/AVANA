@@ -31,6 +31,7 @@ import {
   useMyWallet,
   useMyWalletTransactions,
   useMyWalletTopups,
+  useTopupCashbackPreview,
 } from "../../hooks/useWallet.js";
 import {
   formatPersianDate,
@@ -110,6 +111,11 @@ export function UserWalletPage(props: UserWalletPageProps = {}) {
   const [selectedAmount, setSelectedAmount] = useState<number>(100_000);
   const [customAmountText, setCustomAmountText] = useState<string>("100,000");
   const [topupError, setTopupError] = useState<string | null>(null);
+
+  const { data: cashbackPreview } = useTopupCashbackPreview(
+    selectedAmount,
+    isTopupModalOpen && selectedAmount >= 10_000,
+  );
 
   const balance = walletData?.balance ?? 0;
   const transactions = transactionsData?.transactions ?? [];
@@ -582,6 +588,47 @@ export function UserWalletPage(props: UserWalletPageProps = {}) {
               حداقل مبلغ قابل پرداخت ۱۰,۰۰۰ تومان می‌باشد.
             </p>
           </div>
+
+          {/* Server-Authoritative Cashback Preview Banner */}
+          {cashbackPreview?.eligible && cashbackPreview.cashback_amount > 0 && cashbackPreview.campaign && (
+            <div className="p-4 rounded-2xl bg-amber-500/10 border border-amber-500/30 space-y-2.5">
+              <div className="flex items-center gap-2 text-xs sm:text-sm font-bold text-amber-700 dark:text-amber-300">
+                <Sparkles className="w-4 h-4 shrink-0" />
+                <span>
+                  {cashbackPreview.campaign.benefit_type === "percentage_cashback"
+                    ? `با این شارژ، ${toPersianDigits(cashbackPreview.campaign.benefit_value)}٪ اعتبار هدیه دریافت می‌کنید!`
+                    : `با این شارژ، ${formatToman(cashbackPreview.cashback_amount)} اعتبار هدیه دریافت می‌کنید!`}
+                </span>
+              </div>
+              <div className="space-y-1.5 text-xs border-t border-amber-500/20 pt-2">
+                <div className="flex items-center justify-between text-[var(--color-text-muted)]">
+                  <span>مبلغ پرداختی</span>
+                  <span className="font-bold text-[var(--color-text)] font-mono">
+                    {formatToman(cashbackPreview.original_amount)}
+                  </span>
+                </div>
+                <div className="flex items-center justify-between text-amber-700 dark:text-amber-300 font-semibold">
+                  <span>اعتبار هدیه (کش‌بک)</span>
+                  <span className="font-bold font-mono">
+                    +{formatToman(cashbackPreview.cashback_amount)}
+                  </span>
+                </div>
+                <div className="flex items-center justify-between text-sm font-extrabold text-[var(--color-text)] pt-1 border-t border-amber-500/20">
+                  <span>مجموع اعتبار دریافتی</span>
+                  <span className="text-emerald-600 dark:text-emerald-400 font-mono">
+                    {formatToman(cashbackPreview.total_credit_amount)}
+                  </span>
+                </div>
+              </div>
+            </div>
+          )}
+
+          {!cashbackPreview?.eligible && cashbackPreview?.campaign && cashbackPreview.reason && (
+            <div className="p-3 rounded-xl bg-amber-500/5 border border-amber-500/20 text-[11px] sm:text-xs text-amber-700 dark:text-amber-300 flex items-center gap-2">
+              <Sparkles className="w-3.5 h-3.5 shrink-0" />
+              <span>{cashbackPreview.reason}</span>
+            </div>
+          )}
 
           {/* Flow Notice */}
           <div className="p-3.5 rounded-2xl bg-[var(--color-surface-warm)] border border-[var(--color-border)] text-xs text-[var(--color-text-muted)] space-y-1.5 leading-relaxed">

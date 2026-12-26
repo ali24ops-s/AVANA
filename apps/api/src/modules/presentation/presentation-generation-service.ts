@@ -446,10 +446,20 @@ export class PresentationGenerationService {
       completionText = completion.text;
       actualModel = completion.model;
     } catch (err) {
+      if (
+        err instanceof DomainError ||
+        (typeof err === "object" &&
+          err !== null &&
+          (err as Record<string, unknown>).name === "DomainError" &&
+          typeof (err as DomainError).code === "string")
+      ) {
+        throw err;
+      }
       const msg = err instanceof Error ? err.message : String(err);
+      process.stderr.write(`[presentation-generation] Unexpected gateway error: ${msg}\n`);
       throw new DomainError(
         "service_unavailable",
-        `AI Gateway generation failed: ${msg}`,
+        "ارتباط با سرویس هوش مصنوعی موقتاً با اختلال مواجه شد. لطفاً دوباره تلاش کنید.",
       );
     }
 

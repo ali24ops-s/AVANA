@@ -110,7 +110,7 @@ export function UserReferralPage() {
   const referrals = historyData?.referrals ?? [];
 
   return (
-    <div className="space-y-6 pb-12" dir="rtl">
+    <div className="space-y-4 pb-8" dir="rtl">
       {/* Header */}
       <PageHeader
         title="دعوت از دوستان"
@@ -157,56 +157,54 @@ export function UserReferralPage() {
         </Alert>
       )}
 
-      {/* Share / Referral Code Hero Section */}
-      <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
+      {/* Share / Referral Code Hero Section (compact) */}
+      <div className="grid grid-cols-1 lg:grid-cols-3 gap-4">
         {/* Main Code Box */}
-        <div className="lg:col-span-2 bg-gradient-to-br from-primary/10 via-[var(--color-surface)] to-[var(--color-surface)] rounded-card border border-primary/20 p-6 shadow-card relative overflow-hidden">
-          <div className="flex flex-col md:flex-row md:items-center justify-between gap-6">
-            <div className="space-y-2">
+        <div className="lg:col-span-2 bg-gradient-to-br from-primary/8 via-[var(--color-surface)] to-[var(--color-surface)] rounded-2xl border border-primary/20 p-4 sm:p-5 shadow-xs space-y-3.5">
+          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+            <div className="space-y-1">
               <div className="flex items-center gap-2">
-                <span className="p-2 rounded-xl bg-primary/15 text-primary">
-                  <Sparkles className="w-5 h-5" />
+                <span className="p-1.5 rounded-lg bg-primary/15 text-primary">
+                  <Sparkles className="w-4 h-4" />
                 </span>
-                <h2 className="text-lg font-bold text-[var(--color-text)]">
+                <h2 className="text-sm sm:text-base font-bold text-[var(--color-text)]">
                   کد و لینک دعوت اختصاصی شما
                 </h2>
               </div>
-              <p className="text-xs sm:text-sm text-[var(--color-text-muted)] leading-relaxed max-w-lg">
-                لینک یا کد دعوت خود را برای دوستانتان بفرستید. به ازای هر دوستی که با کد شما ثبت‌نام معتبر انجام دهد، ۱۵ روز اشتراک رایگان دریافت می‌کنید.
+              <p className="text-xs text-[var(--color-text-muted)] leading-relaxed max-w-md">
+                به ازای هر ثبت‌نام معتبر با کد شما، ۱۵ روز اشتراک رایگان دریافت می‌کنید.
               </p>
             </div>
 
             {/* Referral Code Display */}
             {isSummaryLoading ? (
-              <Skeleton className="h-16 w-48 rounded-xl" />
+              <Skeleton className="h-12 w-40 rounded-xl" />
             ) : (
-              <div className="flex flex-col items-center justify-center p-3 sm:p-4 rounded-xl bg-[var(--color-surface)] border border-primary/30 shadow-xs">
-                <span className="text-[11px] text-[var(--color-text-muted)] font-medium mb-1">
-                  کد معرف شما
+              <div className="flex items-center gap-2.5 px-3 py-2 rounded-xl bg-[var(--color-surface)] border border-primary/30 shadow-xs shrink-0 self-start sm:self-auto">
+                <span className="text-[10px] text-[var(--color-text-muted)] font-medium">
+                  کد معرف:
                 </span>
-                <div className="flex items-center gap-2">
-                  <span className="font-mono text-xl sm:text-2xl font-black text-primary tracking-widest" dir="ltr">
-                    {referralCode || "---"}
-                  </span>
-                  <button
-                    onClick={handleCopyCode}
-                    title="کپی کد معرف"
-                    className="p-1.5 rounded-lg hover:bg-[var(--color-surface-hover)] text-[var(--color-text-muted)] hover:text-primary transition-colors cursor-pointer"
-                  >
-                    {copiedCode ? (
-                      <Check className="w-4 h-4 text-emerald-600" />
-                    ) : (
-                      <Copy className="w-4 h-4" />
-                    )}
-                  </button>
-                </div>
+                <span className="font-mono text-base sm:text-lg font-black text-primary tracking-widest" dir="ltr">
+                  {referralCode || "---"}
+                </span>
+                <button
+                  onClick={handleCopyCode}
+                  title="کپی کد معرف"
+                  className="p-1 rounded-lg hover:bg-[var(--color-surface-hover)] text-[var(--color-text-muted)] hover:text-primary transition-colors cursor-pointer"
+                >
+                  {copiedCode ? (
+                    <Check className="w-3.5 h-3.5 text-emerald-600" />
+                  ) : (
+                    <Copy className="w-3.5 h-3.5" />
+                  )}
+                </button>
               </div>
             )}
           </div>
 
           {/* Share Action Row */}
-          <div className="mt-6 pt-5 border-t border-[var(--color-border)] flex flex-col sm:flex-row items-stretch sm:items-center gap-3">
-            <div className="flex-1 flex items-center gap-2 px-3 py-2 rounded-input bg-[var(--color-bg-default)] border border-[var(--color-border)] font-mono text-xs text-[var(--color-text-muted)] overflow-hidden" dir="ltr">
+          <div className="pt-3 border-t border-[var(--color-border)] flex flex-col sm:flex-row items-stretch sm:items-center gap-2">
+            <div className="flex-1 flex items-center gap-2 px-3 py-1.5 rounded-xl bg-[var(--color-bg-default)] border border-[var(--color-border)] font-mono text-xs text-[var(--color-text-muted)] overflow-hidden" dir="ltr">
               <span className="truncate flex-1">
                 {isSummaryLoading ? "در حال بارگذاری لینک..." : inviteUrl || ""}
               </span>
@@ -216,17 +214,17 @@ export function UserReferralPage() {
               variant="outline"
               size="sm"
               onClick={handleCopyLink}
-              className="gap-2 shrink-0"
+              className="gap-1.5 shrink-0"
               disabled={isSummaryLoading || !inviteUrl}
             >
               {copiedLink ? (
                 <>
-                  <Check className="w-4 h-4 text-emerald-600" />
+                  <Check className="w-3.5 h-3.5 text-emerald-600" />
                   <span>کپی شد</span>
                 </>
               ) : (
                 <>
-                  <Copy className="w-4 h-4" />
+                  <Copy className="w-3.5 h-3.5" />
                   <span>کپی لینک دعوت</span>
                 </>
               )}
@@ -236,47 +234,47 @@ export function UserReferralPage() {
               variant="primary"
               size="sm"
               onClick={handleShare}
-              className="gap-2 shrink-0"
+              className="gap-1.5 shrink-0"
               disabled={isSummaryLoading || !summary}
             >
-              <Share2 className="w-4 h-4" />
+              <Share2 className="w-3.5 h-3.5" />
               <span>اشتراک‌گذاری</span>
             </Button>
           </div>
         </div>
 
         {/* Total Subscription Earned Card */}
-        <div className="bg-[var(--color-surface)] rounded-card border border-[var(--color-border)] p-6 shadow-card flex flex-col justify-between">
+        <div className="bg-[var(--color-surface)] rounded-2xl border border-[var(--color-border)] p-4 sm:p-5 shadow-xs flex flex-col justify-between gap-2">
           <div>
-            <div className="flex items-center justify-between mb-4">
+            <div className="flex items-center justify-between mb-2">
               <span className="text-xs font-semibold text-[var(--color-text-muted)]">
                 اشتراک رایگان دریافت‌شده
               </span>
-              <span className="p-2 rounded-lg bg-emerald-500/10 text-emerald-600">
+              <span className="p-1.5 rounded-lg bg-emerald-500/10 text-emerald-600">
                 <Award className="w-4 h-4" />
               </span>
             </div>
 
             {isSummaryLoading ? (
-              <Skeleton className="h-10 w-36 mb-2" />
+              <Skeleton className="h-8 w-32 mb-1" />
             ) : (
-              <div className="mb-2">
-                <span className="text-2xl sm:text-3xl font-black text-emerald-600 dark:text-emerald-400">
+              <div className="mb-1">
+                <span className="text-2xl font-black text-emerald-600 dark:text-emerald-400">
                   {toPersianDigits(rewardedDays)}
                 </span>
-                <span className="text-xs font-medium text-[var(--color-text-muted)] me-1.5">
+                <span className="text-xs font-medium text-[var(--color-text-muted)] ms-1.5">
                   روز از ۶۰ روز سقف کل
                 </span>
               </div>
             )}
             <p className="text-[11px] text-[var(--color-text-muted)] leading-relaxed">
               {isLimitReached
-                ? "سقف پاداش دعوت (۴ دعوت / ۶۰ روز اشتراک رایگان) برای شما تکمیل شده است."
-                : `با ${toPersianDigits(4 - successfulInvites)} دعوت موفق دیگر می‌توانید سقف ۶۰ روز اشتراک رایگان را تکمیل کنید.`}
+                ? "سقف پاداش دعوت تکمیل شده است."
+                : `${toPersianDigits(4 - successfulInvites)} دعوت موفق تا تکمیل سقف ۶۰ روز.`}
             </p>
           </div>
 
-          <div className="mt-4 pt-4 border-t border-[var(--color-border)]">
+          <div className="pt-2.5 border-t border-[var(--color-border)]">
             <Link
               to="/account/subscription"
               className="text-xs font-semibold text-primary hover:underline flex items-center gap-1"
@@ -289,129 +287,92 @@ export function UserReferralPage() {
       </div>
 
       {/* 3 Stats Overview Cards */}
-      <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
-        <div className="bg-[var(--color-surface)] rounded-card border border-[var(--color-border)] p-4 shadow-card flex items-center gap-3">
-          <div className="p-2.5 rounded-xl bg-primary/10 text-primary shrink-0">
-            <Users className="w-5 h-5" />
-          </div>
-          <div>
-            <span className="block text-[11px] font-semibold text-[var(--color-text-muted)]">
+      <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+        <div className="bg-[var(--color-surface)] rounded-2xl border border-[var(--color-border)] px-4 py-3 shadow-xs flex items-center justify-between gap-3">
+          <div className="flex items-center gap-2.5">
+            <div className="p-2 rounded-lg bg-primary/10 text-primary shrink-0">
+              <Users className="w-4 h-4" />
+            </div>
+            <span className="text-xs font-semibold text-[var(--color-text-muted)]">
               کل دوستان دعوت‌شده
             </span>
-            <span className="text-lg font-black text-[var(--color-text)]">
-              {isSummaryLoading ? "..." : toPersianDigits(totalInvites)} نفر
-            </span>
           </div>
+          <span className="text-sm sm:text-base font-black text-[var(--color-text)] whitespace-nowrap">
+            {isSummaryLoading ? "..." : toPersianDigits(totalInvites)} نفر
+          </span>
         </div>
 
-        <div className="bg-[var(--color-surface)] rounded-card border border-[var(--color-border)] p-4 shadow-card flex items-center gap-3">
-          <div className="p-2.5 rounded-xl bg-amber-500/10 text-amber-600 shrink-0">
-            <Clock className="w-5 h-5" />
-          </div>
-          <div>
-            <span className="block text-[11px] font-semibold text-[var(--color-text-muted)]">
+        <div className="bg-[var(--color-surface)] rounded-2xl border border-[var(--color-border)] px-4 py-3 shadow-xs flex items-center justify-between gap-3">
+          <div className="flex items-center gap-2.5">
+            <div className="p-2 rounded-lg bg-amber-500/10 text-amber-600 shrink-0">
+              <Clock className="w-4 h-4" />
+            </div>
+            <span className="text-xs font-semibold text-[var(--color-text-muted)]">
               در انتظار اعتبارسنجی
             </span>
-            <span className="text-lg font-black text-[var(--color-text)]">
-              {isSummaryLoading ? "..." : toPersianDigits(pendingInvites)} نفر
-            </span>
           </div>
+          <span className="text-sm sm:text-base font-black text-[var(--color-text)] whitespace-nowrap">
+            {isSummaryLoading ? "..." : toPersianDigits(pendingInvites)} نفر
+          </span>
         </div>
 
-        <div className="bg-[var(--color-surface)] rounded-card border border-[var(--color-border)] p-4 shadow-card flex items-center gap-3">
-          <div className="p-2.5 rounded-xl bg-emerald-500/10 text-emerald-600 shrink-0">
-            <ShieldCheck className="w-5 h-5" />
-          </div>
-          <div>
-            <span className="block text-[11px] font-semibold text-[var(--color-text-muted)]">
+        <div className="bg-[var(--color-surface)] rounded-2xl border border-[var(--color-border)] px-4 py-3 shadow-xs flex items-center justify-between gap-3">
+          <div className="flex items-center gap-2.5">
+            <div className="p-2 rounded-lg bg-emerald-500/10 text-emerald-600 shrink-0">
+              <ShieldCheck className="w-4 h-4" />
+            </div>
+            <span className="text-xs font-semibold text-[var(--color-text-muted)]">
               دعوت‌های موفق
             </span>
-            <span className="text-lg font-black text-[var(--color-text)]">
-              {isSummaryLoading ? "..." : `${toPersianDigits(successfulInvites)} از ۴`}
-            </span>
           </div>
+          <span className="text-sm sm:text-base font-black text-[var(--color-text)] whitespace-nowrap">
+            {isSummaryLoading ? "..." : `${toPersianDigits(successfulInvites)} از ۴`}
+          </span>
         </div>
       </div>
 
-      {/* How It Works Steps */}
-      <div className="bg-[var(--color-surface)] rounded-card border border-[var(--color-border)] p-5 sm:p-6 shadow-card">
-        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 mb-5">
-          <div className="flex items-center gap-2.5">
-            <div className="p-2 rounded-xl bg-primary/10 text-primary shrink-0">
-              <Gift className="w-4 h-4" />
-            </div>
-            <div>
-              <h3 className="text-sm font-bold text-[var(--color-text)]">
-                راهنمای دریافت پاداش دعوت
-              </h3>
-              <p className="text-xs text-[var(--color-text-muted)] mt-0.5">
-                مسیر ساده ۳ مرحله‌ای برای دریافت تا سقف ۶۰ روز اشتراک رایگان
-              </p>
-            </div>
+      {/* How It Works Steps (compact inline strip) */}
+      <div className="bg-[var(--color-surface)] rounded-2xl border border-[var(--color-border)] p-4 shadow-xs space-y-3">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div className="flex items-center gap-2">
+            <Gift className="w-4 h-4 text-primary shrink-0" />
+            <h3 className="text-xs sm:text-sm font-bold text-[var(--color-text)]">
+              راهنمای دریافت پاداش دعوت
+            </h3>
           </div>
-          <span className="inline-flex items-center gap-1.5 self-start sm:self-auto text-[11px] font-semibold text-primary bg-primary/10 px-2.5 py-1 rounded-full border border-primary/20">
-            <Sparkles className="w-3.5 h-3.5" />
+          <span className="inline-flex items-center gap-1 text-[11px] font-semibold text-primary bg-primary/10 px-2 py-0.5 rounded-full border border-primary/20">
+            <Sparkles className="w-3 h-3" />
             <span>۱۵ روز هدیه به ازای هر دعوت</span>
           </span>
         </div>
 
-        <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
-          {/* Step 1 */}
-          <div className="bg-[var(--color-bg-default)]/60 rounded-xl border border-[var(--color-border)] p-4 sm:p-5 flex flex-col justify-between hover:border-primary/30 transition-colors">
-            <div className="flex items-center justify-between gap-2 mb-3">
-              <span className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full text-[11px] font-bold bg-primary/10 text-primary">
-                <span>گام</span>
-                <span className="font-mono">۱</span>
-              </span>
-              <div className="p-2 rounded-lg bg-[var(--color-surface)] border border-[var(--color-border)] text-primary">
-                <Share2 className="w-4 h-4" />
-              </div>
-            </div>
-            <h4 className="text-xs sm:text-sm font-bold text-[var(--color-text)]">
-              ارسال لینک دعوت به دوستان
-            </h4>
+        <div className="grid grid-cols-1 md:grid-cols-3 gap-2.5">
+          <div className="bg-[var(--color-bg-default)]/60 rounded-xl border border-[var(--color-border)] px-3 py-2.5 flex items-center gap-2.5">
+            <span className="inline-flex items-center justify-center w-6 h-6 rounded-full text-[11px] font-bold bg-primary/10 text-primary shrink-0 font-mono">۱</span>
+            <Share2 className="w-3.5 h-3.5 text-primary shrink-0" />
+            <h4 className="text-xs font-bold text-[var(--color-text)]">ارسال لینک دعوت به دوستان</h4>
           </div>
 
-          {/* Step 2 */}
-          <div className="bg-[var(--color-bg-default)]/60 rounded-xl border border-[var(--color-border)] p-4 sm:p-5 flex flex-col justify-between hover:border-primary/30 transition-colors">
-            <div className="flex items-center justify-between gap-2 mb-3">
-              <span className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full text-[11px] font-bold bg-primary/10 text-primary">
-                <span>گام</span>
-                <span className="font-mono">۲</span>
-              </span>
-              <div className="p-2 rounded-lg bg-[var(--color-surface)] border border-[var(--color-border)] text-primary">
-                <UserCheck className="w-4 h-4" />
-              </div>
-            </div>
-            <h4 className="text-xs sm:text-sm font-bold text-[var(--color-text)]">
-              ثبت‌نام معتبر دوست شما
-            </h4>
+          <div className="bg-[var(--color-bg-default)]/60 rounded-xl border border-[var(--color-border)] px-3 py-2.5 flex items-center gap-2.5">
+            <span className="inline-flex items-center justify-center w-6 h-6 rounded-full text-[11px] font-bold bg-primary/10 text-primary shrink-0 font-mono">۲</span>
+            <UserCheck className="w-3.5 h-3.5 text-primary shrink-0" />
+            <h4 className="text-xs font-bold text-[var(--color-text)]">ثبت‌نام معتبر دوست شما</h4>
           </div>
 
-          {/* Step 3 */}
-          <div className="bg-[var(--color-bg-default)]/60 rounded-xl border border-[var(--color-border)] p-4 sm:p-5 flex flex-col justify-between hover:border-emerald-500/30 transition-colors">
-            <div className="flex items-center justify-between gap-2 mb-3">
-              <span className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full text-[11px] font-bold bg-emerald-500/10 text-emerald-600 dark:text-emerald-400">
-                <span>گام</span>
-                <span className="font-mono">۳</span>
-              </span>
-              <div className="p-2 rounded-lg bg-[var(--color-surface)] border border-[var(--color-border)] text-emerald-600 dark:text-emerald-400">
-                <Sparkles className="w-4 h-4" />
-              </div>
-            </div>
-            <h4 className="text-xs sm:text-sm font-bold text-[var(--color-text)]">
-              دریافت پاداش اشتراک رایگان
-            </h4>
+          <div className="bg-[var(--color-bg-default)]/60 rounded-xl border border-[var(--color-border)] px-3 py-2.5 flex items-center gap-2.5">
+            <span className="inline-flex items-center justify-center w-6 h-6 rounded-full text-[11px] font-bold bg-emerald-500/10 text-emerald-600 dark:text-emerald-400 shrink-0 font-mono">۳</span>
+            <Sparkles className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400 shrink-0" />
+            <h4 className="text-xs font-bold text-[var(--color-text)]">دریافت پاداش اشتراک رایگان</h4>
           </div>
         </div>
       </div>
 
       {/* Referral History Section */}
-      <div className="bg-[var(--color-surface)] rounded-card border border-[var(--color-border)] shadow-card overflow-hidden">
-        <div className="p-4 sm:p-5 border-b border-[var(--color-border)] flex items-center justify-between">
+      <div className="bg-[var(--color-surface)] rounded-2xl border border-[var(--color-border)] shadow-xs overflow-hidden">
+        <div className="px-4 py-3 border-b border-[var(--color-border)] flex items-center justify-between">
           <div className="flex items-center gap-2">
             <Users className="w-4 h-4 text-primary" />
-            <h3 className="text-sm font-bold text-[var(--color-text)]">
+            <h3 className="text-xs sm:text-sm font-bold text-[var(--color-text)]">
               تاریخچه دعوت‌های شما
             </h3>
           </div>
@@ -421,21 +382,20 @@ export function UserReferralPage() {
         </div>
 
         {isHistoryLoading ? (
-          <div className="p-6 space-y-3">
-            <Skeleton className="h-12 w-full rounded-lg" />
-            <Skeleton className="h-12 w-full rounded-lg" />
-            <Skeleton className="h-12 w-full rounded-lg" />
+          <div className="p-4 space-y-2">
+            <Skeleton className="h-10 w-full rounded-lg" />
+            <Skeleton className="h-10 w-full rounded-lg" />
           </div>
         ) : referrals.length === 0 ? (
-          <div className="p-10 text-center space-y-3">
-            <div className="w-12 h-12 rounded-full bg-primary/10 text-primary flex items-center justify-center mx-auto">
-              <Gift className="w-6 h-6" />
+          <div className="py-6 px-4 text-center space-y-1.5">
+            <div className="w-9 h-9 rounded-full bg-primary/10 text-primary flex items-center justify-center mx-auto">
+              <Gift className="w-4 h-4" />
             </div>
-            <h4 className="text-sm font-bold text-[var(--color-text)]">
+            <h4 className="text-xs sm:text-sm font-bold text-[var(--color-text)]">
               هنوز دعوتی ثبت نشده است
             </h4>
-            <p className="text-xs text-[var(--color-text-muted)] max-w-sm mx-auto leading-relaxed">
-              با اشتراک‌گذاری لینک دعوت بالا با دوستان و آشنایان، اولین دعوت خود را ثبت کنید و ۱۵ روز اشتراک هدیه بگیرید.
+            <p className="text-[11px] text-[var(--color-text-muted)] max-w-sm mx-auto">
+              با اشتراک‌گذاری لینک دعوت بالا، اولین دعوت خود را ثبت کنید.
             </p>
           </div>
         ) : (

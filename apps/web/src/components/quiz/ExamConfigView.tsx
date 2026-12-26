@@ -103,6 +103,7 @@ export function ExamConfigView({
 
   const [attemptToDelete, setAttemptToDelete] = useState<{ attemptId: string; topic: string } | null>(null);
   const [isDeletingAttempt, setIsDeletingAttempt] = useState<boolean>(false);
+  const [showAllHistory, setShowAllHistory] = useState<boolean>(false);
 
   const handleConfirmDeleteAttempt = async () => {
     if (!attemptToDelete || !organizationId) return;
@@ -559,86 +560,75 @@ export function ExamConfigView({
           </>
         )}
 
-        {/* Box 2: Full-Width Exam Settings Summary & Controls */}
-        <section className="bg-[var(--color-surface)] rounded-2xl p-6 md:p-8 border-t-4 border-t-[var(--color-primary)] border border-[var(--color-border)] shadow-xs space-y-6">
-          {/* Header */}
-          <div className="flex items-center justify-between border-b border-[var(--color-border)] pb-4">
-            <div className="flex items-center gap-2.5">
+        {/* Box 2: Compact Exam Settings Summary & Controls */}
+        <section className="bg-[var(--color-surface)] rounded-2xl p-4 sm:p-5 border-t-4 border-t-[var(--color-primary)] border border-[var(--color-border)] shadow-xs space-y-3.5">
+          {/* Header + Inline Stats */}
+          <div className="flex flex-wrap items-center justify-between gap-2.5 border-b border-[var(--color-border)] pb-3">
+            <div className="flex items-center gap-2">
               <span className="p-1.5 rounded-lg bg-[var(--color-primary-soft)] text-[var(--color-primary)]">
-                <CategoryIcon className="w-5 h-5" />
+                <CategoryIcon className="w-4 h-4" />
               </span>
-              <h3 className="text-base sm:text-lg font-bold text-[var(--color-text)]">
+              <h3 className="text-sm sm:text-base font-bold text-[var(--color-text)]">
                 {hasAccess ? "خلاصه تنظیمات آزمون" : "خلاصه آزمون سفارشی"}
               </h3>
+              <Badge
+                variant={hasAccess ? "success" : "warning"}
+                size="sm"
+              >
+                {hasAccess ? "تمرینی / رایگان" : "آزمون سفارشی"}
+              </Badge>
             </div>
-            <Badge
-              variant={hasAccess ? "success" : "warning"}
-              size="sm"
-            >
-              {hasAccess ? "تمرینی / رایگان" : "آزمون سفارشی"}
-            </Badge>
+
+            <div className="flex flex-wrap items-center gap-1.5 text-xs font-bold font-mono">
+              <span className="px-2.5 py-1 rounded-lg bg-[var(--color-background)] border border-[var(--color-border)] text-[var(--color-text)]">
+                {toPersianDigits(selectedCoursesWithModules.length)} دوره
+              </span>
+              <span className="px-2.5 py-1 rounded-lg bg-[var(--color-background)] border border-[var(--color-border)] text-[var(--color-primary)]">
+                {toPersianDigits(selectedModules.size)} فصل
+              </span>
+              <span className="px-2.5 py-1 rounded-lg bg-[var(--color-background)] border border-[var(--color-border)] text-[#2a624b]">
+                {toPersianDigits(availableQuestionsCount)} سوال
+              </span>
+              <span className="px-2.5 py-1 rounded-lg bg-[var(--color-background)] border border-[var(--color-border)] text-[var(--color-text)]">
+                ⏱ {toPersianDigits(estimatedMinutes)} دقیقه
+              </span>
+            </div>
           </div>
 
-          {/* Part A: Summary Stats Cards */}
-          <div className="space-y-3">
-            <div className="grid grid-cols-2 lg:grid-cols-4 gap-2.5 sm:gap-3">
-              <div className="py-2.5 px-3 rounded-xl bg-[var(--color-background)] border border-[var(--color-border)] text-center flex items-center justify-center">
-                <span className="text-sm sm:text-base font-bold font-mono text-[var(--color-text)]">
-                  {toPersianDigits(selectedCoursesWithModules.length)} دوره
-                </span>
-              </div>
-              <div className="py-2.5 px-3 rounded-xl bg-[var(--color-background)] border border-[var(--color-border)] text-center flex items-center justify-center">
-                <span className="text-sm sm:text-base font-bold font-mono text-[var(--color-primary)]">
-                  {toPersianDigits(selectedModules.size)} فصل
-                </span>
-              </div>
-              <div className="py-2.5 px-3 rounded-xl bg-[var(--color-background)] border border-[var(--color-border)] text-center flex items-center justify-center">
-                <span className="text-sm sm:text-base font-bold font-mono text-[#2a624b]">
-                  {toPersianDigits(availableQuestionsCount)} سوال
-                </span>
-              </div>
-              <div className="py-2.5 px-3 rounded-xl bg-[var(--color-background)] border border-[var(--color-border)] text-center flex items-center justify-center">
-                <span className="text-sm sm:text-base font-bold font-mono text-[var(--color-text)]">
-                  ⏱ {toPersianDigits(estimatedMinutes)} دقیقه
-                </span>
-              </div>
-            </div>
-
-            {/* Direct Topics Display */}
-            {selectedCoursesWithModules.length > 0 ? (
-              <div className="flex flex-wrap items-center gap-1.5 pt-1">
-                {selectedCoursesWithModules.map((c) => {
-                  const count = c.modules.filter((m) => selectedModules.has(m.id)).length;
-                  return (
-                    <span
-                      key={c.id}
-                      className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-[var(--color-background)] border border-[var(--color-border)] text-xs font-medium text-[var(--color-text)]"
-                    >
-                      <span className="w-1.5 h-1.5 rounded-full bg-[var(--color-primary)] shrink-0" />
-                      <span className="font-semibold">{c.title}:</span>
-                      <span className="text-[var(--color-primary)] font-bold font-mono">
-                        {toPersianDigits(count)} از {toPersianDigits(c.modules.length)} فصل
-                      </span>
+          {/* Direct Topics Display */}
+          {selectedCoursesWithModules.length > 0 ? (
+            <div className="flex flex-wrap items-center gap-1.5">
+              {selectedCoursesWithModules.map((c) => {
+                const count = c.modules.filter((m) => selectedModules.has(m.id)).length;
+                return (
+                  <span
+                    key={c.id}
+                    className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded-md bg-[var(--color-background)] border border-[var(--color-border)] text-[11px] font-medium text-[var(--color-text)]"
+                  >
+                    <span className="w-1.5 h-1.5 rounded-full bg-[var(--color-primary)] shrink-0" />
+                    <span className="font-semibold">{c.title}:</span>
+                    <span className="text-[var(--color-primary)] font-bold font-mono">
+                      {toPersianDigits(count)}/{toPersianDigits(c.modules.length)}
                     </span>
-                  );
-                })}
-              </div>
-            ) : (
-              <p className="text-xs text-[var(--color-text-muted)] pt-1">
-                هنوز مبحثی برای آزمون انتخاب نشده است.
-              </p>
-            )}
-          </div>
+                  </span>
+                );
+              })}
+            </div>
+          ) : (
+            <p className="text-[11px] text-[var(--color-text-muted)]">
+              هنوز مبحثی برای آزمون انتخاب نشده است.
+            </p>
+          )}
 
-          {/* Parts B & C: Question Count & Difficulty in 2-column layout */}
-          <div className="grid grid-cols-1 md:grid-cols-2 gap-6 pt-5 border-t border-[var(--color-border)]">
+          {/* Question Count & Difficulty in compact 2-column row */}
+          <div className="grid grid-cols-1 md:grid-cols-2 gap-3.5 pt-3 border-t border-[var(--color-border)]">
             {/* Number of Questions */}
-            <div className="space-y-2">
-              <div className="flex items-center gap-2">
-                <NumberIcon className="w-4 h-4 text-[var(--color-primary)] shrink-0" />
-                <h4 className="text-sm font-bold text-[var(--color-text)]">تعداد سوالات</h4>
+            <div className="flex flex-col sm:flex-row sm:items-center gap-2">
+              <div className="flex items-center gap-1.5 shrink-0">
+                <NumberIcon className="w-3.5 h-3.5 text-[var(--color-primary)] shrink-0" />
+                <h4 className="text-xs font-bold text-[var(--color-text)] whitespace-nowrap">تعداد سوالات</h4>
               </div>
-              <div className="bg-[var(--color-background)] p-1 rounded-xl flex border border-[var(--color-border)] gap-1">
+              <div className="bg-[var(--color-background)] p-0.5 rounded-lg flex border border-[var(--color-border)] gap-0.5 flex-1">
                 {[10, 20, 40, 60, 80, 120].map((num) => {
                   const isSelected = questionCount === num;
                   const isAvailable = availableQuestionsCount === 0 || availableQuestionsCount >= num;
@@ -648,7 +638,7 @@ export function ExamConfigView({
                       type="button"
                       onClick={() => setQuestionCount(num)}
                       disabled={!isAvailable}
-                      className={`flex-1 py-2 rounded-lg text-sm font-bold font-mono transition-all text-center cursor-pointer ${
+                      className={`flex-1 py-1.5 rounded-md text-xs font-bold font-mono transition-all text-center cursor-pointer ${
                         isSelected
                           ? "bg-[var(--color-primary)] text-white shadow-xs"
                           : isAvailable
@@ -664,12 +654,12 @@ export function ExamConfigView({
             </div>
 
             {/* Difficulty Level */}
-            <div className="space-y-2">
-              <div className="flex items-center gap-2">
-                <TrendingUpIcon className="w-4 h-4 text-[var(--color-primary)] shrink-0" />
-                <h4 className="text-sm font-bold text-[var(--color-text)]">سطح دشواری</h4>
+            <div className="flex flex-col sm:flex-row sm:items-center gap-2">
+              <div className="flex items-center gap-1.5 shrink-0">
+                <TrendingUpIcon className="w-3.5 h-3.5 text-[var(--color-primary)] shrink-0" />
+                <h4 className="text-xs font-bold text-[var(--color-text)] whitespace-nowrap">سطح دشواری</h4>
               </div>
-              <div className="bg-[var(--color-background)] p-1 rounded-xl flex border border-[var(--color-border)] gap-1">
+              <div className="bg-[var(--color-background)] p-0.5 rounded-lg flex border border-[var(--color-border)] gap-0.5 flex-1">
                 {[
                   { id: "easy", label: "آسان" },
                   { id: "medium", label: "متوسط" },
@@ -681,7 +671,7 @@ export function ExamConfigView({
                       key={item.id}
                       type="button"
                       onClick={() => setDifficulty(item.id)}
-                      className={`flex-1 py-2 rounded-lg text-sm font-bold transition-all text-center cursor-pointer ${
+                      className={`flex-1 py-1.5 rounded-md text-xs font-bold transition-all text-center cursor-pointer ${
                         isSelected
                           ? "bg-[var(--color-primary)] text-white shadow-xs"
                           : "text-[var(--color-text-muted)] hover:text-[var(--color-text)] hover:bg-[var(--color-surface)]"
@@ -697,11 +687,11 @@ export function ExamConfigView({
 
           {/* Special Exam Financial Details (if !hasAccess) */}
           {!hasAccess && (
-            <div className="pt-6 border-t border-[var(--color-border)] space-y-4">
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-                <div className="p-4 rounded-xl bg-[var(--color-background)] border border-[var(--color-border)] flex justify-between items-center">
-                  <span className="text-sm text-[var(--color-text-muted)] font-semibold">موجودی کیف پول:</span>
-                  <span className="text-[var(--color-text)] font-bold font-mono text-sm">
+            <div className="pt-3 border-t border-[var(--color-border)] space-y-3">
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                <div className="px-3.5 py-2.5 rounded-xl bg-[var(--color-background)] border border-[var(--color-border)] flex justify-between items-center">
+                  <span className="text-xs text-[var(--color-text-muted)] font-semibold">موجودی کیف پول:</span>
+                  <span className="text-[var(--color-text)] font-bold font-mono text-xs sm:text-sm">
                     {walletQuery.isLoading ? (
                       <span className="text-xs text-[var(--color-text-muted)]">در حال دریافت...</span>
                     ) : (
@@ -710,9 +700,9 @@ export function ExamConfigView({
                   </span>
                 </div>
 
-                <div className="p-4 rounded-xl bg-[var(--color-background)] border border-[var(--color-border)] flex justify-between items-center">
-                  <span className="text-sm text-[var(--color-text-muted)] font-semibold">هزینه آزمون:</span>
-                  <span className="text-amber-600 dark:text-amber-400 font-bold font-mono text-base">
+                <div className="px-3.5 py-2.5 rounded-xl bg-[var(--color-background)] border border-[var(--color-border)] flex justify-between items-center">
+                  <span className="text-xs text-[var(--color-text-muted)] font-semibold">هزینه آزمون:</span>
+                  <span className="text-amber-600 dark:text-amber-400 font-bold font-mono text-sm">
                     {previewQuery.isLoading ? (
                       <span className="text-xs text-[var(--color-text-muted)]">در حال استعلام...</span>
                     ) : previewQuery.isError ? (
@@ -729,7 +719,7 @@ export function ExamConfigView({
               {isBalanceInsufficient && (
                 <div
                   data-testid="insufficient-wallet-warning"
-                  className="p-3.5 rounded-xl bg-rose-500/10 border border-rose-500/30 text-rose-700 dark:text-rose-300 text-xs space-y-1"
+                  className="p-3 rounded-xl bg-rose-500/10 border border-rose-500/30 text-rose-700 dark:text-rose-300 text-xs space-y-1"
                 >
                   <div className="flex items-center gap-1.5 font-bold">
                     <Wallet className="w-4 h-4 text-rose-600 dark:text-rose-400 shrink-0" />
@@ -750,18 +740,27 @@ export function ExamConfigView({
             </div>
           )}
 
-          {/* Part D: Start / Order Button */}
-          <div className="pt-6 border-t border-[var(--color-border)] space-y-3">
+          {/* Compact Start / Order Row */}
+          <div className="pt-3 border-t border-[var(--color-border)] flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
+            <p className="text-[11px] text-[var(--color-text-muted)] leading-relaxed">
+              {selectedModules.size === 0
+                ? "برای شروع آزمون، حداقل یک فصل را از باکس بالا انتخاب کنید."
+                : hasAccess
+                ? "آزمون بلافاصله پس از کلیک آغاز می‌شود و در سوابق شما ثبت می‌گردد."
+                : isBalanceInsufficient
+                ? "برای شروع این آزمون، ابتدا کیف پول خود را شارژ کنید."
+                : "مبلغ از کیف پول کسر شده و آزمون بلافاصله آغاز می‌گردد."}
+            </p>
             {hasAccess ? (
               <Button
                 type="button"
                 variant="primary"
-                size="lg"
-                fullWidth
+                size="md"
+                className="sm:min-w-[200px] shrink-0"
                 isLoading={isStarting}
                 disabled={isStarting || selectedModules.size === 0}
                 onClick={handleStartClick}
-                leftIcon={<PlayIcon className="w-5 h-5" />}
+                leftIcon={<PlayIcon className="w-4 h-4" />}
               >
                 {isStarting ? "در حال آماده‌سازی..." : "شروع آزمون"}
               </Button>
@@ -769,10 +768,10 @@ export function ExamConfigView({
               <Button
                 type="button"
                 variant="primary"
-                size="lg"
-                fullWidth
+                size="md"
+                className="sm:min-w-[200px] shrink-0"
                 onClick={() => navigate("/account/wallet")}
-                leftIcon={<Wallet className="w-5 h-5" />}
+                leftIcon={<Wallet className="w-4 h-4" />}
               >
                 شارژ کیف پول
               </Button>
@@ -780,8 +779,8 @@ export function ExamConfigView({
               <Button
                 type="button"
                 variant="primary"
-                size="lg"
-                fullWidth
+                size="md"
+                className="sm:min-w-[220px] shrink-0"
                 isLoading={isStarting || previewQuery.isLoading || walletQuery.isLoading}
                 disabled={
                   isStarting ||
@@ -792,23 +791,13 @@ export function ExamConfigView({
                   previewQuery.data?.valid === false
                 }
                 onClick={handleSpecialExamOrder}
-                leftIcon={<Wallet className="w-5 h-5" />}
+                leftIcon={<Wallet className="w-4 h-4" />}
               >
                 {isStarting
                   ? "در حال ایجاد آزمون..."
                   : "پرداخت از کیف پول و شروع آزمون"}
               </Button>
             )}
-
-            <p className="text-xs text-[var(--color-text-muted)] text-center leading-relaxed">
-              {selectedModules.size === 0
-                ? "برای شروع آزمون، حداقل یک فصل را از باکس بالا انتخاب کنید."
-                : hasAccess
-                ? "آزمون بلافاصله پس از کلیک آغاز می‌شود و در سوابق شما ثبت می‌گردد."
-                : isBalanceInsufficient
-                ? "برای شروع این آزمون، ابتدا کیف پول خود را شارژ کنید."
-                : "مبلغ از کیف پول کسر شده و آزمون بلافاصله آغاز می‌گردد."}
-            </p>
           </div>
         </section>
       </div>
@@ -829,6 +818,18 @@ export function ExamConfigView({
           </div>
           {historyQuery.isLoading && (
             <span className="text-xs text-[var(--color-primary)] animate-pulse">در حال دریافت سوابق...</span>
+          )}
+          {!historyQuery.isLoading && historyQuery.data?.items && historyQuery.data.items.length > 3 && (
+            <button
+              type="button"
+              onClick={() => setShowAllHistory((prev) => !prev)}
+              data-testid="toggle-all-exam-history"
+              className="text-xs font-bold text-[var(--color-primary)] hover:underline whitespace-nowrap cursor-pointer"
+            >
+              {showAllHistory
+                ? "نمایش کمتر"
+                : `مشاهده همه آزمون‌ها (${toPersianDigits(historyQuery.data.items.length)})`}
+            </button>
           )}
         </div>
 
@@ -861,7 +862,7 @@ export function ExamConfigView({
           </div>
         ) : (
           <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
-            {historyQuery.data.items.map((item) => {
+            {(showAllHistory ? historyQuery.data.items : historyQuery.data.items.slice(0, 3)).map((item) => {
               const isCompleted = item.status === "completed" || item.completedAt != null;
               const formattedDate = item.startedAt
                 ? new Date(item.startedAt).toLocaleDateString("fa-IR", {

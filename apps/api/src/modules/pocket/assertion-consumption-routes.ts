@@ -10,11 +10,13 @@ import { createHash } from "node:crypto";
 import type { FastifyPluginAsync, FastifyReply } from "fastify";
 import type { AssertionConsumptionService } from "./assertion-consumption-service.js";
 import { makeAuthMiddleware, type AuthMiddlewareDeps } from "../../http/authMiddleware.js";
+import { registerPocketFeatureGate } from "./pocket-feature-flag.js";
 
 export interface AssertionConsumptionRouteOptions {
   assertionConsumptionService: AssertionConsumptionService;
   sessionService: AuthMiddlewareDeps["sessionService"];
   userStore: AuthMiddlewareDeps["userStore"];
+  avanaPocketEnabled?: boolean;
 }
 
 interface AggregateParams {
@@ -65,6 +67,8 @@ export const pocketAssertionConsumptionRoutes: FastifyPluginAsync<AssertionConsu
 ) => {
   const { assertionConsumptionService, sessionService, userStore } = opts;
   const { requireAuth } = makeAuthMiddleware({ sessionService, userStore });
+
+  registerPocketFeatureGate(app, opts.avanaPocketEnabled);
 
   // ---------------------------------------------------------------------------
   // GET /v1/pocket/aggregates/:type/:id/assertions

@@ -141,9 +141,9 @@ describe("Gemini 503 & Error Handling Verification Suite", () => {
     await expect(gateway.complete(makeCompletionRequest())).rejects.toSatisfy((err: unknown) => {
       expect(err).toBeInstanceOf(DomainError);
       const domErr = err as DomainError;
-      expect(domErr.code).toBe("service_unavailable");
-      expect(domErr.message).toContain("HTTP 503");
-      expect(domErr.message).toContain("overloaded");
+      expect(domErr.code).toBe("AI_SERVICE_TEMPORARILY_UNAVAILABLE");
+      expect(domErr.message).not.toContain("HTTP 503");
+      expect(domErr.message).not.toContain("overloaded");
       return true;
     });
 
@@ -241,7 +241,7 @@ describe("Gemini 503 & Error Handling Verification Suite", () => {
     });
 
     await expect(gateway.complete(makeCompletionRequest())).rejects.toThrowError(
-      /Gemini API request failed/i,
+      /درخواست ارسالی به سرویس هوش مصنوعی معتبر نیست/,
     );
     expect(callCount).toBe(1);
   });
@@ -530,8 +530,9 @@ describe("Gemini 503 & Error Handling Verification Suite", () => {
 
     const persistedJob = await jobStore.findByIdForOrganization(jobId, orgId);
     expect(persistedJob?.status).toBe("failed");
-    expect(persistedJob?.errorCode).toBe("service_unavailable");
-    expect(persistedJob?.errorMessage).toContain("HTTP 503");
+    expect(persistedJob?.errorCode).toBe("AI_SERVICE_TEMPORARILY_UNAVAILABLE");
+    expect(persistedJob?.errorMessage).not.toContain("HTTP 503");
+    expect(persistedJob?.errorMessage).not.toContain("overloaded");
     expect(persistedJob?.attempts).toBe(1);
 
     // Document extraction lifecycle is independent of generation_jobs:
@@ -641,7 +642,7 @@ describe("Gemini 503 — Mandatory Architectural Requirements (Tests 11-15)", ()
       (err: unknown) => {
         expect(err).toBeInstanceOf(DomainError);
         const domErr = err as DomainError;
-        expect(domErr.code).toBe("service_unavailable");
+        expect(domErr.code).toBe("AI_SERVICE_TEMPORARILY_UNAVAILABLE");
         return true;
       },
     );
@@ -680,7 +681,7 @@ describe("Gemini 503 — Mandatory Architectural Requirements (Tests 11-15)", ()
     // Should fail after 3 attempts (not switch keys for 503)
     await expect(gateway.complete(makeCompletionRequest())).rejects.toSatisfy((err: unknown) => {
       const domErr = err as DomainError;
-      expect(domErr.code).toBe("service_unavailable");
+      expect(domErr.code).toBe("AI_SERVICE_TEMPORARILY_UNAVAILABLE");
       return true;
     });
 
@@ -907,6 +908,49 @@ describe("Gemini 503 — Mandatory Architectural Requirements (Tests 11-15)", ()
     } finally {
       vi.useRealTimers();
     }
+  });
+
+  it("differentiates HTTP 500, 502, 504 from HTTP 503 without leaking raw Gemini text", async () => {
+    const makeStatusGateway = (status: number, bodyMsg: string) =>
+      new GeminiModelGateway({
+        apiKey: FAKE_KEY_1,
+        fetchFn: vi.fn(async () =>
+          new Response(JSON.stringify({ error: { code: status, message: bodyMsg } }), { status }),
+        ) as unknown as typeof fetch,
+        sleepFn: () => Promise.resolve(),
+      });
+
+    await expect(
+      makeStatusGateway(500, "Internal error XYZ").complete(makeCompletionRequest()),
+    ).rejects.toSatisfy((err: unknown) => {
+      expect(err).toBeInstanceOf(DomainError);
+      const d = err as DomainError;
+      expect(d.code).toBe("service_unavailable");
+      expect(d.code).not.toBe("AI_SERVICE_TEMPORARILY_UNAVAILABLE");
+      expect(d.message).not.toContain("XYZ");
+      return true;
+    });
+
+    await expect(
+      makeStatusGateway(502, "Bad gateway XYZ").complete(makeCompletionRequest()),
+    ).rejects.toSatisfy((err: unknown) => {
+      expect(err).toBeInstanceOf(DomainError);
+      const d = err as DomainError;
+      expect(d.code).toBe("service_unavailable");
+      expect(d.code).not.toBe("AI_SERVICE_TEMPORARILY_UNAVAILABLE");
+      expect(d.message).not.toContain("XYZ");
+      return true;
+    });
+
+    await expect(
+      makeStatusGateway(504, "Gateway timeout XYZ").complete(makeCompletionRequest()),
+    ).rejects.toSatisfy((err: unknown) => {
+      expect(err).toBeInstanceOf(DomainError);
+      const d = err as DomainError;
+      expect(d.code).toBe("timeout");
+      expect(d.message).not.toContain("XYZ");
+      return true;
+    });
   });
 });
 

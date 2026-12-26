@@ -7,6 +7,7 @@
  */
 
 import { useState, useEffect } from "react";
+import { createPortal } from "react-dom";
 import {
   X,
   BookOpen,
@@ -75,19 +76,11 @@ export function PackDetailModal({
   };
 
   useEffect(() => {
-    if (open) {
-      if (typeof document !== "undefined") {
-        document.body.style.overflow = "hidden";
-      }
-    } else {
-      if (typeof document !== "undefined") {
-        document.body.style.overflow = "";
-      }
-    }
+    if (!open || typeof document === "undefined") return;
+    const prevOverflow = document.body.style.overflow;
+    document.body.style.overflow = "hidden";
     return () => {
-      if (typeof document !== "undefined") {
-        document.body.style.overflow = "";
-      }
+      document.body.style.overflow = prevOverflow;
     };
   }, [open]);
 
@@ -122,9 +115,9 @@ export function PackDetailModal({
   const pack = data?.pack;
   const preview = pack?.preview;
 
-  return (
+  const modal = (
     <div
-      className="fixed inset-x-0 bottom-0 top-[var(--header-height,5rem)] z-[9999] flex items-center justify-center p-4 sm:p-6 bg-black/50 backdrop-blur-xs overflow-y-auto"
+      className="fixed inset-x-0 bottom-0 top-[var(--header-height,5rem)] z-[9999] flex items-center justify-center p-3 sm:p-6 pb-[calc(0.75rem+env(safe-area-inset-bottom,0px))] sm:pb-[calc(1.5rem+env(safe-area-inset-bottom,0px))] bg-black/50 backdrop-blur-xs overflow-y-auto overscroll-contain"
       dir="rtl"
       role="dialog"
       aria-modal="true"
@@ -135,11 +128,11 @@ export function PackDetailModal({
         }
       }}
     >
-      <div className="relative w-full max-w-3xl bg-[var(--color-surface)] border border-[var(--color-border)] rounded-2xl shadow-xl overflow-hidden flex flex-col max-h-[calc(100vh-var(--header-height,5rem)-2rem)] sm:max-h-[calc(100vh-var(--header-height,5rem)-3rem)] my-auto">
+      <div className="relative w-full max-w-3xl bg-[var(--color-surface)] border border-[var(--color-border)] rounded-2xl shadow-xl overflow-hidden flex flex-col max-h-[calc(100dvh-var(--header-height,5rem)-1.5rem-env(safe-area-inset-bottom,0px))] sm:max-h-[calc(100dvh-var(--header-height,5rem)-3rem-env(safe-area-inset-bottom,0px))] my-auto">
         {/* Modal Header */}
-        <div className="p-5 sm:p-6 border-b border-[var(--color-border)] flex items-start justify-between gap-4 bg-[var(--color-surface)] shrink-0">
+        <div className="p-4 sm:p-6 border-b border-[var(--color-border)] flex items-start justify-between gap-3 sm:gap-4 bg-[var(--color-surface)] shrink-0">
           <div className="min-w-0">
-            <div className="flex items-center gap-2 mb-2">
+            <div className="flex flex-wrap items-center gap-2 mb-2">
               <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-xs font-semibold bg-teal-50 text-teal-700 border border-teal-200">
                 <Sparkles className="w-3 h-3" />
                 <span>{pack?.subject || "آموزش پزشکی و بالینی"}</span>
@@ -154,7 +147,7 @@ export function PackDetailModal({
 
             <h2
               id="pack-detail-title"
-              className="text-lg sm:text-xl font-bold text-[var(--color-text)] truncate"
+              className="text-base sm:text-xl font-bold text-[var(--color-text)] truncate"
             >
               {pack?.title || "جزئیات بسته آموزشی"}
             </h2>
@@ -174,14 +167,14 @@ export function PackDetailModal({
             type="button"
             onClick={onClose}
             aria-label="بستن پنجره"
-            className="text-[var(--color-text-muted)] hover:text-[var(--color-text)] p-2 rounded-[10px] hover:bg-[var(--color-surface-warm)] transition-colors"
+            className="text-[var(--color-text-muted)] hover:text-[var(--color-text)] min-w-[44px] min-h-[44px] sm:min-w-[40px] sm:min-h-[40px] inline-flex items-center justify-center rounded-[10px] hover:bg-[var(--color-surface-warm)] transition-colors shrink-0 -m-1.5 sm:m-0"
           >
             <X className="w-5 h-5" />
           </button>
         </div>
 
         {/* Modal Body */}
-        <div className="p-5 sm:p-6 overflow-y-auto flex-1 space-y-6">
+        <div className="p-4 sm:p-6 overflow-y-auto overscroll-contain flex-1 min-h-0 space-y-6">
           {isLoading && (
             <div className="flex flex-col items-center justify-center py-16 gap-3">
               <Loader2 className="w-8 h-8 text-[#008080] animate-spin" />
@@ -261,18 +254,18 @@ export function PackDetailModal({
               </div>
 
               {/* Preview Navigation Tabs */}
-              <div className="flex items-center gap-1 border-b border-[var(--color-border)] pb-1">
+              <div className="flex items-center gap-1 border-b border-[var(--color-border)] pb-1 overflow-x-auto flex-nowrap sm:flex-wrap [scrollbar-width:none] [&::-webkit-scrollbar]:hidden">
                 {preview?.lesson && (
                   <button
                     type="button"
                     onClick={() => setActiveTab("lesson")}
-                    className={`flex items-center gap-2 px-4 py-2 rounded-[10px] text-xs font-bold transition-colors ${
+                    className={`flex items-center gap-2 px-3.5 sm:px-4 py-2 min-h-[40px] sm:min-h-0 rounded-[10px] text-xs font-bold transition-colors whitespace-nowrap shrink-0 ${
                       activeTab === "lesson"
                         ? "bg-[#e0f2f2] text-[#006666] border border-[#b3d9d9]"
                         : "text-[var(--color-text-muted)] hover:text-[var(--color-text)] hover:bg-[var(--color-surface-warm)]"
                     }`}
                   >
-                    <BookOpen className="w-3.5 h-3.5" />
+                    <BookOpen className="w-3.5 h-3.5 shrink-0" />
                     <span>عناوین جلسات درس</span>
                   </button>
                 )}
@@ -281,13 +274,13 @@ export function PackDetailModal({
                   <button
                     type="button"
                     onClick={() => setActiveTab("flashcard")}
-                    className={`flex items-center gap-2 px-4 py-2 rounded-[10px] text-xs font-bold transition-colors ${
+                    className={`flex items-center gap-2 px-3.5 sm:px-4 py-2 min-h-[40px] sm:min-h-0 rounded-[10px] text-xs font-bold transition-colors whitespace-nowrap shrink-0 ${
                       activeTab === "flashcard"
                         ? "bg-[#e0f2f2] text-[#006666] border border-[#b3d9d9]"
                         : "text-[var(--color-text-muted)] hover:text-[var(--color-text)] hover:bg-[var(--color-surface-warm)]"
                     }`}
                   >
-                    <Layers className="w-3.5 h-3.5" />
+                    <Layers className="w-3.5 h-3.5 shrink-0" />
                     <span>نمونه فلش‌کارت‌ها</span>
                   </button>
                 )}
@@ -296,13 +289,13 @@ export function PackDetailModal({
                   <button
                     type="button"
                     onClick={() => setActiveTab("quiz")}
-                    className={`flex items-center gap-2 px-4 py-2 rounded-[10px] text-xs font-bold transition-colors ${
+                    className={`flex items-center gap-2 px-3.5 sm:px-4 py-2 min-h-[40px] sm:min-h-0 rounded-[10px] text-xs font-bold transition-colors whitespace-nowrap shrink-0 ${
                       activeTab === "quiz"
                         ? "bg-[#e0f2f2] text-[#006666] border border-[#b3d9d9]"
                         : "text-[var(--color-text-muted)] hover:text-[var(--color-text)] hover:bg-[var(--color-surface-warm)]"
                     }`}
                   >
-                    <HelpCircle className="w-3.5 h-3.5" />
+                    <HelpCircle className="w-3.5 h-3.5 shrink-0" />
                     <span>سرفصل‌های آزمون</span>
                   </button>
                 )}
@@ -311,13 +304,13 @@ export function PackDetailModal({
                   <button
                     type="button"
                     onClick={() => setActiveTab("summary")}
-                    className={`flex items-center gap-2 px-4 py-2 rounded-[10px] text-xs font-bold transition-colors ${
+                    className={`flex items-center gap-2 px-3.5 sm:px-4 py-2 min-h-[40px] sm:min-h-0 rounded-[10px] text-xs font-bold transition-colors whitespace-nowrap shrink-0 ${
                       activeTab === "summary"
                         ? "bg-[#e0f2f2] text-[#006666] border border-[#b3d9d9]"
                         : "text-[var(--color-text-muted)] hover:text-[var(--color-text)] hover:bg-[var(--color-surface-warm)]"
                     }`}
                   >
-                    <FileText className="w-3.5 h-3.5" />
+                    <FileText className="w-3.5 h-3.5 shrink-0" />
                     <span>خلاصه مروری</span>
                   </button>
                 )}
@@ -425,12 +418,12 @@ export function PackDetailModal({
 
         {/* Modal Footer with Primary Add & Purchase CTAs */}
         {pack && (
-          <div className="p-4 sm:p-6 border-t border-[var(--color-border)] flex flex-col sm:flex-row items-stretch sm:items-center justify-between gap-3 bg-[var(--color-surface)] shrink-0">
-            <div className="flex items-center gap-3">
+          <div className="p-4 pb-[calc(1rem+env(safe-area-inset-bottom,0px))] sm:p-6 border-t border-[var(--color-border)] flex flex-col sm:flex-row items-stretch sm:items-center justify-between gap-2.5 sm:gap-3 bg-[var(--color-surface)] shrink-0">
+            <div className="flex flex-wrap items-center gap-2 sm:gap-3">
               <button
                 type="button"
                 onClick={onClose}
-                className="px-4 py-2.5 rounded-[10px] text-xs font-bold text-[var(--color-text-muted)] hover:text-[var(--color-text)] hover:bg-[var(--color-surface-warm)] transition-colors"
+                className="min-h-[44px] sm:min-h-0 px-4 py-2.5 rounded-[10px] text-xs font-bold text-[var(--color-text-muted)] hover:text-[var(--color-text)] hover:bg-[var(--color-surface-warm)] transition-colors"
               >
                 بستن
               </button>
@@ -442,14 +435,14 @@ export function PackDetailModal({
               )}
             </div>
 
-            <div className="flex items-center gap-2">
+            <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-2">
               {!isPurchased && !hasSubscription && packProduct && (
                 <button
                   type="button"
                   onClick={handleBuyPack}
-                  className="flex-1 sm:flex-none flex items-center justify-center gap-2 px-5 py-2.5 rounded-[10px] text-xs font-bold text-white bg-purple-600 hover:bg-purple-700 shadow-xs transition-all cursor-pointer"
+                  className="flex-1 sm:flex-none min-h-[44px] sm:min-h-0 flex items-center justify-center gap-2 px-5 py-2.5 rounded-[10px] text-xs font-bold text-white bg-purple-600 hover:bg-purple-700 shadow-xs transition-all cursor-pointer"
                 >
-                  <ShoppingBag className="w-4 h-4" />
+                  <ShoppingBag className="w-4 h-4 shrink-0" />
                   <span>خرید دائمی بسته ({formatToman(packProduct.price)})</span>
                 </button>
               )}
@@ -460,9 +453,9 @@ export function PackDetailModal({
                   onClose();
                   onAddToCourse(pack);
                 }}
-                className="flex-1 sm:flex-none flex items-center justify-center gap-2 px-6 py-2.5 rounded-[10px] text-xs font-bold text-white bg-[#008080] hover:bg-[#007575] active:bg-[#006060] shadow-xs transition-all cursor-pointer"
+                className="flex-1 sm:flex-none min-h-[44px] sm:min-h-0 flex items-center justify-center gap-2 px-6 py-2.5 rounded-[10px] text-xs font-bold text-white bg-[#008080] hover:bg-[#007575] active:bg-[#006060] shadow-xs transition-all cursor-pointer"
               >
-                <PlusCircle className="w-4 h-4" />
+                <PlusCircle className="w-4 h-4 shrink-0" />
                 <span>افزودن این بسته به دوره من</span>
               </button>
             </div>
@@ -471,4 +464,6 @@ export function PackDetailModal({
       </div>
     </div>
   );
+
+  return typeof document !== "undefined" ? createPortal(modal, document.body) : modal;
 }

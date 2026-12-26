@@ -87,6 +87,14 @@ export function getTransactionSourceDisplay(
   type?: WalletTransactionType | string,
 ): TransactionSourceDisplay {
   switch (source) {
+    case "promotion_cashback":
+      return {
+        title: "اعتبار هدیه (کش‌بک شارژ)",
+        description: "اعتبار هدیه تشویقی واریزشده در قالب کمپین کش‌بک شارژ کیف پول",
+        icon: Gift,
+        iconBgClassName: "bg-amber-500/15 border-amber-500/30",
+        iconTextClassName: "text-amber-600 dark:text-amber-400",
+      };
     case "subscription_bonus":
       return {
         title: "هدیه اشتراک آوانا",
@@ -169,6 +177,8 @@ export function getReferenceTypeLabel(
   refType: WalletReferenceType | string,
 ): string {
   switch (refType) {
+    case "promotion":
+      return "کمپین تشویقی";
     case "special_exam":
       return "آزمون سفارشی";
     case "referral":

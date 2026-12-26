@@ -28,6 +28,7 @@ export type ErrorCategory =
 
 export interface UserFriendlyError {
   category: ErrorCategory;
+  userTitle?: string;
   userMessage: string;
   suggestedAction?: "retry" | "reauth" | "check_connection" | "reduce_file" | "charge_wallet" | "none";
   isTransient: boolean;
@@ -108,7 +109,10 @@ export const DEFAULT_PERSIAN_MESSAGES = {
   wallet_insufficient: "موجودی کیف پول شما برای این عملیات کافی نیست. لطفاً ابتدا کیف پول خود را شارژ فرمایید.",
   payment_cancelled: "پرداخت توسط شما متوقف شد.",
   payment_failed: "تراکنش پرداخت تکمیل نشد. در صورت کسر وجه از حساب، وضعیت بازگشت وجه طبق قوانین شبکه بانکی بررسی می‌شود.",
-  ai_overloaded: "در حال حاضر سرویس هوش مصنوعی شلوغ است. لطفاً چند دقیقه دیگر دوباره تلاش کنید.",
+  ai_overloaded_title: "سرویس هوش مصنوعی موقتاً در دسترس نیست",
+  ai_overloaded: "در حال حاضر سرویس هوش مصنوعی با حجم بالایی از درخواست‌ها مواجه است. لطفاً چند دقیقه دیگر دوباره تلاش کنید.",
+  ai_overloaded_preserved: "در حال حاضر سرویس هوش مصنوعی با حجم بالایی از درخواست‌ها مواجه است. لطفاً چند دقیقه دیگر دوباره تلاش کنید. اطلاعات و فایل‌های شما محفوظ هستند.",
+  ai_retry_label: "تلاش مجدد",
   ai_rate_limited: "تعداد درخواست‌ها در مدت کوتاهی زیاد بوده است. لطفاً یک دقیقه صبر کرده و دوباره امتحان کنید.",
   ai_quota_exhausted: "سهمیه سرویس هوش مصنوعی در حال حاضر تکمیل شده است. لطفاً کمی بعد مراجعه کنید.",
   ai_auth_error: "ارتباط با سرویس هوش مصنوعی موقتاً برقرار نیست. موضوع به تیم فنی گزارش شد؛ لطفاً کمی بعد امتحان کنید.",
@@ -263,6 +267,23 @@ export function resolveUserFriendlyError(
     };
   }
 
+  // 3.5 Explicit AI Service Temporarily Unavailable (HTTP 503 / High Demand)
+  if (code === "AI_SERVICE_TEMPORARILY_UNAVAILABLE") {
+    const preserves = Boolean(context?.hasVerifiedSavedContent);
+    return {
+      category: "ai_service",
+      userTitle: DEFAULT_PERSIAN_MESSAGES.ai_overloaded_title,
+      userMessage: preserves
+        ? DEFAULT_PERSIAN_MESSAGES.ai_overloaded_preserved
+        : DEFAULT_PERSIAN_MESSAGES.ai_overloaded,
+      suggestedAction: "retry",
+      isTransient: true,
+      preservesUserData: preserves,
+      requestId: resolvedRequestId,
+      originalCode: "AI_SERVICE_TEMPORARILY_UNAVAILABLE",
+    };
+  }
+
   // 4. Gemini and AI-specific errors
   const isAiContext =
     context?.scope === "generation" ||
@@ -320,22 +341,39 @@ export function resolveUserFriendlyError(
       };
     }
 
-    // 4.3 AI Server Overload / 503 / 502
+    // 4.3 AI Server Overload / 503
     if (
       statusCode === 503 ||
-      statusCode === 502 ||
       lower.includes("503") ||
+      lower.includes("high demand") ||
       lower.includes("overloaded") ||
       lower.includes("service unavailable")
     ) {
+      const preserves = Boolean(context?.hasVerifiedSavedContent);
       return {
         category: "ai_service",
-        userMessage: DEFAULT_PERSIAN_MESSAGES.ai_overloaded,
+        userTitle: DEFAULT_PERSIAN_MESSAGES.ai_overloaded_title,
+        userMessage: preserves
+          ? DEFAULT_PERSIAN_MESSAGES.ai_overloaded_preserved
+          : DEFAULT_PERSIAN_MESSAGES.ai_overloaded,
+        suggestedAction: "retry",
+        isTransient: true,
+        preservesUserData: preserves,
+        requestId: resolvedRequestId,
+        originalCode: "AI_SERVICE_TEMPORARILY_UNAVAILABLE",
+      };
+    }
+
+    // 4.3b Upstream Bad Gateway (502)
+    if (statusCode === 502) {
+      return {
+        category: "server",
+        userMessage: DEFAULT_PERSIAN_MESSAGES.bad_gateway,
         suggestedAction: "retry",
         isTransient: true,
         preservesUserData: Boolean(context?.hasVerifiedSavedContent),
         requestId: resolvedRequestId,
-        originalCode: "service_unavailable",
+        originalCode: "bad_gateway",
       };
     }
 

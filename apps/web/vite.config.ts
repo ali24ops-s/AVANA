@@ -1,3 +1,4 @@
+import crypto from "crypto";
 import fs from "fs";
 import path from "path";
 import { fileURLToPath } from "url";
@@ -29,6 +30,40 @@ function githubPagesSpaPlugin(): Plugin {
         }
       } catch {
         // Best-effort: ignore file copy errors during dev/test runs
+      }
+    },
+  };
+}
+
+/**
+ * Plugin to inject a deterministic build hash (derived from dist/index.html)
+ * into dist/pack-viewer-sw.js so every production build gets a unique cache version.
+ */
+function packViewerSwVersionPlugin(): Plugin {
+  return {
+    name: "pack-viewer-sw-version-plugin",
+    closeBundle() {
+      const distDir = path.resolve(__dirname, "dist");
+      const indexPath = path.join(distDir, "index.html");
+      const swPath = path.join(distDir, "pack-viewer-sw.js");
+
+      try {
+        if (!fs.existsSync(indexPath) || !fs.existsSync(swPath)) return;
+        const hash = crypto
+          .createHash("sha256")
+          .update(fs.readFileSync(indexPath))
+          .digest("hex")
+          .slice(0, 12);
+        const swContent = fs.readFileSync(swPath, "utf-8");
+        if (swContent.includes("__AVANA_BUILD_HASH__")) {
+          fs.writeFileSync(
+            swPath,
+            swContent.replace(/__AVANA_BUILD_HASH__/g, hash),
+            "utf-8",
+          );
+        }
+      } catch {
+        // Best-effort: avoid breaking build if SW file is unavailable
       }
     },
   };
@@ -93,12 +128,27 @@ export default defineConfig(({ command, mode }) => {
           tailwindcss(),
           viteSingleFile({ overrideConfig: { base } }),
           githubPagesSpaPlugin(),
+          packViewerSwVersionPlugin(),
           adminRobotsHeaderPlugin(),
         ],
     resolve: {
-      alias: {
-        "@": path.resolve(__dirname, "src"),
-      },
+      alias: [
+        { find: "@", replacement: path.resolve(__dirname, "src") },
+        {
+          find: "@avana/pack-renderer/styles.css",
+          replacement: path.resolve(
+            __dirname,
+            "../../packages/pack-renderer/src/styles/pack-renderer.css",
+          ),
+        },
+        {
+          find: "@avana/pack-renderer",
+          replacement: path.resolve(
+            __dirname,
+            "../../packages/pack-renderer/src/index.ts",
+          ),
+        },
+      ],
     },
     server: {
       // Bind to 127.0.0.1 only — prevents IPv4/IPv6 address ambiguity where

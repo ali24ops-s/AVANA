@@ -10,7 +10,7 @@
  * - "Manage Content" entry point for authorized course managers
  */
 
-import { useEffect, useState, useCallback } from "react";
+import { useEffect, useState, useCallback, useMemo, useRef } from "react";
 import { createPortal } from "react-dom";
 import { useParams, Link, useSearchParams, useNavigate, useLocation } from "react-router-dom";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
@@ -28,7 +28,6 @@ import {
   Trophy,
   Layers,
   HelpCircle,
-  BarChart3,
   UploadCloud,
   Sparkles,
   Zap,
@@ -37,6 +36,7 @@ import {
   Lock,
   ShoppingBag,
   Share2,
+  Package,
 } from "lucide-react";
 import { Button, Badge } from "@avana/ui";
 import { ErrorView, AppErrorBoundary } from "../components/error/index.js";
@@ -59,6 +59,15 @@ import { createApiClient, getApiBaseUrl, generateUUID } from "../lib/api/client.
 import { createLearningApi } from "../lib/api/learning.js";
 import { createOrganizationApi } from "../lib/api/organizations.js";
 import { createReviewApi } from "../lib/api/review.js";
+import { createGenerationApi } from "../lib/api/generation.js";
+import { ApiError } from "../lib/api/errors.js";
+import { getUserFriendlyErrorMessage } from "../lib/api/error-mapper.js";
+import { downloadBlob } from "../components/mindmap/export/mindMapExportUtils.js";
+import {
+  AvanaPackExportModal,
+  type AvanaPackSectionKey,
+  type AvanaPackSectionOption,
+} from "../components/admin/studio/AvanaPackExportModal.js";
 import { isExamUpcoming } from "../utils/date.js";
 import {
   StudyAssistantChat,
@@ -79,6 +88,7 @@ import {
   isFilenameOrPlaceholderDescription,
   isFilenameLike,
   cleanEducationalTitle,
+  sanitizeFilename,
 } from "@avana/domain";
 import {
   ANATOMY_HEART_COURSE_ID,
@@ -197,6 +207,8 @@ export function LearningPage({ initialCourseId }: { initialCourseId?: string } =
 
   const { data, isLoading, isError, error, refetch } = useCourseLearning(courseId);
   const canonicalCourseId = data?.course?.id;
+  const courseOrganizationId = data?.course?.organization_id?.trim() || null;
+  const effectiveOrganizationId = courseOrganizationId ?? organization?.id ?? null;
   const queryClient = useQueryClient();
   const apiClient = createApiClient({ baseUrl: getApiBaseUrl() });
   const learningApi = createLearningApi(apiClient);
@@ -244,9 +256,9 @@ export function LearningPage({ initialCourseId }: { initialCourseId?: string } =
 
   // Review queue query for badge count (only polled if generation is permitted and course is not restricted official)
   const reviewQueueQuery = useQuery({
-    queryKey: ["review-queue", organization?.id, canonicalCourseId],
-    queryFn: () => reviewApi.getReviewQueue(organization!.id, canonicalCourseId!),
-    enabled: !!organization?.id && !!canonicalCourseId && isGenerationPermitted && !isOfficialCourseRestricted,
+    queryKey: ["review-queue", courseOrganizationId, canonicalCourseId],
+    queryFn: () => reviewApi.getReviewQueue(courseOrganizationId!, canonicalCourseId!),
+    enabled: !!courseOrganizationId && !!canonicalCourseId && isGenerationPermitted && !isOfficialCourseRestricted,
     refetchInterval: 5000,
   });
   const pendingReviewCount = reviewQueueQuery.data?.pending?.length ?? 0;
@@ -260,6 +272,175 @@ export function LearningPage({ initialCourseId }: { initialCourseId?: string } =
   const [isCurriculumDrawerOpen, setIsCurriculumDrawerOpen] = useState(false);
   // Track course share modal open state
   const [isShareModalOpen, setIsShareModalOpen] = useState(false);
+
+  // Official published course per-module Protected AVANA Pack export state
+  const genApi = useMemo(() => createGenerationApi(apiClient), [apiClient]);
+  const courseStatus = (data?.course as { status?: string } | undefined)?.status;
+  const hasValidNonPreviewCourseAccess = Boolean(
+    data?.access?.granted && data.access.reason !== "free_preview",
+  );
+  const canExportOfficialModulePack =
+    isOfficial && courseStatus === "published" && hasValidNonPreviewCourseAccess;
+
+  const [packTargetModule, setPackTargetModule] = useState<{
+    id: string;
+    title: string;
+  } | null>(null);
+  const [selectedPackTypes, setSelectedPackTypes] = useState<AvanaPackSectionKey[]>([]);
+  const protectedIdempotencyKeyRef = useRef<string | null>(null);
+  const [isExportingPack, setIsExportingPack] = useState(false);
+  const isExportingPackRef = useRef(false);
+  const [packExportError, setPackExportError] = useState<string | null>(null);
+  const [packExportSuccess, setPackExportSuccess] = useState<string | null>(null);
+
+  const resetModulePackSensitiveState = useCallback(() => {
+    protectedIdempotencyKeyRef.current = null;
+  }, []);
+
+  const modulePackStatusQuery = useQuery({
+    queryKey: ["official-module-pack-status", canonicalCourseId, packTargetModule?.id],
+    queryFn: () =>
+      genApi.getOfficialModulePackStatus(canonicalCourseId!, packTargetModule!.id),
+    enabled: Boolean(
+      canExportOfficialModulePack && canonicalCourseId && packTargetModule?.id,
+    ),
+  });
+
+  const modulePackOptions = useMemo<AvanaPackSectionOption[]>(() => {
+    const sections = modulePackStatusQuery.data?.sections;
+    return [
+      {
+        key: "lesson",
+        label: "درسنامه",
+        description: "تمام جلسات منتشرشده این فصل به ترتیب سرفصل",
+        ready: Boolean(sections?.lesson?.ready),
+      },
+      {
+        key: "flashcard",
+        label: "فلش‌کارت",
+        description: "کارت‌های پرسش و پاسخ منتشرشده این فصل",
+        ready: Boolean(sections?.flashcard?.ready),
+      },
+      {
+        key: "quiz",
+        label: "آزمون",
+        description: "سؤالات منتشرشده مرتبط با این فصل",
+        ready: Boolean(sections?.quiz?.ready),
+      },
+      {
+        key: "review_summary",
+        label: "خلاصه مرور",
+        description: "جمع‌بندی رسمی و تأییدشده فصل",
+        ready: Boolean(sections?.review_summary?.ready),
+      },
+      {
+        key: "mind_map",
+        label: "نقشه ذهنی (MindMap)",
+        description: "نمودار تعاملی تأییدشده مفاهیم کلیدی فصل",
+        ready: Boolean(sections?.mind_map?.ready),
+      },
+    ];
+  }, [modulePackStatusQuery.data]);
+
+  const readyModulePackKeys = useMemo(
+    () => modulePackOptions.filter((o) => o.ready).map((o) => o.key),
+    [modulePackOptions],
+  );
+  const readyModulePackSignature = readyModulePackKeys.join(",");
+
+  useEffect(() => {
+    setPackExportSuccess(null);
+  }, [canonicalCourseId]);
+
+  useEffect(() => {
+    if (!packTargetModule) return;
+    setSelectedPackTypes(readyModulePackKeys);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [packTargetModule?.id, readyModulePackSignature]);
+
+  const handleOpenModulePackModal = useCallback((mod: ModuleData) => {
+    const displayTitle = isFilenameLike(mod.title)
+      ? cleanEducationalTitle(mod.title, "فصل آموزشی")
+      : mod.title;
+    setPackExportError(null);
+    setPackExportSuccess(null);
+    setSelectedPackTypes([]);
+    resetModulePackSensitiveState();
+    setPackTargetModule({ id: mod.id, title: displayTitle });
+  }, [resetModulePackSensitiveState]);
+
+  const handleToggleModulePackType = useCallback(
+    (key: AvanaPackSectionKey) => {
+      const opt = modulePackOptions.find((o) => o.key === key);
+      if (!opt?.ready) return;
+      protectedIdempotencyKeyRef.current = null;
+      setSelectedPackTypes((prev) =>
+        prev.includes(key) ? prev.filter((k) => k !== key) : [...prev, key],
+      );
+    },
+    [modulePackOptions],
+  );
+
+  const handleSelectAllReadyModulePackTypes = useCallback(() => {
+    protectedIdempotencyKeyRef.current = null;
+    setSelectedPackTypes(readyModulePackKeys);
+  }, [readyModulePackKeys]);
+
+  const handleConfirmOfficialModulePackExport = useCallback(async () => {
+    if (
+      !canonicalCourseId ||
+      !packTargetModule ||
+      isExportingPackRef.current ||
+      selectedPackTypes.length === 0
+    ) {
+      return;
+    }
+    isExportingPackRef.current = true;
+    setPackExportError(null);
+    setPackExportSuccess(null);
+    setIsExportingPack(true);
+    try {
+      if (!protectedIdempotencyKeyRef.current) {
+        protectedIdempotencyKeyRef.current = generateUUID();
+      }
+      const result = await genApi.exportOfficialModuleProtectedAvanaPack(
+        canonicalCourseId,
+        packTargetModule.id,
+        {
+          types: selectedPackTypes,
+          idempotencyKey: protectedIdempotencyKeyRef.current,
+        },
+      );
+      const fallbackName = sanitizeFilename(
+        `${packTargetModule.title}-protected`,
+        "avana-pack-protected.html",
+        "avana-pack-protected",
+      );
+      downloadBlob(result.blob, result.filename || fallbackName);
+      resetModulePackSensitiveState();
+      setPackTargetModule(null);
+      setIsCurriculumDrawerOpen(false);
+      setPackExportSuccess(
+        `بسته محافظت‌شده (Protected Pack) «${packTargetModule.title}» با موفقیت دانلود شد. برای فعال‌سازی روی یک دستگاه، از طریق حساب کاربری آوانا وارد صفحه فعال‌سازی شوید و پس از آن در Pack Viewer به‌صورت آفلاین مطالعه کنید.`,
+      );
+    } catch (err: unknown) {
+      setPackExportError(
+        getUserFriendlyErrorMessage(
+          err,
+          "خطا در دریافت بسته محافظت‌شده این فصل رخ داد.",
+        ),
+      );
+    } finally {
+      isExportingPackRef.current = false;
+      setIsExportingPack(false);
+    }
+  }, [
+    canonicalCourseId,
+    genApi,
+    packTargetModule,
+    resetModulePackSensitiveState,
+    selectedPackTypes,
+  ]);
 
   // Handler for single-open chapter accordion:
   // Clicking an unopened chapter closes any previous chapter and opens the new one.
@@ -444,21 +625,21 @@ export function LearningPage({ initialCourseId }: { initialCourseId?: string } =
       void queryClient.invalidateQueries({
         queryKey: ["flashcards-queue"],
       });
-      if (organization?.id) {
+      if (effectiveOrganizationId) {
         if (canonicalCourseId) {
           void queryClient.invalidateQueries({
-            queryKey: ["study-analytics", organization.id, canonicalCourseId],
+            queryKey: ["study-analytics", effectiveOrganizationId, canonicalCourseId],
           });
           void queryClient.invalidateQueries({
-            queryKey: ["study-recommendations", organization.id, canonicalCourseId],
+            queryKey: ["study-recommendations", effectiveOrganizationId, canonicalCourseId],
           });
         }
         if (courseId && courseId !== canonicalCourseId) {
           void queryClient.invalidateQueries({
-            queryKey: ["study-analytics", organization.id, courseId],
+            queryKey: ["study-analytics", effectiveOrganizationId, courseId],
           });
           void queryClient.invalidateQueries({
-            queryKey: ["study-recommendations", organization.id, courseId],
+            queryKey: ["study-recommendations", effectiveOrganizationId, courseId],
           });
         }
       }
@@ -548,12 +729,22 @@ export function LearningPage({ initialCourseId }: { initialCourseId?: string } =
 
   // Error state
   if (isError || !data || !organization) {
-    const errorMsg = (error as Error)?.message ?? "";
+    const apiError = error instanceof ApiError ? error : null;
+    const errorCode = apiError?.code ?? "";
+    const errorStatus = apiError?.statusCode ?? 0;
+    const errorMsg = error instanceof Error ? error.message : "";
     const isNotFound =
-      errorMsg.includes("not_found") ||
-      errorMsg.includes("یافت نشد") ||
-      errorMsg.includes("404");
-    const isForbidden = errorMsg.includes("forbidden") || errorMsg.includes("403");
+      errorCode === "not_found" ||
+      errorStatus === 404 ||
+      (!apiError &&
+        (errorMsg.includes("not_found") ||
+          errorMsg.includes("یافت نشد") ||
+          errorMsg.includes("404")));
+    const isForbidden =
+      errorCode === "forbidden" ||
+      errorStatus === 403 ||
+      (!apiError &&
+        (errorMsg.includes("forbidden") || errorMsg.includes("403")));
 
     return (
       <div className="max-w-xl mx-auto py-12">
@@ -570,7 +761,7 @@ export function LearningPage({ initialCourseId }: { initialCourseId?: string } =
           }
           description={
             isNotFound
-              ? "این دوره ممکن است حذف شده باشد یا آدرس وارد شده نادرست باشد."
+              ? "این دوره ممکن است منتشر نشده یا حذف شده باشد، یا آدرس وارد شده نادرست باشد."
               : isForbidden
                 ? "حساب کاربری شما اجازه دسترسی به این دوره را ندارد."
                 : "خطایی در دریافت اطلاعات دوره رخ داد. لطفاً دوباره تلاش کنید."
@@ -649,6 +840,11 @@ export function LearningPage({ initialCourseId }: { initialCourseId?: string } =
             setSelectedLessonId(lessonId);
             setIsCurriculumDrawerOpen(false);
           }}
+          onExportPack={
+            canExportOfficialModulePack
+              ? () => handleOpenModulePackModal(mod)
+              : undefined
+          }
         />
       ));
     }
@@ -692,6 +888,11 @@ export function LearningPage({ initialCourseId }: { initialCourseId?: string } =
                     setSelectedLessonId(lessonId);
                     setIsCurriculumDrawerOpen(false);
                   }}
+                  onExportPack={
+                    canExportOfficialModulePack
+                      ? () => handleOpenModulePackModal(mod)
+                      : undefined
+                  }
                 />
               ))}
             </div>
@@ -717,6 +918,11 @@ export function LearningPage({ initialCourseId }: { initialCourseId?: string } =
                   setSelectedLessonId(lessonId);
                   setIsCurriculumDrawerOpen(false);
                 }}
+                onExportPack={
+                  canExportOfficialModulePack
+                    ? () => handleOpenModulePackModal(mod)
+                    : undefined
+                }
               />
             ))}
           </div>
@@ -834,12 +1040,6 @@ export function LearningPage({ initialCourseId }: { initialCourseId?: string } =
           active={effectiveActiveTab === "quizzes"}
           onClick={() => setTab("quizzes")}
         />
-        <TabButton
-          icon={BarChart3}
-          label="تحلیل و گام‌های بعدی"
-          active={effectiveActiveTab === "analytics"}
-          onClick={() => setTab("analytics")}
-        />
         {canEditCourse && (
           <TabButton
             icon={UploadCloud}
@@ -937,7 +1137,7 @@ export function LearningPage({ initialCourseId }: { initialCourseId?: string } =
 
       {effectiveActiveTab === "analytics" && (
         <StudyAnalyticsView
-          organizationId={organization.id}
+          organizationId={effectiveOrganizationId || organization.id}
           courseId={canonicalCourseId!}
           onNavigateToTab={(t) => setTab(t)}
         />
@@ -945,12 +1145,32 @@ export function LearningPage({ initialCourseId }: { initialCourseId?: string } =
 
       {effectiveActiveTab === "documents" && !isOfficialCourseRestricted && (
         isGenerationPermitted ? (
-          <CourseDocumentsView
-            organizationId={organization.id}
-            courseId={canonicalCourseId!}
-            onNavigateToReview={() => setTab("review")}
-            isActiveTab={effectiveActiveTab === "documents"}
-          />
+          courseOrganizationId ? (
+            <CourseDocumentsView
+              organizationId={courseOrganizationId}
+              courseId={canonicalCourseId!}
+              onNavigateToReview={() => setTab("review")}
+              isActiveTab={effectiveActiveTab === "documents"}
+            />
+          ) : (
+            <div
+              data-testid="course-org-missing-state"
+              className="bg-[var(--color-surface)] rounded-3xl border border-[var(--color-border)] p-10 text-center space-y-3 shadow-sm"
+              dir="rtl"
+            >
+              <p className="text-sm font-bold text-[var(--color-text)]">
+                شناسه سازمان این دوره در دسترس نیست
+              </p>
+              <p className="text-xs text-[var(--color-text-muted)]">
+                برای جلوگیری از ارسال درخواست به سازمان اشتباه، بارگذاری اسناد متوقف شد. لطفاً صفحه را مجدداً بارگذاری کنید.
+              </p>
+              <div className="pt-1">
+                <Button variant="outline" size="sm" onClick={() => void refetch()}>
+                  تلاش مجدد
+                </Button>
+              </div>
+            </div>
+          )
         ) : (
           <div className="bg-[var(--color-surface)] rounded-3xl border border-[var(--color-border)] p-12 text-center space-y-4 shadow-sm" dir="rtl">
             <div className="w-16 h-16 rounded-2xl bg-amber-500/10 border border-amber-500/20 text-amber-500 flex items-center justify-center mx-auto shadow-inner">
@@ -1005,10 +1225,19 @@ export function LearningPage({ initialCourseId }: { initialCourseId?: string } =
               </p>
             </div>
 
-            <ReviewQueueList
-              organizationId={organization.id}
-              courseId={canonicalCourseId!}
-            />
+            {courseOrganizationId ? (
+              <ReviewQueueList
+                organizationId={courseOrganizationId}
+                courseId={canonicalCourseId!}
+              />
+            ) : (
+              <div
+                data-testid="review-org-missing-state"
+                className="bg-[var(--color-surface)] rounded-2xl border border-[var(--color-border)] p-8 text-center text-xs text-[var(--color-text-muted)]"
+              >
+                شناسه سازمان این دوره در دسترس نیست. لطفاً صفحه را مجدداً بارگذاری کنید.
+              </div>
+            )}
           </div>
         ) : (
           <div className="bg-[var(--color-surface)] rounded-3xl border border-[var(--color-border)] p-12 text-center space-y-4 shadow-sm" dir="rtl">
@@ -1174,6 +1403,79 @@ export function LearningPage({ initialCourseId }: { initialCourseId?: string } =
         isOpen={isComingSoonOpen}
         onClose={() => setIsComingSoonOpen(false)}
       />
+
+      {packExportSuccess &&
+        typeof document !== "undefined" &&
+        createPortal(
+          <div
+            data-testid="official-module-pack-success"
+            role="status"
+            aria-live="polite"
+            dir="rtl"
+            className="fixed bottom-[calc(4.75rem+env(safe-area-inset-bottom,0px))] md:bottom-4 left-4 right-4 sm:right-auto sm:max-w-md z-[95] flex flex-col gap-2 rounded-xl border border-emerald-200 bg-emerald-50 px-4 py-3 text-xs text-emerald-800 shadow-lg dark:border-emerald-800/60 dark:bg-emerald-950/90 dark:text-emerald-200"
+          >
+            <div className="flex items-start gap-2">
+              <CheckCircle2 className="w-4 h-4 shrink-0 mt-0.5 text-emerald-600 dark:text-emerald-400" />
+              <span className="font-bold leading-relaxed flex-1">{packExportSuccess}</span>
+              <button
+                type="button"
+                onClick={() => setPackExportSuccess(null)}
+                className="p-1 rounded-lg hover:bg-emerald-100 dark:hover:bg-emerald-900/50 transition-colors shrink-0"
+                aria-label="بستن پیام"
+              >
+                <X className="w-3.5 h-3.5" />
+              </button>
+            </div>
+            <div className="flex flex-wrap items-center gap-3 pr-6 text-[11px] font-bold">
+              <Link
+                to="/protected-pack/activate"
+                className="text-emerald-900 dark:text-emerald-100 underline underline-offset-2 hover:opacity-80"
+              >
+                فعال‌سازی بسته محافظت‌شده
+              </Link>
+              <Link
+                to="/account/protected-packs"
+                className="text-emerald-800 dark:text-emerald-300 hover:underline"
+              >
+                بسته‌های محافظت‌شده من
+              </Link>
+            </div>
+          </div>,
+          document.body,
+        )}
+
+      {canExportOfficialModulePack && (
+        <AvanaPackExportModal
+          isOpen={Boolean(packTargetModule)}
+          onClose={() => {
+            if (!isExportingPack) {
+              setPackExportError(null);
+              resetModulePackSensitiveState();
+              setPackTargetModule(null);
+            }
+          }}
+          documentName={packTargetModule?.title ?? ""}
+          options={modulePackOptions}
+          selectedTypes={selectedPackTypes}
+          onToggleType={handleToggleModulePackType}
+          onSelectAllReady={handleSelectAllReadyModulePackTypes}
+          onConfirmExport={() => void handleConfirmOfficialModulePackExport()}
+          isLoadingStatus={modulePackStatusQuery.isLoading}
+          isStatusError={modulePackStatusQuery.isError}
+          statusErrorMessage={
+            modulePackStatusQuery.isError
+              ? getUserFriendlyErrorMessage(
+                  modulePackStatusQuery.error,
+                  "خطا در دریافت وضعیت محتوای آماده این فصل.",
+                )
+              : null
+          }
+          onRetryStatus={() => void modulePackStatusQuery.refetch()}
+          isExporting={isExportingPack}
+          exportError={packExportError}
+          exportMode="protected"
+        />
+      )}
     </div>
   );
 }
@@ -1271,7 +1573,7 @@ export function CourseHeader({
             <BookOpen className="w-5 h-5" />
           </div>
           <div className="flex-1 min-w-0">
-            <h1 className="text-lg sm:text-xl font-extrabold text-[var(--color-text)] truncate">
+            <h1 className="text-base sm:text-xl font-extrabold text-[var(--color-text)] leading-snug line-clamp-2 sm:truncate">
               {course.title}
             </h1>
             <p className="text-xs text-[var(--color-text-muted)] mt-0.5">
@@ -1368,12 +1670,14 @@ function ModuleSection({
   selectedLessonId,
   onToggle,
   onSelectLesson,
+  onExportPack,
 }: {
   module: ModuleData;
   isExpanded: boolean;
   selectedLessonId: string | null;
   onToggle: () => void;
   onSelectLesson: (lessonId: string) => void;
+  onExportPack?: () => void;
 }) {
   const completedCount = module.lessons.filter((l) => l.completed).length;
   const isAllCompleted =
@@ -1391,47 +1695,66 @@ function ModuleSection({
 
   return (
     <div className="rounded-xl overflow-hidden mb-1">
-      {/* Module header (clickable to expand/collapse) */}
-      <button
-        type="button"
-        onClick={onToggle}
-        aria-expanded={isExpanded}
-        aria-label={`${isExpanded ? "بستن" : "باز کردن"} فصل ${displayTitle}`}
-        className={`w-full flex items-center gap-2 px-3 py-2.5 text-right rounded-xl transition-all cursor-pointer select-none ${
+      {/* Module header row (accordion toggle + optional per-module AVANA Pack action) */}
+      <div
+        className={`w-full flex items-center gap-1 rounded-xl transition-all ${
           isExpanded
-            ? "bg-primary/10 text-primary font-bold"
+            ? "bg-primary/10 text-primary"
             : "hover:bg-[var(--color-surface-warm)] text-[var(--color-text)]"
         }`}
       >
-        {isExpanded ? (
-          <ChevronDown className="w-4 h-4 text-primary flex-shrink-0 transition-transform duration-200" />
-        ) : (
-          <ChevronLeft className="w-4 h-4 text-[var(--color-text-muted)] flex-shrink-0 transition-transform duration-200" />
-        )}
-        <div className="flex-1 min-w-0">
-          <span className="text-xs font-bold block truncate">
-            {displayTitle}
-          </span>
-          {hasValidDescription && (
-            <span className="text-[11px] text-[var(--color-text-muted)] block truncate mt-0.5">
-              {module.description}
+        <button
+          type="button"
+          onClick={onToggle}
+          aria-expanded={isExpanded}
+          aria-label={`${isExpanded ? "بستن" : "باز کردن"} فصل ${displayTitle}`}
+          className={`flex-1 min-w-0 flex items-center gap-2 px-3 py-2.5 text-right rounded-xl cursor-pointer select-none ${
+            isExpanded ? "text-primary font-bold" : "text-[var(--color-text)]"
+          }`}
+        >
+          {isExpanded ? (
+            <ChevronDown className="w-4 h-4 text-primary flex-shrink-0 transition-transform duration-200" />
+          ) : (
+            <ChevronLeft className="w-4 h-4 text-[var(--color-text-muted)] flex-shrink-0 transition-transform duration-200" />
+          )}
+          <div className="flex-1 min-w-0">
+            <span className="text-xs font-bold block truncate">
+              {displayTitle}
+            </span>
+            {hasValidDescription && (
+              <span className="text-[11px] text-[var(--color-text-muted)] block truncate mt-0.5">
+                {module.description}
+              </span>
+            )}
+          </div>
+          {module.lessons.length > 0 && (
+            <span
+              className={`text-[10px] px-2 py-0.5 rounded-full flex-shrink-0 ${
+                isAllCompleted
+                  ? "bg-primary/15 text-primary border border-primary/25 font-bold"
+                  : completedCount > 0
+                    ? "bg-[var(--color-surface-warm)] text-[var(--color-text-secondary)] border border-[var(--color-border)] font-semibold"
+                    : "text-[var(--color-text-muted)]"
+              }`}
+            >
+              {formatPersianOf(completedCount, module.lessons.length)}
             </span>
           )}
-        </div>
-        {module.lessons.length > 0 && (
-          <span
-            className={`text-[10px] px-2 py-0.5 rounded-full flex-shrink-0 ${
-              isAllCompleted
-                ? "bg-primary/15 text-primary border border-primary/25 font-bold"
-                : completedCount > 0
-                  ? "bg-[var(--color-surface-warm)] text-[var(--color-text-secondary)] border border-[var(--color-border)] font-semibold"
-                  : "text-[var(--color-text-muted)]"
-            }`}
+        </button>
+
+        {onExportPack && (
+          <button
+            type="button"
+            onClick={onExportPack}
+            data-testid={`module-avana-pack-button-${module.id}`}
+            title="دریافت بسته محافظت‌شده (Protected Pack)"
+            aria-label={`دریافت Protected Pack فصل ${displayTitle}`}
+            className="me-1.5 p-1.5 rounded-lg border border-[var(--color-primary-default)]/30 bg-[var(--color-surface)] hover:bg-[var(--color-primary-default)]/10 text-[var(--color-primary-default)] flex items-center justify-center shrink-0 transition-colors cursor-pointer"
           >
-            {formatPersianOf(completedCount, module.lessons.length)}
-          </span>
+            <Package className="w-4 h-4 shrink-0" />
+          </button>
         )}
-      </button>
+      </div>
 
       {/* Lesson list (visible when expanded) */}
       {isExpanded && (
@@ -1613,17 +1936,39 @@ function LessonViewer({
     setPendingAssistantActions((prev) => prev.filter((a) => a.id !== actionId));
   }, []);
 
-  // Lock body scroll on mobile (< 1024px) when assistant drawer is open to prevent accidental background scroll
+  // Track desktop breakpoint (lg: 1024px) to portal AI assistant above bottom nav on mobile/tablet
+  const [isDesktopLg, setIsDesktopLg] = useState<boolean>(() => {
+    if (typeof window === "undefined") return true;
+    return window.innerWidth >= 1024;
+  });
+
   useEffect(() => {
-    if (!isAssistantOpen || typeof window === "undefined" || window.innerWidth >= 1024) return;
+    if (typeof window === "undefined") return;
+    const updateViewport = () => setIsDesktopLg(window.innerWidth >= 1024);
+    updateViewport();
+    window.addEventListener("resize", updateViewport);
+    return () => window.removeEventListener("resize", updateViewport);
+  }, []);
+
+  // Lock body scroll & support Escape close on mobile/tablet (< 1024px) when assistant sheet is open
+  useEffect(() => {
+    if (!isAssistantOpen || typeof window === "undefined" || isDesktopLg) return;
 
     const originalOverflow = document.body.style.overflow;
     document.body.style.overflow = "hidden";
 
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if (e.key === "Escape") {
+        setIsAssistantOpen(false);
+      }
+    };
+    window.addEventListener("keydown", handleKeyDown);
+
     return () => {
       document.body.style.overflow = originalOverflow;
+      window.removeEventListener("keydown", handleKeyDown);
     };
-  }, [isAssistantOpen]);
+  }, [isAssistantOpen, isDesktopLg]);
 
   const isLocked = (lesson as any).locked === true;
 
@@ -1645,29 +1990,29 @@ function LessonViewer({
         availablePurchaseOptions={rawOptions}
       />
 
-      {/* Minimal Context & Actions Header Bar */}
+      {/* Minimal Context & Actions Header Bar (Two clean non-overlapping rows on mobile, single row on sm+) */}
       <div
         data-testid="study-tools-header"
-        className="sticky top-0 z-30 px-3.5 py-2.5 sm:px-6 sm:py-3.5 border-b border-[var(--color-border)] bg-[var(--color-surface-warm)]/95 backdrop-blur-md rounded-t-card shadow-xs transition-shadow"
+        className="sticky top-0 z-30 px-3 py-2.5 sm:px-6 sm:py-3.5 border-b border-[var(--color-border)] bg-[var(--color-surface-warm)]/95 backdrop-blur-md rounded-t-card shadow-xs transition-shadow"
       >
-        <div className="flex items-center justify-between gap-2 sm:gap-3">
+        <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2 sm:gap-3">
           {/* Breadcrumb Context (Course > Module) */}
-          <div className="flex items-center gap-1.5 sm:gap-2 text-xs text-slate-400 font-medium min-w-0 flex-1">
+          <div className="flex items-center gap-1.5 sm:gap-2 text-xs text-slate-400 font-medium min-w-0 w-full sm:w-auto sm:flex-1 overflow-hidden">
             {courseTitle && (
               <span className="truncate max-w-[140px] md:max-w-[200px] hidden sm:inline">{courseTitle}</span>
             )}
             {courseTitle && moduleTitle && <span className="hidden sm:inline text-slate-600">/</span>}
-            <span className="inline-block text-[11px] font-bold text-primary dark:text-teal-300 bg-primary/10 border border-primary/20 px-2 sm:px-2.5 py-0.5 rounded-button truncate min-w-0">
+            <span className="inline-block text-[11px] font-bold text-primary dark:text-teal-300 bg-primary/10 border border-primary/20 px-2 sm:px-2.5 py-1 sm:py-0.5 rounded-button truncate min-w-0 max-w-full">
               {isFilenameLike(moduleTitle) ? cleanEducationalTitle(moduleTitle, "فصل آموزشی") : moduleTitle}
             </span>
             {lesson.is_preview && (
-              <Badge variant="info" size="sm" icon={<Sparkles className="w-3 h-3" />} className="hidden sm:inline-flex">
+              <Badge variant="info" size="sm" icon={<Sparkles className="w-3 h-3" />} className="shrink-0">
                 پیش‌نمایش رایگان
               </Badge>
             )}
           </div>
 
-          <div className="flex items-center gap-1.5 sm:gap-2 flex-shrink-0">
+          <div className="flex items-center gap-2 w-full sm:w-auto flex-shrink-0">
             {/* Unified Syllabus Drawer Trigger Button (Mobile, Tablet & Desktop) */}
             {(onOpenCurriculumDrawer || onOpenMobileDrawer || onToggleSidebar) && (
               <Button
@@ -1676,8 +2021,8 @@ function LessonViewer({
                 onClick={onOpenCurriculumDrawer || onOpenMobileDrawer || onToggleSidebar}
                 title="نمایش سرفصل‌های دوره"
                 aria-label="نمایش سرفصل‌های دوره"
-                leftIcon={<ListOrdered className="w-3.5 h-3.5 text-primary" />}
-                className="flex-shrink-0 text-xs px-2.5 sm:px-3"
+                leftIcon={<ListOrdered className="w-4 h-4 sm:w-3.5 sm:h-3.5 text-primary" />}
+                className="flex-1 sm:flex-initial min-h-[44px] sm:min-h-0 flex-shrink-0 text-xs px-3"
               >
                 سرفصل‌ها
               </Button>
@@ -1694,8 +2039,8 @@ function LessonViewer({
               variant={isAssistantOpen ? "secondary-purple" : "outline"}
               size="sm"
               onClick={() => setIsAssistantOpen(!isAssistantOpen)}
-              leftIcon={<Sparkles className="w-3.5 h-3.5" />}
-              className="flex-shrink-0 text-xs px-2.5 sm:px-3"
+              leftIcon={<Sparkles className="w-4 h-4 sm:w-3.5 sm:h-3.5" />}
+              className="flex-1 sm:flex-initial min-h-[44px] sm:min-h-0 flex-shrink-0 text-xs px-3"
             >
               {isAssistantOpen ? "بستن دستیار" : "از آوانا بپرس"}
             </Button>
@@ -1875,24 +2220,56 @@ function LessonViewer({
         </div>
       </div>
 
-      {/* Study Assistant Component: In-Flow Sticky Sidebar on Desktop (lg+), Slide-In Drawer on Mobile (< lg) */}
-      {isAssistantOpen && (
-        <>
-          {/* Mobile / Tablet Backdrop (< lg) */}
+      {/* Study Assistant Component: In-Flow Sticky Sidebar on Desktop (lg+), Portal Sheet on Mobile/Tablet (< lg) */}
+      {isAssistantOpen && isDesktopLg && (
+        <aside
+          data-testid="study-assistant-sidebar"
+          className="static z-10 w-[380px] xl:w-[430px] bg-[var(--color-surface-warm)]/40 border-s border-[var(--color-border)] sticky top-[65px] h-[calc(100vh-70px)] rounded-bl-card flex flex-col shrink-0"
+          aria-label="دستیار هوشمند آوانا"
+          role="region"
+        >
+          <StudyAssistantChat
+            contextType="lesson"
+            lessonId={lesson.id}
+            courseId={courseId}
+            lessonTitle={lesson.title}
+            moduleTitle={moduleTitle}
+            courseTitle={courseTitle}
+            conversationState={assistantState}
+            onConversationStateChange={setAssistantState}
+            onClose={() => setIsAssistantOpen(false)}
+            pendingActions={pendingAssistantActions}
+            onActionHandled={handleActionHandled}
+            className="h-full border-0 rounded-none shadow-none bg-transparent"
+            compact
+          />
+        </aside>
+      )}
+      {isAssistantOpen && !isDesktopLg && typeof document !== "undefined" && createPortal(
+        <div
+          className="fixed inset-0 z-[1200] flex flex-col justify-end sm:flex-row sm:justify-start overscroll-contain"
+          dir="rtl"
+        >
+          {/* Mobile / Tablet Backdrop (< lg) — rendered above bottom nav & header */}
           <div
             data-testid="study-assistant-backdrop"
-            className="fixed inset-0 z-[52] bg-[#0d1719]/50 backdrop-blur-xs lg:hidden transition-opacity duration-200 animate-in fade-in"
+            className="fixed inset-0 bg-[#0d1719]/55 backdrop-blur-xs transition-opacity duration-200 animate-in fade-in"
             onClick={() => setIsAssistantOpen(false)}
             aria-hidden="true"
           />
 
-          {/* Assistant Container: Fixed Overlay Drawer on mobile (< lg), Sticky Inline Sidebar on desktop (lg+) */}
+          {/* Full-height Bottom Sheet on mobile, Slide-in Drawer on tablet */}
           <aside
             data-testid="study-assistant-sidebar"
-            className="fixed inset-y-0 start-0 z-[55] w-full sm:w-[440px] max-w-[100vw] bg-[var(--color-surface)] shadow-2xl flex flex-col animate-in rtl:slide-in-from-right ltr:slide-in-from-left duration-200 lg:animate-none lg:static lg:z-10 lg:w-[380px] xl:w-[430px] lg:max-w-none lg:shadow-none lg:border-s lg:border-[var(--color-border)] lg:bg-[var(--color-surface-warm)]/40 lg:sticky lg:top-[65px] lg:h-[calc(100vh-70px)] lg:rounded-bl-card shrink-0"
+            className="relative z-10 w-full h-[92dvh] max-h-[calc(100dvh-env(safe-area-inset-top,0px))] sm:h-[100dvh] sm:w-[440px] sm:max-w-[92vw] bg-[var(--color-surface)] rounded-t-3xl sm:rounded-none shadow-2xl flex flex-col overflow-hidden animate-in slide-in-from-bottom-4 sm:rtl:slide-in-from-right sm:ltr:slide-in-from-left duration-200"
             aria-label="دستیار هوشمند آوانا"
-            role="region"
+            role="dialog"
+            aria-modal="true"
           >
+            {/* Mobile Sheet Grabber Handle */}
+            <div className="sm:hidden flex justify-center pt-2 pb-1 bg-[var(--color-surface-warm)] shrink-0">
+              <span className="w-10 h-1 rounded-full bg-[var(--color-border)]" aria-hidden="true" />
+            </div>
             <StudyAssistantChat
               contextType="lesson"
               lessonId={lesson.id}
@@ -1905,11 +2282,12 @@ function LessonViewer({
               onClose={() => setIsAssistantOpen(false)}
               pendingActions={pendingAssistantActions}
               onActionHandled={handleActionHandled}
-              className="h-full border-0 rounded-none shadow-none bg-transparent"
+              className="flex-1 min-h-0 h-full border-0 rounded-none shadow-none bg-transparent"
               compact
             />
           </aside>
-        </>
+        </div>,
+        document.body,
       )}
     </div>
     </article>

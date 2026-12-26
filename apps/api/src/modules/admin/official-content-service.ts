@@ -67,6 +67,7 @@ import {
   userEntitlements,
   documents,
   auditLogs,
+  protectedPackLicenses,
 } from "@avana/database/schema";
 import { eq, and, or, isNull, isNotNull, inArray, gt, sql } from "drizzle-orm";
 
@@ -2667,10 +2668,17 @@ export class OfficialContentService {
               )
               .limit(1);
 
+            const protectedPackLicenseReferences = await tx
+              .select({ id: protectedPackLicenses.id })
+              .from(protectedPackLicenses)
+              .where(eq(protectedPackLicenses.documentId, docId))
+              .limit(1);
+
             if (
               otherCourseGens.length === 0 &&
               otherCourseDocs.length === 0 &&
-              packReferences.length === 0
+              packReferences.length === 0 &&
+              protectedPackLicenseReferences.length === 0
             ) {
               docsToDeleteIds.push(docId);
             }

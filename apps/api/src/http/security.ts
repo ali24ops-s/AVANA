@@ -46,9 +46,18 @@ const securityPluginImpl: FastifyPluginAsync<SecurityPluginOptions> = async (
       "X-CSRF-Token",
       "X-Device-Type",
       "x-device-type",
+      "X-Idempotency-Key",
+      "x-idempotency-key",
       "If-None-Match",
     ],
-    exposedHeaders: ["X-Request-Id", "ETag", "X-Entity-Version"],
+    exposedHeaders: [
+      "X-Request-Id",
+      "ETag",
+      "X-Entity-Version",
+      "Content-Disposition",
+      "X-Avana-Pack-Sections",
+      "X-Avana-Pack-Id",
+    ],
   });
 
   // 3. Rate limiting (global for general API endpoints)

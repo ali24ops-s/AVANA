@@ -29,6 +29,27 @@ import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 
+const JPEG_MAGIC = Buffer.from([0xff, 0xd8, 0xff, 0xe0, 0x00, 0x10, 0x4a, 0x46, 0x49, 0x46, 0x00, 0x01]);
+const PNG_MAGIC = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00, 0x00, 0x00, 0x0d]);
+const WEBP_MAGIC = Buffer.concat([
+  Buffer.from("RIFF", "ascii"),
+  Buffer.from([0x10, 0x00, 0x00, 0x00]),
+  Buffer.from("WEBP", "ascii"),
+  Buffer.from("VP8 ", "ascii"),
+]);
+
+function makeJpeg(label: string): Buffer {
+  return Buffer.concat([JPEG_MAGIC, Buffer.from(label)]);
+}
+
+function makePng(label: string): Buffer {
+  return Buffer.concat([PNG_MAGIC, Buffer.from(label)]);
+}
+
+function makeWebp(label: string): Buffer {
+  return Buffer.concat([WEBP_MAGIC, Buffer.from(label)]);
+}
+
 function makeTestConfig() {
   process.env.NODE_ENV = "test";
   process.env.AVANA_API_PORT = "0";
@@ -174,7 +195,7 @@ describe("Card-to-Card Payment Receipt Upload & Streaming Suite", () => {
       const app = await buildTestApp();
       const { token } = await registerAndLogin(app, "payer1@avana.ir");
 
-      const imageBytes = Buffer.from("dummy-jpg-data-12345");
+      const imageBytes = makeJpeg("dummy-jpg-data-12345");
       const { body, contentType } = buildMultipartBody({
         filename: "my_bank_receipt.jpg",
         contentType: "image/jpeg",
@@ -195,7 +216,7 @@ describe("Card-to-Card Payment Receipt Upload & Streaming Suite", () => {
       const data = JSON.parse(res.payload);
       expect(data.receipt_url).toBeDefined();
       expect(data.storage_key).toBeDefined();
-      expect(data.storage_key).toMatch(/^receipts\/[0-9a-f-]+\.jpg$/);
+      expect(data.storage_key).toMatch(/^receipts\/[0-9a-f-]+\/[0-9a-f-]+\.jpg$/);
       // User's original file name is never leaked in storageKey
       expect(data.storage_key).not.toContain("my_bank_receipt");
 
@@ -203,7 +224,7 @@ describe("Card-to-Card Payment Receipt Upload & Streaming Suite", () => {
       const exists = await storageProvider.exists(data.storage_key);
       expect(exists).toBe(true);
       const readBytes = await storageProvider.read(data.storage_key);
-      expect(readBytes.toString()).toBe("dummy-jpg-data-12345");
+      expect(readBytes.equals(imageBytes)).toBe(true);
     });
 
     it("supports PNG and WebP formats", async () => {
@@ -214,7 +235,7 @@ describe("Card-to-Card Payment Receipt Upload & Streaming Suite", () => {
       const pngBody = buildMultipartBody({
         filename: "receipt.png",
         contentType: "image/png",
-        data: Buffer.from("dummy-png-bytes"),
+        data: makePng("dummy-png-bytes"),
       });
 
       const pngRes = await app.inject({
@@ -235,7 +256,7 @@ describe("Card-to-Card Payment Receipt Upload & Streaming Suite", () => {
       const webpBody = buildMultipartBody({
         filename: "receipt.webp",
         contentType: "image/webp",
-        data: Buffer.from("dummy-webp-bytes"),
+        data: makeWebp("dummy-webp-bytes"),
       });
 
       const webpRes = await app.inject({
@@ -251,6 +272,45 @@ describe("Card-to-Card Payment Receipt Upload & Streaming Suite", () => {
       expect(webpRes.statusCode).toBe(201);
       const webpData = JSON.parse(webpRes.payload);
       expect(webpData.storage_key).toMatch(/\.webp$/);
+    });
+
+    it("rejects spoofed MIME type and corrupt/non-image bytes", async () => {
+      const app = await buildTestApp();
+      const { token } = await registerAndLogin(app, "spoofed@avana.ir");
+
+      // PNG magic bytes declared as image/jpeg
+      const spoofedBody = buildMultipartBody({
+        filename: "spoofed.jpg",
+        contentType: "image/jpeg",
+        data: makePng("actually-a-png"),
+      });
+      const spoofedRes = await app.inject({
+        method: "POST",
+        url: "/v1/commerce/payments/receipt",
+        headers: {
+          "content-type": spoofedBody.contentType,
+          cookie: `avana_session=${token}`,
+        },
+        payload: spoofedBody.body,
+      });
+      expect(spoofedRes.statusCode).toBe(400);
+
+      // Corrupt / arbitrary text bytes declared as image/jpeg
+      const corruptBody = buildMultipartBody({
+        filename: "corrupt.jpg",
+        contentType: "image/jpeg",
+        data: Buffer.from("not-a-real-image-content"),
+      });
+      const corruptRes = await app.inject({
+        method: "POST",
+        url: "/v1/commerce/payments/receipt",
+        headers: {
+          "content-type": corruptBody.contentType,
+          cookie: `avana_session=${token}`,
+        },
+        payload: corruptBody.body,
+      });
+      expect(corruptRes.statusCode).toBe(400);
     });
 
     it("rejects invalid MIME types (e.g. PDF or text)", async () => {
@@ -310,7 +370,7 @@ describe("Card-to-Card Payment Receipt Upload & Streaming Suite", () => {
       const { token } = await registerAndLogin(app, "payer5@avana.ir");
 
       // 1. Upload receipt
-      const imageBytes = Buffer.from("actual-receipt-content");
+      const imageBytes = makeJpeg("actual-receipt-content");
       const { body, contentType } = buildMultipartBody({
         filename: "receipt.jpg",
         contentType: "image/jpeg",
@@ -424,7 +484,7 @@ describe("Card-to-Card Payment Receipt Upload & Streaming Suite", () => {
       const { token } = await registerAndLogin(app, "owner@avana.ir");
 
       // Upload receipt
-      const imageBytes = Buffer.from("super-secret-receipt-image");
+      const imageBytes = makePng("super-secret-receipt-image");
       const { body, contentType } = buildMultipartBody({
         filename: "receipt.png",
         contentType: "image/png",
@@ -475,7 +535,7 @@ describe("Card-to-Card Payment Receipt Upload & Streaming Suite", () => {
       expect(streamRes.statusCode).toBe(200);
       expect(streamRes.headers["content-type"]).toBe("image/png");
       expect(streamRes.headers["content-disposition"]).toContain("inline");
-      expect(streamRes.rawPayload.toString()).toBe("super-secret-receipt-image");
+      expect(streamRes.rawPayload.equals(imageBytes)).toBe(true);
     });
 
     it("allows platform_admin to view any user's receipt image", async () => {
@@ -484,7 +544,7 @@ describe("Card-to-Card Payment Receipt Upload & Streaming Suite", () => {
       const { token: adminToken } = await registerAndLogin(app, "admin@avana.ir", "platform_admin");
 
       // User uploads and creates payment
-      const imageBytes = Buffer.from("admin-viewable-receipt");
+      const imageBytes = makeJpeg("admin-viewable-receipt");
       const { body, contentType } = buildMultipartBody({
         filename: "receipt.jpg",
         contentType: "image/jpeg",
@@ -530,7 +590,7 @@ describe("Card-to-Card Payment Receipt Upload & Streaming Suite", () => {
       });
 
       expect(adminRes.statusCode).toBe(200);
-      expect(adminRes.rawPayload.toString()).toBe("admin-viewable-receipt");
+      expect(adminRes.rawPayload.equals(imageBytes)).toBe(true);
     });
 
     it("forbids another regular user from viewing someone else's payment receipt", async () => {
@@ -539,7 +599,7 @@ describe("Card-to-Card Payment Receipt Upload & Streaming Suite", () => {
       const { token: user2Token } = await registerAndLogin(app, "attacker@avana.ir");
 
       // User1 uploads receipt and creates payment
-      const imageBytes = Buffer.from("victim-sensitive-data");
+      const imageBytes = makeJpeg("victim-sensitive-data");
       const { body, contentType } = buildMultipartBody({
         filename: "receipt.jpg",
         contentType: "image/jpeg",
@@ -598,6 +658,111 @@ describe("Card-to-Card Payment Receipt Upload & Streaming Suite", () => {
       });
 
       expect(res.statusCode).toBe(400);
+    });
+
+    it("preserves legacy receipt access for payment owner and admin while blocking other users", async () => {
+      const app = await buildTestApp();
+      const { token: ownerToken, email: ownerEmail } = await registerAndLogin(app, "legacy-owner@avana.ir");
+      const { token: otherToken } = await registerAndLogin(app, "legacy-other@avana.ir");
+      const { token: adminToken } = await registerAndLogin(app, "legacy-admin@avana.ir", "platform_admin");
+
+      const ownerUser = await userStore.findByEmail(ownerEmail);
+      const legacyKey = "receipts/11111111-2222-4333-8444-555555555555.jpg";
+      const legacyUrl = `/v1/commerce/receipts/${encodeURIComponent(legacyKey)}`;
+      const legacyBytes = makeJpeg("legacy-receipt-bytes");
+
+      await storageProvider.save({
+        storageKey: legacyKey,
+        data: legacyBytes,
+        mimeType: "image/jpeg",
+      });
+
+      const productsRes = await app.inject({ method: "GET", url: "/v1/commerce/products" });
+      const subPlan = JSON.parse(productsRes.payload).items[0];
+      const now = new Date().toISOString();
+
+      await commerceStore.createOrder({
+        id: "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa" as import("@avana/domain").OrderId,
+        userId: ownerUser!.id,
+        productId: subPlan.id,
+        orderNumber: "C2C-LEGACY-1",
+        amount: subPlan.price,
+        currency: "toman",
+        status: "pending",
+        metadata: {},
+        createdAt: now,
+        updatedAt: now,
+      });
+
+      await commerceStore.createPayment({
+        id: "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb" as import("@avana/domain").PaymentId,
+        orderId: "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa" as import("@avana/domain").OrderId,
+        userId: ownerUser!.id,
+        amount: subPlan.price,
+        currency: "toman",
+        gateway: "card_to_card",
+        authority: null,
+        transactionId: "TRK-LEGACY-1",
+        status: "pending_admin_review",
+        idempotencyKey: "pay_c2c_TRK-LEGACY-1",
+        rawCallbackMetadata: null,
+        paidAt: now,
+        trackingNumber: "TRK-LEGACY-1",
+        sourceCardLast4: "9999",
+        receiptUrl: legacyUrl,
+        createdAt: now,
+        updatedAt: now,
+      });
+
+      const ownerGet = await app.inject({
+        method: "GET",
+        url: legacyUrl,
+        headers: { cookie: `avana_session=${ownerToken}` },
+      });
+      expect(ownerGet.statusCode).toBe(200);
+      expect(ownerGet.rawPayload.equals(legacyBytes)).toBe(true);
+
+      const adminGet = await app.inject({
+        method: "GET",
+        url: legacyUrl,
+        headers: { cookie: `avana_session=${adminToken}` },
+      });
+      expect(adminGet.statusCode).toBe(200);
+
+      const otherGet = await app.inject({
+        method: "GET",
+        url: legacyUrl,
+        headers: { cookie: `avana_session=${otherToken}` },
+      });
+      expect(otherGet.statusCode).toBe(403);
+    });
+
+    it("blocks non-admin access to unattached legacy receipt while allowing admin", async () => {
+      const app = await buildTestApp();
+      const { token: userToken } = await registerAndLogin(app, "legacy-user@avana.ir");
+      const { token: adminToken } = await registerAndLogin(app, "legacy-admin2@avana.ir", "platform_admin");
+
+      const legacyOrphanKey = "receipts/66666666-7777-4888-9999-000000000000.png";
+      const legacyOrphanUrl = `/v1/commerce/receipts/${encodeURIComponent(legacyOrphanKey)}`;
+      await storageProvider.save({
+        storageKey: legacyOrphanKey,
+        data: makePng("orphan-legacy"),
+        mimeType: "image/png",
+      });
+
+      const userGet = await app.inject({
+        method: "GET",
+        url: legacyOrphanUrl,
+        headers: { cookie: `avana_session=${userToken}` },
+      });
+      expect(userGet.statusCode).toBe(403);
+
+      const adminGet = await app.inject({
+        method: "GET",
+        url: legacyOrphanUrl,
+        headers: { cookie: `avana_session=${adminToken}` },
+      });
+      expect(adminGet.statusCode).toBe(200);
     });
   });
 });

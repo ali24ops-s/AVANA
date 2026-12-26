@@ -159,7 +159,7 @@ export function ForgotPasswordPage() {
                     autoComplete="email"
                     disabled={isSubmitting || cooldown > 0}
                     dir="ltr"
-                    className="w-full ps-10 pe-3.5 py-2.5 rounded-input border border-[var(--color-border)] bg-[var(--color-surface)] text-[var(--color-text)] placeholder:text-[var(--color-text-muted)] focus:outline-none focus:ring-2 focus:ring-primary focus:border-primary text-start font-mono text-xs sm:text-sm disabled:opacity-50 transition-all"
+                    className="w-full ps-10 pe-3.5 min-h-[46px] sm:min-h-0 py-2.5 rounded-input border border-[var(--color-border)] bg-[var(--color-surface)] text-[var(--color-text)] placeholder:text-[var(--color-text-muted)] focus:outline-none focus:ring-2 focus:ring-primary focus:border-primary text-start font-mono text-base sm:text-sm disabled:opacity-50 transition-all"
                   />
                 </div>
               </div>

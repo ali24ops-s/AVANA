@@ -59,6 +59,15 @@ import type { WalletService } from "../wallet/wallet-service.js";
 import type { SubscriptionCreditBonusesConfig } from "@avana/domain";
 import type { PromotionService } from "./promotion-service.js";
 import { PaymentExtractionRateLimiter } from "./payment-rate-limiter.js";
+import {
+  MAX_PAYMENT_TEXT_LENGTH,
+  MAX_RECEIPT_FILE_SIZE_BYTES,
+  buildReceiptUrl,
+  detectReceiptFormatFromMagicBytes,
+  getAllowedReceiptExtension,
+  getCanonicalReceiptMime,
+  parseReceiptStorageKey,
+} from "./receipt-security.js";
 
 export interface CommerceRouteOptions {
   sessionService: AuthMiddlewareDeps["sessionService"];
@@ -822,10 +831,10 @@ export const commerceRoutes: FastifyPluginAsync<CommerceRouteOptions> = async (
         );
       }
 
-      if (rawText.length > 3000) {
+      if (rawText.length > MAX_PAYMENT_TEXT_LENGTH) {
         throw new DomainError(
           "bad_request",
-          "متن فیش بانکی بیش از حد مجاز (حداکثر ۳۰۰۰ کاراکتر) طولانی است.",
+          `متن فیش بانکی بیش از حد مجاز (حداکثر ${MAX_PAYMENT_TEXT_LENGTH} کاراکتر) طولانی است.`,
         );
       }
 
@@ -885,6 +894,77 @@ export const commerceRoutes: FastifyPluginAsync<CommerceRouteOptions> = async (
       });
 
       return reply.send(extractionResult);
+    },
+  );
+
+  // -------------------------------------------------------------------------
+  // POST /v1/commerce/orders/complete-free — Complete 100%-discounted order
+  // -------------------------------------------------------------------------
+  app.post(
+    "/v1/commerce/orders/complete-free",
+    { preHandler: [requireAuth] },
+    async (request, reply) => {
+      const actor = getActor(request);
+      const body = (request.body ?? {}) as {
+        product_id?: string;
+        productId?: string;
+        coupon_code?: string;
+        couponCode?: string;
+        idempotency_key?: string;
+        idempotencyKey?: string;
+        analytics?: unknown;
+      };
+
+      const rawProductId = body.product_id ?? body.productId;
+      if (!rawProductId) {
+        throw new DomainError(
+          "bad_request",
+          "شناسه محصول (product_id) الزامی است.",
+        );
+      }
+
+      let productId: import("@avana/domain").ProductId;
+      if (isProductId(rawProductId)) {
+        productId = rawProductId as import("@avana/domain").ProductId;
+      } else {
+        const prodByCode = await commerceStore.findProductByCode(rawProductId);
+        if (!prodByCode) {
+          throw new DomainError("not_found", "محصول مورد نظر یافت نشد.");
+        }
+        productId = prodByCode.id;
+      }
+
+      const couponCode = (body.coupon_code ?? body.couponCode ?? "").trim();
+      if (!couponCode) {
+        throw new DomainError(
+          "bad_request",
+          "کد تخفیف ۱۰۰ درصدی معتبر برای تکمیل سفارش رایگان الزامی است.",
+        );
+      }
+
+      const headerIdempotencyKey = request.headers["idempotency-key"];
+      const idempotencyKey =
+        body.idempotency_key ??
+        body.idempotencyKey ??
+        (typeof headerIdempotencyKey === "string"
+          ? headerIdempotencyKey
+          : undefined);
+
+      const analytics = sanitizeAnalyticsInput(body.analytics);
+
+      const result = await commerceService.completeFreeOrder(
+        actor,
+        {
+          productId,
+          couponCode,
+          idempotencyKey,
+          analytics: analytics ?? undefined,
+        },
+        request.id,
+      );
+
+      reply.code(201);
+      return result;
     },
   );
 
@@ -977,6 +1057,17 @@ export const commerceRoutes: FastifyPluginAsync<CommerceRouteOptions> = async (
       const payerName = body.payer_name ?? body.payerName;
       const receiptUrl = body.receipt_url ?? body.receiptUrl;
       const rawPaymentText = body.raw_payment_text ?? body.rawPaymentText;
+      if (rawPaymentText !== undefined && rawPaymentText !== null) {
+        if (typeof rawPaymentText !== "string") {
+          throw new DomainError("bad_request", "متن فیش بانکی نامعتبر است.");
+        }
+        if (rawPaymentText.trim().length > MAX_PAYMENT_TEXT_LENGTH) {
+          throw new DomainError(
+            "bad_request",
+            `متن فیش بانکی بیش از حد مجاز (حداکثر ${MAX_PAYMENT_TEXT_LENGTH} کاراکتر) طولانی است.`,
+          );
+        }
+      }
       const extractionMethod = body.extraction_method ?? body.extractionMethod;
       const couponCode = body.coupon_code ?? body.couponCode;
       const analytics = sanitizeAnalyticsInput(body.analytics);
@@ -984,17 +1075,25 @@ export const commerceRoutes: FastifyPluginAsync<CommerceRouteOptions> = async (
       if (!amount) {
         throw new DomainError("bad_request", "مبلغ واریزی (amount) الزامی است.");
       }
-      if (!trackingNumber) {
-        throw new DomainError(
-          "bad_request",
-          "شماره پیگیری (tracking_number) الزامی است.",
-        );
-      }
-      if (!sourceCardLast4) {
-        throw new DomainError(
-          "bad_request",
-          "۴ رقم آخر کارت مبدأ (source_card_last4) الزامی است.",
-        );
+      const hasRawPaymentText = Boolean(
+        typeof rawPaymentText === "string" && rawPaymentText.trim().length > 0,
+      );
+      const hasReceiptUrl = Boolean(
+        typeof receiptUrl === "string" && receiptUrl.trim().length > 0,
+      );
+      if (!hasRawPaymentText && !hasReceiptUrl) {
+        if (!trackingNumber) {
+          throw new DomainError(
+            "bad_request",
+            "لطفاً متن پیامک/رسید بانکی را وارد کنید یا تصویر فیش واریزی را بارگذاری نمایید.",
+          );
+        }
+        if (!sourceCardLast4) {
+          throw new DomainError(
+            "bad_request",
+            "۴ رقم آخر کارت مبدأ (source_card_last4) الزامی است.",
+          );
+        }
       }
 
       const result = await commerceService.submitCardToCardPayment(
@@ -1064,7 +1163,7 @@ export const commerceRoutes: FastifyPluginAsync<CommerceRouteOptions> = async (
     "/v1/commerce/payments/receipt",
     { preHandler: [requireAuth] },
     async (request, reply) => {
-      getActor(request);
+      const actor = getActor(request);
       if (!storageProvider) {
         throw new DomainError(
           "service_unavailable",
@@ -1074,7 +1173,7 @@ export const commerceRoutes: FastifyPluginAsync<CommerceRouteOptions> = async (
 
       const file = await request.file({
         limits: {
-          fileSize: 5 * 1024 * 1024, // 5MB limit
+          fileSize: MAX_RECEIPT_FILE_SIZE_BYTES,
           files: 1,
         },
       });
@@ -1087,15 +1186,8 @@ export const commerceRoutes: FastifyPluginAsync<CommerceRouteOptions> = async (
       }
 
       const rawMime = (file.mimetype || "").toLowerCase();
-      const ALLOWED_MIME_MAP: Record<string, string> = {
-        "image/jpeg": "jpg",
-        "image/jpg": "jpg",
-        "image/png": "png",
-        "image/webp": "webp",
-      };
-
-      const ext = ALLOWED_MIME_MAP[rawMime];
-      if (!ext) {
+      const declaredExt = getAllowedReceiptExtension(rawMime);
+      if (!declaredExt) {
         throw new DomainError(
           "bad_request",
           "فرمت فایل نامعتبر است. فقط فرمت‌های تصویری JPG، PNG و WebP مجاز هستند.",
@@ -1103,7 +1195,7 @@ export const commerceRoutes: FastifyPluginAsync<CommerceRouteOptions> = async (
       }
 
       const data = await file.toBuffer();
-      if (data.length > 5 * 1024 * 1024) {
+      if (data.length > MAX_RECEIPT_FILE_SIZE_BYTES) {
         throw new DomainError(
           "bad_request",
           "حجم تصویر فیش واریزی بیش از حد مجاز است (حداکثر ۵ مگابایت).",
@@ -1117,16 +1209,25 @@ export const commerceRoutes: FastifyPluginAsync<CommerceRouteOptions> = async (
         );
       }
 
-      // Safe isolated key: receipts/<random-uuid>.<ext> (never trust client filename)
-      const storageKey = `receipts/${randomUUID()}.${ext}`;
+      // Verify real file signature (Magic Bytes) rather than trusting browser MIME type
+      const detectedExt = detectReceiptFormatFromMagicBytes(data);
+      if (!detectedExt || detectedExt !== declaredExt) {
+        throw new DomainError(
+          "bad_request",
+          "محتوای فایل با فرمت تصویری اعلام‌شده مطابقت ندارد یا فایل خراب است.",
+        );
+      }
+
+      // Safe owner-scoped isolated key: receipts/<userId>/<random-uuid>.<ext>
+      const storageKey = `receipts/${actor.userId.toLowerCase()}/${randomUUID()}.${detectedExt}`;
 
       await storageProvider.save({
         storageKey,
         data,
-        mimeType: rawMime === "image/jpg" ? "image/jpeg" : rawMime,
+        mimeType: getCanonicalReceiptMime(detectedExt),
       });
 
-      const receiptUrl = `/v1/commerce/receipts/${encodeURIComponent(storageKey)}`;
+      const receiptUrl = buildReceiptUrl(storageKey);
 
       reply.code(201);
       return {
@@ -1156,19 +1257,43 @@ export const commerceRoutes: FastifyPluginAsync<CommerceRouteOptions> = async (
         throw new DomainError("bad_request", "شناسه یا مسیر تصویر الزامی است.");
       }
 
-      const storageKey = decodeURIComponent(rawKey);
+      let decodedKey: string;
+      try {
+        decodedKey = decodeURIComponent(rawKey);
+      } catch {
+        throw new DomainError("bad_request", "مسیر فایل نامعتبر است.");
+      }
 
-      // Path traversal security check
-      if (!storageKey.startsWith("receipts/") || storageKey.includes("..")) {
+      // Reject double-encoding and validate strictly against owner-scoped or legacy UUID patterns
+      if (decodedKey.includes("%")) {
+        throw new DomainError("bad_request", "مسیر فایل نامعتبر است.");
+      }
+
+      const parsedKey = parseReceiptStorageKey(decodedKey);
+      if (!parsedKey) {
         throw new DomainError("bad_request", "مسیر فایل نامعتبر است.");
       }
 
       // Access Authorization Check:
-      // Platform Admins have full access.
-      // Regular users are only allowed if they are viewing their own payment's receipt.
+      // - Platform Admins have full access to attached and unattached receipts.
+      // - Attached receipts: only the payment owner is allowed.
+      // - Unattached receipts: only the uploader encoded in the owner-scoped key is allowed.
+      //   Legacy unattached keys without owner info are restricted to platform_admin.
       if (actor.role !== "platform_admin") {
-        const associatedPayment = await commerceStore.findPaymentByReceiptUrl(storageKey);
-        if (associatedPayment && associatedPayment.userId !== actor.userId) {
+        const associatedPayment = await commerceStore.findPaymentByReceiptUrl(
+          parsedKey.storageKey,
+        );
+        if (associatedPayment) {
+          if (associatedPayment.userId !== actor.userId) {
+            throw new DomainError(
+              "forbidden",
+              "شما اجازه دسترسی به این تصویر فیش پرداخت را ندارید.",
+            );
+          }
+        } else if (
+          !parsedKey.ownerUserId ||
+          parsedKey.ownerUserId !== actor.userId.toLowerCase()
+        ) {
           throw new DomainError(
             "forbidden",
             "شما اجازه دسترسی به این تصویر فیش پرداخت را ندارید.",
@@ -1176,24 +1301,17 @@ export const commerceRoutes: FastifyPluginAsync<CommerceRouteOptions> = async (
         }
       }
 
-      const exists = await storageProvider.exists(storageKey);
+      const exists = await storageProvider.exists(parsedKey.storageKey);
       if (!exists) {
         throw new DomainError("not_found", "تصویر فیش پرداخت یافت نشد.");
       }
 
-      const ext = storageKey.split(".").pop()?.toLowerCase();
-      const mimeType =
-        ext === "png"
-          ? "image/png"
-          : ext === "webp"
-          ? "image/webp"
-          : "image/jpeg";
-
-      const data = await storageProvider.read(storageKey);
+      const mimeType = getCanonicalReceiptMime(parsedKey.ext);
+      const data = await storageProvider.read(parsedKey.storageKey);
 
       reply
         .header("Content-Type", mimeType)
-        .header("Content-Disposition", `inline; filename="receipt.${ext}"`)
+        .header("Content-Disposition", `inline; filename="receipt.${parsedKey.ext}"`)
         .header("Content-Length", data.length)
         .header("Cache-Control", "private, max-age=3600");
 

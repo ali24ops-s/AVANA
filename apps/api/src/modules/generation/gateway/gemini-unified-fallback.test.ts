@@ -418,6 +418,7 @@ describe("Unified Gemini Model Fallback", () => {
     });
 
     await expect(gateway.transcribeAudio(makeAudioReq())).rejects.toThrow(DomainError);
-    expect(callCount).toBe(3);
+    // 3 bounded attempts per model across Hydrogen -> 3.8-flash -> 3.5-flash-lite = 9 total
+    expect(callCount).toBe(9);
   });
 });

@@ -121,6 +121,9 @@ export interface CourseStore {
     systemOrganizationId?: OrganizationId,
   ): Promise<CourseRecord[]>;
 
+  /** List all raw enrolled course IDs for a user (including hidden/unpublished/deleted courses). */
+  listUserCourseIds?(userId: UserId): Promise<CourseId[]>;
+
   /** Add a course to a user's enrolled courses. Idempotent. */
   addUserCourse(
     userId: UserId,

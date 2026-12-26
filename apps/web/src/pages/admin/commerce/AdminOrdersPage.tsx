@@ -94,7 +94,7 @@ export function AdminOrdersPage() {
             placeholder="جستجو با شماره سفارش، ایمیل یا نام محصول..."
             value={search}
             onChange={(e) => setSearch(e.target.value)}
-            className="w-full bg-[var(--color-surface-warm)] border border-[var(--color-border)] rounded-xl ps-10 pe-4 py-2.5 text-sm text-[var(--color-text)] placeholder:text-[var(--color-text-muted)] focus:outline-none focus:border-[var(--color-primary-default)]"
+            className="w-full min-h-[44px] sm:min-h-0 bg-[var(--color-surface-warm)] border border-[var(--color-border)] rounded-xl ps-10 pe-4 py-2.5 text-base sm:text-sm text-[var(--color-text)] placeholder:text-[var(--color-text-muted)] focus:outline-none focus:border-[var(--color-primary-default)]"
           />
           <Search className="w-4 h-4 text-[var(--color-text-muted)] absolute start-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
         </form>
@@ -108,7 +108,7 @@ export function AdminOrdersPage() {
                 setStatusFilter(e.target.value);
                 setPage(1);
               }}
-              className="bg-[var(--color-surface-warm)] border border-[var(--color-border)] rounded-xl ps-3 pe-8 py-2 text-sm text-[var(--color-text)] focus:outline-none focus:border-[var(--color-primary-default)] cursor-pointer"
+              className="min-h-[44px] sm:min-h-0 bg-[var(--color-surface-warm)] border border-[var(--color-border)] rounded-xl ps-3 pe-8 py-2 text-base sm:text-sm text-[var(--color-text)] focus:outline-none focus:border-[var(--color-primary-default)] cursor-pointer"
             >
               <option value="all">همه وضعیت‌ها</option>
               <option value="paid">پرداخت شده (Paid)</option>

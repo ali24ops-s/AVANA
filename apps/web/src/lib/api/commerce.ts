@@ -133,8 +133,8 @@ export type CardToCardInfoResponse = {
 export type CardToCardPaymentRequest = {
   product_id: string;
   amount: number;
-  tracking_number: string;
-  source_card_last4: string;
+  tracking_number?: string;
+  source_card_last4?: string;
   payment_date?: string;
   payment_time?: string;
   payer_name?: string;
@@ -330,6 +330,17 @@ export function createCommerceApi(client: ApiClient) {
     ): Promise<CardToCardSubmissionResponse> {
       return client.post<CardToCardSubmissionResponse>(
         "/v1/commerce/payments/card-to-card",
+        data,
+      );
+    },
+
+    async completeFreeOrder(data: {
+      product_id: string;
+      coupon_code: string;
+      analytics?: Record<string, unknown>;
+    }): Promise<CardToCardSubmissionResponse> {
+      return client.post<CardToCardSubmissionResponse>(
+        "/v1/commerce/orders/complete-free",
         data,
       );
     },

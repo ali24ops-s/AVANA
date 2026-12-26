@@ -181,7 +181,7 @@ export function UserSubscriptionPage(props: UserSubscriptionPageProps = {}) {
 
   return (
     <div
-      className="max-w-5xl mx-auto px-4 sm:px-6 lg:px-8 py-8 space-y-8"
+      className="max-w-5xl mx-auto px-4 sm:px-6 lg:px-8 py-5 space-y-5"
       dir="rtl"
     >
       {/* 1. Header Banner */}
@@ -210,243 +210,132 @@ export function UserSubscriptionPage(props: UserSubscriptionPageProps = {}) {
         }
       />
 
-      {/* 2. Top Summary Cards Grid */}
-      <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
-        {/* Card 1: Subscription Summary */}
-        <div className="p-5 rounded-3xl bg-[var(--color-surface)] border border-[var(--color-border)] shadow-xs flex flex-col justify-between space-y-4">
-          <div className="space-y-2">
-            <div className="flex items-center justify-between">
-              <span className="text-xs font-semibold text-[var(--color-text-muted)] flex items-center gap-1.5">
-                <Crown className="w-4 h-4 text-amber-500" />
-                <span>وضعیت اشتراک</span>
-              </span>
-              {!isSubLoading && (
-                <span
-                  className={`px-2.5 py-0.5 rounded-full text-[11px] font-bold ${
-                    isActive
-                      ? statusBadge.className
-                      : isExpired
-                      ? "bg-rose-50 dark:bg-rose-950/40 text-rose-700 dark:text-rose-400 border border-rose-200 dark:border-rose-900"
-                      : "bg-slate-100 dark:bg-slate-800 text-[var(--color-text-muted)] border border-[var(--color-border)]"
-                  }`}
-                >
-                  {isActive
-                    ? statusBadge.label
+      {/* 2. Unified Interactive Summary-Tab Cards (replaces duplicate cards + tab bar) */}
+      <div className="grid grid-cols-1 md:grid-cols-3 gap-3" aria-label="بخش‌های اشتراک و امور مالی">
+        {/* Tab Card 1: Subscription */}
+        <button
+          type="button"
+          aria-pressed={activeTab === "subscription"}
+          onClick={() => handleTabChange("subscription")}
+          className={`p-4 rounded-2xl text-right border transition-all cursor-pointer flex flex-col justify-between gap-2.5 ${
+            activeTab === "subscription"
+              ? "bg-primary/[0.04] border-primary ring-1 ring-primary/30 shadow-xs"
+              : "bg-[var(--color-surface)] border-[var(--color-border)] hover:border-primary/40"
+          }`}
+        >
+          <div className="flex items-center justify-between gap-2 w-full">
+            <span className="text-xs font-bold text-[var(--color-text)] flex items-center gap-1.5">
+              <Crown className="w-4 h-4 text-amber-500 shrink-0" />
+              <span>اشتراک</span>
+            </span>
+            {!isSubLoading && (
+              <span
+                className={`px-2 py-0.5 rounded-full text-[10px] font-bold ${
+                  isActive
+                    ? statusBadge.className
                     : isExpired
-                    ? "منقضی شده"
-                    : "بدون اشتراک"}
-                </span>
+                    ? "bg-rose-50 dark:bg-rose-950/40 text-rose-700 dark:text-rose-400 border border-rose-200 dark:border-rose-900"
+                    : "bg-slate-100 dark:bg-slate-800 text-[var(--color-text-muted)] border border-[var(--color-border)]"
+                }`}
+              >
+                {isActive
+                  ? statusBadge.label
+                  : isExpired
+                  ? "منقضی شده"
+                  : "بدون اشتراک"}
+              </span>
+            )}
+          </div>
+          {isSubLoading ? (
+            <Skeleton width={120} height={18} />
+          ) : (
+            <div className="space-y-0.5">
+              <div className="text-sm font-bold text-[var(--color-text)] truncate">
+                {isActive
+                  ? currentProduct?.title || "اشتراک ویژه آوانا پلاس"
+                  : isExpired
+                  ? "اشتراک منقضی شده"
+                  : "بدون اشتراک فعال"}
+              </div>
+              {isActive && subscription?.expires_at && (
+                <p className="text-[11px] font-semibold text-teal-800 dark:text-teal-200">
+                  تا {formatPersianDate(subscription.expires_at)} ({remainingInfo.text})
+                </p>
               )}
             </div>
-
-            {isSubLoading ? (
-              <div className="space-y-2 py-1">
-                <Skeleton width={140} height={20} />
-                <Skeleton width={180} height={14} />
-              </div>
-            ) : (
-              <div className="space-y-1">
-                <h3 className="text-base font-bold text-[var(--color-text)] truncate">
-                  {isActive
-                    ? currentProduct?.title || "اشتراک ویژه آوانا پلاس"
-                    : isExpired
-                    ? "اشتراک شما منقضی شده است"
-                    : "شما اشتراک فعال ندارید"}
-                </h3>
-                <p className="text-xs text-[var(--color-text-muted)]">
-                  {isActive && subscription?.expires_at ? (
-                    <>
-                      <span>اعتبار تا: {formatPersianDate(subscription.expires_at)}</span>{" "}
-                      <span className="font-semibold text-teal-800 dark:text-teal-200">({remainingInfo.text})</span>
-                    </>
-                  ) : isExpired && subscription?.expires_at ? (
-                    `تاریخ انقضا: ${formatPersianDate(subscription.expires_at)}`
-                  ) : (
-                    "با آوانا پلاس به تمام دوره‌ها و آزمون‌ها دسترسی پیدا کنید"
-                  )}
-                </p>
-              </div>
-            )}
-          </div>
-
-          <div className="pt-2 border-t border-[var(--color-border)] flex items-center justify-between gap-2">
-            <Button
-              type="button"
-              variant={isActive ? "outline" : "primary"}
-              size="sm"
-              onClick={() => setIsPricingModalOpen(true)}
-              leftIcon={
-                <Zap className="w-3.5 h-3.5 text-amber-500 fill-current" />
-              }
-              className="w-full justify-center text-xs"
-            >
-              {isActive ? "تمدید یا ارتقای اشتراک" : "خرید اشتراک آوانا پلاس"}
-            </Button>
-          </div>
-        </div>
-
-        {/* Card 2: Wallet Summary */}
-        <div className="p-5 rounded-3xl bg-[var(--color-surface)] border border-[var(--color-border)] shadow-xs flex flex-col justify-between space-y-4">
-          <div className="space-y-2">
-            <div className="flex items-center justify-between">
-              <span className="text-xs font-semibold text-[var(--color-text-muted)] flex items-center gap-1.5">
-                <Wallet className="w-4 h-4 text-primary" />
-                <span>موجودی کیف پول</span>
-              </span>
-              <span className="text-[11px] font-semibold text-[var(--color-text-muted)]">
-                اعتبار هوشمند
-              </span>
-            </div>
-
-            {isWalletLoading ? (
-              <div className="space-y-2 py-1">
-                <Skeleton width={120} height={24} />
-                <Skeleton width={160} height={14} />
-              </div>
-            ) : (
-              <div className="space-y-1">
-                <div className="flex items-baseline gap-2">
-                  <span className="text-2xl font-extrabold text-[var(--color-text)] font-mono">
-                    {walletBalance.toLocaleString("fa-IR")}
-                  </span>
-                  <span className="text-xs font-bold text-primary">تومان</span>
-                </div>
-              </div>
-            )}
-          </div>
-
-          <div className="pt-2 border-t border-[var(--color-border)] flex items-center justify-between gap-2">
-            <Button
-              type="button"
-              variant="outline"
-              size="sm"
-              onClick={() => {
-                handleTabChange("wallet");
-                setIsWalletTopupOpen(true);
-              }}
-              leftIcon={<Wallet className="w-3.5 h-3.5 text-primary" />}
-              className="w-full justify-center text-xs"
-            >
-              شارژ و افزایش موجودی
-            </Button>
-          </div>
-        </div>
-
-        {/* Card 3: Purchases & Invoices Summary */}
-        <div className="p-5 rounded-3xl bg-[var(--color-surface)] border border-[var(--color-border)] shadow-xs flex flex-col justify-between space-y-4">
-          <div className="space-y-2">
-            <div className="flex items-center justify-between">
-              <span className="text-xs font-semibold text-[var(--color-text-muted)] flex items-center gap-1.5">
-                <Receipt className="w-4 h-4 text-primary" />
-                <span>فاکتورها و خریدها</span>
-              </span>
-              <span className="text-[11px] font-semibold text-[var(--color-text-muted)]">
-                سوابق مالی
-              </span>
-            </div>
-
-            {isOrdersLoading || isEntLoading ? (
-              <div className="space-y-2 py-1">
-                <Skeleton width={130} height={20} />
-                <Skeleton width={170} height={14} />
-              </div>
-            ) : (
-              <div className="space-y-1">
-                <h3 className="text-base font-bold text-[var(--color-text)]">
-                  {orders.length.toLocaleString("fa-IR")} سفارش ثبت‌شده
-                </h3>
-                <p className="text-xs text-[var(--color-text-muted)]">
-                  {totalPermanentCount > 0
-                    ? `${totalPermanentCount.toLocaleString("fa-IR")} دوره و بسته مادام‌العمر فعال`
-                    : "مشاهده تمام فاکتورها و صورت‌حساب‌های پرداخت"}
-                </p>
-              </div>
-            )}
-          </div>
-
-          <div className="pt-2 border-t border-[var(--color-border)] flex items-center justify-between gap-2">
-            <Button
-              type="button"
-              variant="outline"
-              size="sm"
-              onClick={() => handleTabChange("purchases")}
-              leftIcon={<Receipt className="w-3.5 h-3.5 text-primary" />}
-              className="w-full justify-center text-xs"
-            >
-              مشاهده سوابق و فاکتورها
-            </Button>
-          </div>
-        </div>
-      </div>
-
-      {/* 3. Internal Tabs Navigation Bar */}
-      <div className="flex items-center gap-2 border-b border-[var(--color-border)] pb-4 overflow-x-auto no-scrollbar">
-        <button
-          type="button"
-          onClick={() => handleTabChange("subscription")}
-          className={`inline-flex items-center gap-2 px-5 py-2.5 rounded-2xl text-xs sm:text-sm font-bold transition-all shrink-0 cursor-pointer ${
-            activeTab === "subscription"
-              ? "bg-primary text-white shadow-md shadow-primary/20"
-              : "text-[var(--color-text-muted)] hover:text-[var(--color-text)] bg-[var(--color-surface)] hover:bg-[var(--color-surface-warm)] border border-[var(--color-border)]"
-          }`}
-        >
-          <Crown className="w-4 h-4" />
-          <span>اشتراک</span>
-          {isActive && (
-            <span className="w-2 h-2 rounded-full bg-emerald-400 shrink-0" />
           )}
         </button>
 
+        {/* Tab Card 2: Wallet */}
         <button
           type="button"
+          aria-pressed={activeTab === "wallet"}
           onClick={() => handleTabChange("wallet")}
-          className={`inline-flex items-center gap-2 px-5 py-2.5 rounded-2xl text-xs sm:text-sm font-bold transition-all shrink-0 cursor-pointer ${
+          className={`p-4 rounded-2xl text-right border transition-all cursor-pointer flex flex-col justify-between gap-2.5 ${
             activeTab === "wallet"
-              ? "bg-primary text-white shadow-md shadow-primary/20"
-              : "text-[var(--color-text-muted)] hover:text-[var(--color-text)] bg-[var(--color-surface)] hover:bg-[var(--color-surface-warm)] border border-[var(--color-border)]"
+              ? "bg-primary/[0.04] border-primary ring-1 ring-primary/30 shadow-xs"
+              : "bg-[var(--color-surface)] border-[var(--color-border)] hover:border-primary/40"
           }`}
         >
-          <Wallet className="w-4 h-4" />
-          <span>کیف پول</span>
-          {walletBalance > 0 && (
-            <span
-              className={`px-2 py-0.5 rounded-full text-[11px] font-bold ${
-                activeTab === "wallet"
-                  ? "bg-white/20 text-white"
-                  : "bg-teal-500/10 text-primary"
-              }`}
-            >
-              {walletBalance.toLocaleString("fa-IR")}
+          <div className="flex items-center justify-between gap-2 w-full">
+            <span className="text-xs font-bold text-[var(--color-text)] flex items-center gap-1.5">
+              <Wallet className="w-4 h-4 text-primary shrink-0" />
+              <span>کیف پول</span>
             </span>
+            <span className="text-[10px] font-semibold text-[var(--color-text-muted)]">
+              اعتبار هوشمند
+            </span>
+          </div>
+          {isWalletLoading ? (
+            <Skeleton width={100} height={22} />
+          ) : (
+            <div className="flex items-baseline gap-1.5">
+              <span className="text-xl font-extrabold text-[var(--color-text)] font-mono">
+                {walletBalance.toLocaleString("fa-IR")}
+              </span>
+              <span className="text-[11px] font-bold text-primary">تومان</span>
+            </div>
           )}
         </button>
 
+        {/* Tab Card 3: Purchases & Invoices */}
         <button
           type="button"
+          aria-pressed={activeTab === "purchases"}
           onClick={() => handleTabChange("purchases")}
-          className={`inline-flex items-center gap-2 px-5 py-2.5 rounded-2xl text-xs sm:text-sm font-bold transition-all shrink-0 cursor-pointer ${
+          className={`p-4 rounded-2xl text-right border transition-all cursor-pointer flex flex-col justify-between gap-2.5 ${
             activeTab === "purchases"
-              ? "bg-primary text-white shadow-md shadow-primary/20"
-              : "text-[var(--color-text-muted)] hover:text-[var(--color-text)] bg-[var(--color-surface)] hover:bg-[var(--color-surface-warm)] border border-[var(--color-border)]"
+              ? "bg-primary/[0.04] border-primary ring-1 ring-primary/30 shadow-xs"
+              : "bg-[var(--color-surface)] border-[var(--color-border)] hover:border-primary/40"
           }`}
         >
-          <Receipt className="w-4 h-4" />
-          <span>فاکتورها و خریدها</span>
-          {orders.length > 0 && (
-            <span
-              className={`px-2 py-0.5 rounded-full text-[11px] font-bold ${
-                activeTab === "purchases"
-                  ? "bg-white/20 text-white"
-                  : "bg-slate-200 dark:bg-slate-800 text-[var(--color-text-secondary)]"
-              }`}
-            >
-              {orders.length.toLocaleString("fa-IR")}
+          <div className="flex items-center justify-between gap-2 w-full">
+            <span className="text-xs font-bold text-[var(--color-text)] flex items-center gap-1.5">
+              <Receipt className="w-4 h-4 text-primary shrink-0" />
+              <span>فاکتورها و خریدها</span>
             </span>
+            <span className="text-[10px] font-semibold text-[var(--color-text-muted)]">
+              سوابق مالی
+            </span>
+          </div>
+          {isOrdersLoading || isEntLoading ? (
+            <Skeleton width={110} height={18} />
+          ) : (
+            <div className="space-y-0.5">
+              <div className="text-sm font-bold text-[var(--color-text)]">
+                {orders.length.toLocaleString("fa-IR")} سفارش ثبت‌شده
+              </div>
+              {totalPermanentCount > 0 && (
+                <p className="text-[11px] text-[var(--color-text-muted)]">
+                  {totalPermanentCount.toLocaleString("fa-IR")} دوره و بسته فعال
+                </p>
+              )}
+            </div>
           )}
         </button>
       </div>
 
-      {/* 4. Tab Contents */}
+      {/* 3. Tab Contents */}
 
       {/* TAB 1: Subscription */}
       {activeTab === "subscription" && (
