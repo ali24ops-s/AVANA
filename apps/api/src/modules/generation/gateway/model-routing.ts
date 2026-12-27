@@ -40,15 +40,35 @@ export type GeminiRouteKey =
   | "payment_extraction"
   | "default";
 
+export interface GeminiTimeoutFallbackPolicy {
+  maxTotalDurationMs: number;
+  primaryAttemptTimeoutMs: number;
+  fallbackAttemptTimeoutMs: number;
+  maxFastRetriesPerModel: number;
+  fastNetworkErrorThresholdMs: number;
+  maxTotalAttempts: number;
+}
+
+export const LESSON_TIMEOUT_FALLBACK_POLICY: Readonly<GeminiTimeoutFallbackPolicy> = {
+  maxTotalDurationMs: 480_000,
+  primaryAttemptTimeoutMs: 180_000,
+  fallbackAttemptTimeoutMs: 135_000,
+  maxFastRetriesPerModel: 1,
+  fastNetworkErrorThresholdMs: 30_000,
+  maxTotalAttempts: 4,
+};
+
 export interface GeminiModelRoute {
   primaryModel: SupportedGeminiModel;
   fallbackModels: readonly SupportedGeminiModel[];
+  timeoutFallbackPolicy?: Readonly<GeminiTimeoutFallbackPolicy>;
 }
 
 export const GEMINI_MODEL_ROUTING_TABLE: Record<GeminiRouteKey, GeminiModelRoute> = {
   "generation.lesson": {
     primaryModel: GEMINI_MODEL_HYDROGEN_4,
     fallbackModels: [GEMINI_MODEL_FLASH_3_8, GEMINI_MODEL_FLASH_LITE_3_5],
+    timeoutFallbackPolicy: LESSON_TIMEOUT_FALLBACK_POLICY,
   },
   presentation: {
     primaryModel: GEMINI_MODEL_HYDROGEN_4,
@@ -108,6 +128,41 @@ export const GEMINI_MODEL_ROUTING_TABLE: Record<GeminiRouteKey, GeminiModelRoute
   },
 };
 
+function resolveRouteDefinition(routeKeyOrStage?: string): GeminiModelRoute {
+  const normalized = (routeKeyOrStage ?? "default").trim();
+  const direct = GEMINI_MODEL_ROUTING_TABLE[normalized as GeminiRouteKey];
+  if (direct) {
+    return direct;
+  }
+
+  // Map legacy stage names to canonical route keys
+  if (normalized === "lesson") return GEMINI_MODEL_ROUTING_TABLE["generation.lesson"];
+  if (normalized === "flashcard") return GEMINI_MODEL_ROUTING_TABLE["generation.flashcard"];
+  if (normalized === "quiz") return GEMINI_MODEL_ROUTING_TABLE["generation.quiz"];
+  if (normalized === "planning") return GEMINI_MODEL_ROUTING_TABLE["generation.planning"];
+  if (normalized === "review_summary")
+    return GEMINI_MODEL_ROUTING_TABLE["generation.review_summary"];
+  if (normalized === "interactive" || normalized === "assistant")
+    return GEMINI_MODEL_ROUTING_TABLE.assistant;
+  if (normalized === "studio_exam_batch" || normalized === "studio_ai")
+    return GEMINI_MODEL_ROUTING_TABLE.studio_exam;
+  if (normalized === "presentation" || normalized.startsWith("presentation"))
+    return GEMINI_MODEL_ROUTING_TABLE.presentation;
+  if (normalized === "audio_transcription" || normalized === "audio")
+    return GEMINI_MODEL_ROUTING_TABLE.audio_transcription;
+  return GEMINI_MODEL_ROUTING_TABLE.default;
+}
+
+/**
+ * Resolve optional route-scoped bounded timeout/network fallback policy.
+ * Returns undefined for routes without opt-in timeout fallback (preserving existing behavior).
+ */
+export function resolveGeminiTimeoutFallbackPolicy(
+  routeKeyOrStage?: string,
+): Readonly<GeminiTimeoutFallbackPolicy> | undefined {
+  return resolveRouteDefinition(routeKeyOrStage).timeoutFallbackPolicy;
+}
+
 /**
  * Resolve a routeKey or stage name into Primary + Fallback models.
  */
@@ -119,28 +174,7 @@ export function resolveGeminiModelRoute(
     disableFallback?: boolean;
   },
 ): { primaryModel: string; fallbackModels: string[] } {
-  const normalized = (routeKeyOrStage ?? "default").trim();
-  let route: GeminiModelRoute | undefined =
-    GEMINI_MODEL_ROUTING_TABLE[normalized as GeminiRouteKey];
-
-  if (!route) {
-    // Map legacy stage names to canonical route keys
-    if (normalized === "lesson") route = GEMINI_MODEL_ROUTING_TABLE["generation.lesson"];
-    else if (normalized === "flashcard") route = GEMINI_MODEL_ROUTING_TABLE["generation.flashcard"];
-    else if (normalized === "quiz") route = GEMINI_MODEL_ROUTING_TABLE["generation.quiz"];
-    else if (normalized === "planning") route = GEMINI_MODEL_ROUTING_TABLE["generation.planning"];
-    else if (normalized === "review_summary")
-      route = GEMINI_MODEL_ROUTING_TABLE["generation.review_summary"];
-    else if (normalized === "interactive" || normalized === "assistant")
-      route = GEMINI_MODEL_ROUTING_TABLE.assistant;
-    else if (normalized === "studio_exam_batch" || normalized === "studio_ai")
-      route = GEMINI_MODEL_ROUTING_TABLE.studio_exam;
-    else if (normalized === "presentation" || normalized.startsWith("presentation"))
-      route = GEMINI_MODEL_ROUTING_TABLE.presentation;
-    else if (normalized === "audio_transcription" || normalized === "audio")
-      route = GEMINI_MODEL_ROUTING_TABLE.audio_transcription;
-    else route = GEMINI_MODEL_ROUTING_TABLE.default;
-  }
+  const route = resolveRouteDefinition(routeKeyOrStage);
 
   if (options?.overrideModel && options.overrideModel.trim().length > 0) {
     const primaryModel = options.overrideModel.trim();

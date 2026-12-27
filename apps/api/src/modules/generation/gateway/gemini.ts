@@ -33,6 +33,7 @@ import {
 } from "./gemini-rate-limiter.js";
 import {
   resolveGeminiModelRoute,
+  resolveGeminiTimeoutFallbackPolicy,
   normalizeGeminiGenerationConfig,
 } from "./model-routing.js";
 import type { Redis } from "ioredis";
@@ -884,7 +885,7 @@ export class GeminiModelGateway implements ModelGateway {
   private logRequestEvent(params: {
     event: "attempt" | "retry" | "success" | "failover" | "error";
     slotId: string;
-    model?: string;
+    model: string;
     attempt: number;
     maxAttempts: number;
     status?: number;
@@ -1324,6 +1325,20 @@ export class GeminiModelGateway implements ModelGateway {
     const candidateModels = Array.from(
       new Set([route.primaryModel, ...route.fallbackModels]),
     );
+    const timeoutPolicy =
+      req.routeKey || req.stage
+        ? resolveGeminiTimeoutFallbackPolicy(req.routeKey ?? req.stage)
+        : undefined;
+    const minViableAttemptMs = timeoutPolicy
+      ? Math.min(15_000, this.timeoutMs)
+      : 0;
+    const deadlineAt = timeoutPolicy
+      ? Date.now() + timeoutPolicy.maxTotalDurationMs
+      : undefined;
+    const failedModelsForRequest = new Set<string>();
+    let totalTimeoutNetworkAttempts = 0;
+    let lastTimeoutNetworkReason: "timeout" | "network_error" = "timeout";
+    let lastTimeoutNetworkMessage = "";
     const maxTransientRetriesPerModel = 2;
     const maxProjectSwitchesPerModel = Math.max(3, this.keyPool.getAllKeys().length + 1);
     const maxTotalAttempts = maxTransientRetriesPerModel + maxProjectSwitchesPerModel + 1;
@@ -1331,7 +1346,14 @@ export class GeminiModelGateway implements ModelGateway {
 
     for (let modelIdx = 0; modelIdx < candidateModels.length; modelIdx++) {
       const activeModel = candidateModels[modelIdx];
-      const hasNextModel = modelIdx < candidateModels.length - 1;
+      if (failedModelsForRequest.has(activeModel)) {
+        continue;
+      }
+      const hasNextModel = timeoutPolicy
+        ? candidateModels
+            .slice(modelIdx + 1)
+            .some((m) => !failedModelsForRequest.has(m))
+        : modelIdx < candidateModels.length - 1;
       const normalizedGenConfig = normalizeGeminiGenerationConfig(
         activeModel,
         generationConfig,
@@ -1352,6 +1374,38 @@ export class GeminiModelGateway implements ModelGateway {
       let projectSwitchesUsed = 0;
 
       for (let attempt = 0; attempt < maxTotalAttempts; attempt++) {
+        let attemptTimeoutMs = this.timeoutMs;
+        if (timeoutPolicy && deadlineAt !== undefined) {
+          const remainingBeforeAttempt = deadlineAt - Date.now();
+          if (remainingBeforeAttempt < minViableAttemptMs) {
+            const budgetErrMsg =
+              lastTimeoutNetworkMessage ||
+              `Gemini API request budget exhausted before starting ${activeModel} (${Math.max(0, remainingBeforeAttempt)}ms remaining < ${minViableAttemptMs}ms minimum)`;
+            this.logRequestEvent({
+              event: "error",
+              slotId: "none",
+              model: activeModel,
+              attempt: totalTimeoutNetworkAttempts,
+              maxAttempts: timeoutPolicy.maxTotalAttempts,
+              geminiMessage: budgetErrMsg,
+              durationMs: 0,
+              decision: `Remaining budget (${Math.max(0, remainingBeforeAttempt)}ms) below minViableAttemptMs (${minViableAttemptMs}ms). Stopping without new request`,
+              req,
+            });
+            throw new DomainError("service_unavailable", budgetErrMsg, {
+              provider: "gemini",
+              reason: lastTimeoutNetworkReason,
+              model: activeModel,
+              attempts: totalTimeoutNetworkAttempts,
+            });
+          }
+          const modelTimeoutCap =
+            modelIdx === 0
+              ? timeoutPolicy.primaryAttemptTimeoutMs
+              : timeoutPolicy.fallbackAttemptTimeoutMs;
+          attemptTimeoutMs = Math.min(this.timeoutMs, modelTimeoutCap, remainingBeforeAttempt);
+        }
+
         let slot: GeminiKeySlot;
         let reservationId: string | undefined;
         try {
@@ -1389,10 +1443,11 @@ export class GeminiModelGateway implements ModelGateway {
 
       const startTime = Date.now();
       const attemptController = new AbortController();
-      const attemptTimer = setTimeout(
-        () => attemptController.abort(),
-        this.timeoutMs,
-      );
+      let isInternalTimeout = false;
+      const attemptTimer = setTimeout(() => {
+        isInternalTimeout = true;
+        attemptController.abort();
+      }, attemptTimeoutMs);
 
       const abortListener = () => {
         attemptController.abort(req.signal?.reason);
@@ -1447,7 +1502,14 @@ export class GeminiModelGateway implements ModelGateway {
         clearTimeout(attemptTimer);
         durationMs = Date.now() - startTime;
         const isUserAbort = Boolean(req.signal?.aborted);
-        const isTimeout = !isUserAbort && attemptController.signal.aborted;
+        const isTimeout = !isUserAbort && isInternalTimeout;
+        const isExternalAbortError =
+          !isUserAbort &&
+          !isTimeout &&
+          typeof fetchErr === "object" &&
+          fetchErr !== null &&
+          "name" in fetchErr &&
+          (fetchErr as { name?: unknown }).name === "AbortError";
 
         if (reservationId) {
           if (isTimeout) {
@@ -1457,6 +1519,7 @@ export class GeminiModelGateway implements ModelGateway {
             await this.keyPool.reportSuccessAsync(slot.id, {
               reservationId,
               actualTokens: promptOnlyTokens > 0 ? promptOnlyTokens : estimatedTokens,
+              model: activeModel,
             });
           } else {
             await this.keyPool.releaseReservationAsync(slot.id, reservationId);
@@ -1467,6 +1530,7 @@ export class GeminiModelGateway implements ModelGateway {
           this.logRequestEvent({
             event: "error",
             slotId: slot.id,
+            model: activeModel,
             attempt: attempt + 1,
             maxAttempts: maxTotalAttempts,
             geminiMessage: "Gemini API request was aborted by client signal",
@@ -1485,9 +1549,88 @@ export class GeminiModelGateway implements ModelGateway {
         }
 
         const rawErr = isTimeout
-          ? `Gemini API request timed out after ${this.timeoutMs}ms`
+          ? `Gemini API request timed out after ${attemptTimeoutMs}ms`
           : (fetchErr instanceof Error ? fetchErr.message : String(fetchErr));
         const sanitizedErr = this.sanitize(rawErr);
+
+        if (timeoutPolicy && deadlineAt !== undefined && !isExternalAbortError) {
+          totalTimeoutNetworkAttempts += 1;
+          lastTimeoutNetworkReason = isTimeout ? "timeout" : "network_error";
+          lastTimeoutNetworkMessage = isTimeout
+            ? `Gemini API request timed out after ${attemptTimeoutMs}ms`
+            : `Gemini API network error: ${sanitizedErr}`;
+          const remainingAfterFailure = Math.max(0, deadlineAt - Date.now());
+          const isFastNetworkError =
+            !isTimeout && durationMs < timeoutPolicy.fastNetworkErrorThresholdMs;
+          const canRetrySameModel =
+            isFastNetworkError &&
+            transientRetriesUsed < timeoutPolicy.maxFastRetriesPerModel &&
+            totalTimeoutNetworkAttempts < timeoutPolicy.maxTotalAttempts &&
+            remainingAfterFailure >= minViableAttemptMs;
+
+          if (canRetrySameModel) {
+            const delayMs = this.calculateBackoffMs(transientRetriesUsed, 1000, 5000);
+            if (deadlineAt - Date.now() - delayMs >= minViableAttemptMs) {
+              transientRetriesUsed += 1;
+              this.logRequestEvent({
+                event: "retry",
+                slotId: slot.id,
+                model: activeModel,
+                attempt: totalTimeoutNetworkAttempts,
+                maxAttempts: timeoutPolicy.maxTotalAttempts,
+                geminiMessage: sanitizedErr,
+                durationMs,
+                delayMs,
+                decision: `Fast network error retry on ${activeModel} (remainingBudgetMs=${Math.max(0, deadlineAt - Date.now())}ms)`,
+                req,
+              });
+              await this.sleepFn(delayMs);
+              continue;
+            }
+          }
+
+          failedModelsForRequest.add(activeModel);
+          const remainingForFallback = Math.max(0, deadlineAt - Date.now());
+          const canFallbackToNextModel =
+            hasNextModel &&
+            !req.disableModelFallback &&
+            totalTimeoutNetworkAttempts < timeoutPolicy.maxTotalAttempts &&
+            remainingForFallback >= minViableAttemptMs;
+
+          if (canFallbackToNextModel) {
+            this.logRequestEvent({
+              event: "failover",
+              slotId: slot.id,
+              model: activeModel,
+              attempt: totalTimeoutNetworkAttempts,
+              maxAttempts: timeoutPolicy.maxTotalAttempts,
+              geminiMessage: sanitizedErr,
+              durationMs,
+              decision: `Model ${activeModel} failed (${lastTimeoutNetworkReason}). Falling back to next model (remainingBudgetMs=${remainingForFallback}ms)`,
+              req,
+            });
+            shouldTryNextModel = true;
+            break;
+          }
+
+          this.logRequestEvent({
+            event: "error",
+            slotId: slot.id,
+            model: activeModel,
+            attempt: totalTimeoutNetworkAttempts,
+            maxAttempts: timeoutPolicy.maxTotalAttempts,
+            geminiMessage: sanitizedErr,
+            durationMs,
+            decision: `All timeout/network recovery budget exhausted (remainingBudgetMs=${remainingForFallback}ms)`,
+            req,
+          });
+          throw new DomainError("service_unavailable", lastTimeoutNetworkMessage, {
+            provider: "gemini",
+            reason: lastTimeoutNetworkReason,
+            model: activeModel,
+            attempts: totalTimeoutNetworkAttempts,
+          });
+        }
 
         if (transientRetriesUsed < maxTransientRetriesPerModel) {
           const delayMs = this.calculateBackoffMs(transientRetriesUsed);
@@ -1495,12 +1638,15 @@ export class GeminiModelGateway implements ModelGateway {
           this.logRequestEvent({
             event: "retry",
             slotId: slot.id,
+            model: activeModel,
             attempt: attempt + 1,
             maxAttempts: maxTotalAttempts,
             geminiMessage: sanitizedErr,
             durationMs,
             delayMs,
-            decision: `Retry after network/timeout transient error in ${(delayMs / 1000).toFixed(1)}s`,
+            decision: isExternalAbortError
+              ? `Retry after external abort on ${activeModel} (no model fallback) in ${(delayMs / 1000).toFixed(1)}s`
+              : `Retry after network/timeout transient error in ${(delayMs / 1000).toFixed(1)}s`,
             req,
           });
           await this.sleepFn(delayMs);
@@ -1510,18 +1656,21 @@ export class GeminiModelGateway implements ModelGateway {
         this.logRequestEvent({
           event: "error",
           slotId: slot.id,
+          model: activeModel,
           attempt: attempt + 1,
           maxAttempts: maxTotalAttempts,
           geminiMessage: sanitizedErr,
           durationMs,
-          decision: "All network/timeout retries exhausted",
+          decision: isExternalAbortError
+            ? `All transient retries exhausted after external abort on ${activeModel} (no model fallback)`
+            : "All network/timeout retries exhausted",
           req,
         });
 
         throw new DomainError(
           "service_unavailable",
           isTimeout
-            ? `Gemini API request timed out after ${this.timeoutMs}ms`
+            ? `Gemini API request timed out after ${attemptTimeoutMs}ms`
             : `Gemini API network error: ${sanitizedErr}`,
         );
       } finally {
@@ -1594,6 +1743,7 @@ export class GeminiModelGateway implements ModelGateway {
           this.logRequestEvent({
             event: "retry",
             slotId: slot.id,
+            model: activeModel,
             attempt: attempt + 1,
             maxAttempts: maxTotalAttempts,
             status: httpErr.status,
@@ -2147,6 +2297,20 @@ export class GeminiModelGateway implements ModelGateway {
                 break;
               }
 
+              this.logRequestEvent({
+                event: "error",
+                slotId: slot.id,
+                model: activeModel,
+                attempt: attempt + 1,
+                maxAttempts: maxTotalAttempts,
+                status: err.status,
+                geminiCode: err.geminiCode,
+                geminiStatus: err.geminiStatus,
+                geminiMessage: err.geminiMessage || err.statusText,
+                durationMs,
+                decision: "All transient retries exhausted",
+                req: syntheticReq,
+              });
               this.throwClassifiedError(err);
             }
 
@@ -2190,6 +2354,20 @@ export class GeminiModelGateway implements ModelGateway {
                 break;
               }
 
+              this.logRequestEvent({
+                event: "error",
+                slotId: slot.id,
+                model: activeModel,
+                attempt: attempt + 1,
+                maxAttempts: maxTotalAttempts,
+                status: err.status,
+                geminiCode: err.geminiCode,
+                geminiStatus: err.geminiStatus,
+                geminiMessage: err.geminiMessage || err.statusText,
+                durationMs,
+                decision: "No other healthy project or fallback model available for audio failover",
+                req: syntheticReq,
+              });
               this.throwClassifiedError(err);
             }
 
@@ -2229,6 +2407,16 @@ export class GeminiModelGateway implements ModelGateway {
           const isTimeout = isAbort && !isUserAbort;
 
           if (isUserAbort) {
+            this.logRequestEvent({
+              event: "error",
+              slotId: slot.id,
+              model: activeModel,
+              attempt: attempt + 1,
+              maxAttempts: maxTotalAttempts,
+              geminiMessage: "Gemini audio request was aborted by client signal",
+              durationMs,
+              req: syntheticReq,
+            });
             const reason = req.signal?.reason;
             if (reason instanceof Error) throw reason;
             const abortErr = new Error(
@@ -2244,14 +2432,38 @@ export class GeminiModelGateway implements ModelGateway {
               ? err
               : new Error(String(err));
           lastError = wrapped;
+          const sanitizedAudioErr = this.sanitize(wrapped.message);
 
           if (transientRetriesUsed < maxTransientRetriesPerModel) {
             const delayMs = this.calculateBackoffMs(transientRetriesUsed);
             transientRetriesUsed += 1;
+            this.logRequestEvent({
+              event: "retry",
+              slotId: slot.id,
+              model: activeModel,
+              attempt: attempt + 1,
+              maxAttempts: maxTotalAttempts,
+              geminiMessage: sanitizedAudioErr,
+              durationMs,
+              delayMs,
+              decision: `Retry after network/timeout transient error in ${(delayMs / 1000).toFixed(1)}s`,
+              req: syntheticReq,
+            });
             await this.sleepFn(delayMs);
             continue;
           }
 
+          this.logRequestEvent({
+            event: "error",
+            slotId: slot.id,
+            model: activeModel,
+            attempt: attempt + 1,
+            maxAttempts: maxTotalAttempts,
+            geminiMessage: sanitizedAudioErr,
+            durationMs,
+            decision: "All network/timeout retries exhausted",
+            req: syntheticReq,
+          });
           throw wrapped;
         } finally {
           clearTimeout(attemptTimer);

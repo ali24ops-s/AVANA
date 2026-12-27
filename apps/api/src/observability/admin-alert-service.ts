@@ -764,3 +764,54 @@ export class AdminAlertService {
     return str;
   }
 }
+
+export interface GenerationFailedAlertInput {
+  entityId: string;
+  details?: Record<string, unknown> | null;
+}
+
+export interface GenerationFailedAlertOptions {
+  cooldownPrefix?: string;
+}
+
+export function buildGenerationFailedAlertPayload(
+  event: GenerationFailedAlertInput,
+  options: GenerationFailedAlertOptions = {},
+): {
+  details: {
+    documentId: string;
+    errorCode: string;
+    retryCount?: number;
+  };
+  cooldownKey: string;
+} {
+  const details = event.details ?? {};
+  // Canonical audit format is snake_case (error_code, retry_count); preserve camelCase compatibility.
+  const errorCode =
+    typeof details.error_code === "string" && details.error_code.trim().length > 0
+      ? details.error_code.trim()
+      : typeof details.errorCode === "string" && details.errorCode.trim().length > 0
+        ? details.errorCode.trim()
+        : "unknown";
+
+  const rawRetryCount = details.retry_count ?? details.retryCount;
+  const parsedRetryCount =
+    typeof rawRetryCount === "number" && Number.isFinite(rawRetryCount) && rawRetryCount >= 0
+      ? rawRetryCount
+      : typeof rawRetryCount === "string" &&
+          rawRetryCount.trim().length > 0 &&
+          Number.isFinite(Number(rawRetryCount)) &&
+          Number(rawRetryCount) >= 0
+        ? Number(rawRetryCount)
+        : undefined;
+
+  const prefix = options.cooldownPrefix ? `${options.cooldownPrefix}:` : "";
+  return {
+    details: {
+      documentId: event.entityId,
+      errorCode,
+      ...(parsedRetryCount !== undefined ? { retryCount: parsedRetryCount } : {}),
+    },
+    cooldownKey: `${prefix}generation.failed:${event.entityId}:${errorCode}`,
+  };
+}

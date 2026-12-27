@@ -99,7 +99,10 @@ import type { Worker } from "bullmq";
 import { DrizzleAuditStore } from "../observability/drizzle-stores.js";
 import { AuditService } from "../observability/audit-service.js";
 import { TelegramClient } from "../observability/telegram-client.js";
-import { AdminAlertService } from "../observability/admin-alert-service.js";
+import {
+  AdminAlertService,
+  buildGenerationFailedAlertPayload,
+} from "../observability/admin-alert-service.js";
 import { TelegramOpsBot } from "../observability/telegram-ops-bot.js";
 import { DrizzleTelegramOutboxStore } from "../observability/telegram-outbox-store.js";
 import { TelegramOutboxDispatcher } from "../observability/telegram-outbox-dispatcher.js";
@@ -559,17 +562,11 @@ export async function composeProduction(
   auditService.addListener((events) => {
     for (const event of events) {
       if (event.action === "generation.failed") {
+        const alertPayload = buildGenerationFailedAlertPayload(event);
         void adminAlertService.notifyCritical(
           "generation.failed",
           "شکست نهایی فرآیند تولید محتوا",
-          {
-            details: {
-              documentId: event.entityId,
-              errorCode: String(event.details?.errorCode ?? "unknown"),
-              retryCount: Number(event.details?.retryCount ?? 0),
-            },
-            cooldownKey: `generation.failed:${event.entityId}:${event.details?.errorCode}`,
-          },
+          alertPayload,
         );
       } else if (event.action === "user.registered") {
         void adminAlertService.notifyUserRegistered({

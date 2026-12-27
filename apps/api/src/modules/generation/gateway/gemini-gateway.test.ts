@@ -1064,5 +1064,928 @@ describe("Gemini Structured Output (adaptToGeminiJsonSchema)", () => {
       expect(mockFetch).toHaveBeenCalledTimes(1);
     });
   });
+
+  describe("Active Model Structured Logging", () => {
+    it("logs activeModel (not default modelName) on timeout retry and error events for non-lesson routes", async () => {
+      const logs: string[] = [];
+      const stdoutSpy = vi
+        .spyOn(process.stdout, "write")
+        .mockImplementation((chunk: string | Uint8Array) => {
+          logs.push(String(chunk));
+          return true;
+        });
+
+      try {
+        const mockFetch = vi.fn(async (_url: unknown, init?: RequestInit) => {
+          return new Promise<Response>((_resolve, reject) => {
+            init?.signal?.addEventListener("abort", () => {
+              const abortErr = new Error("Timeout occurred");
+              abortErr.name = "AbortError";
+              reject(abortErr);
+            });
+          });
+        });
+
+        const gateway = new GeminiModelGateway({
+          apiKey: FAKE_API_KEY,
+          modelName: "gemini-3.5-flash-lite",
+          timeoutMs: 20,
+          fetchFn: mockFetch as unknown as typeof fetch,
+          sleepFn: async () => {},
+        });
+
+        await expect(
+          gateway.complete(
+            makeRequest({
+              routeKey: "generation.flashcard",
+              stage: "flashcard",
+              disableModelFallback: true,
+            }),
+          ),
+        ).rejects.toMatchObject({ code: "service_unavailable" });
+
+        const gatewayLogs = logs.filter((line) => line.includes("[gemini-gateway]"));
+        expect(gatewayLogs).toHaveLength(3);
+        expect(gatewayLogs[0]).toContain("model: gemini-3.8-flash");
+        expect(gatewayLogs[0]).toContain("RETRY");
+        expect(gatewayLogs[1]).toContain("model: gemini-3.8-flash");
+        expect(gatewayLogs[1]).toContain("RETRY");
+        expect(gatewayLogs[2]).toContain("model: gemini-3.8-flash");
+        expect(gatewayLogs[2]).toContain("ERROR");
+        expect(gatewayLogs.every((line) => !line.includes("model: gemini-3.5-flash-lite"))).toBe(
+          true,
+        );
+      } finally {
+        stdoutSpy.mockRestore();
+      }
+    });
+
+    it("logs activeModel on HTTP 503 retry events", async () => {
+      const logs: string[] = [];
+      const stdoutSpy = vi
+        .spyOn(process.stdout, "write")
+        .mockImplementation((chunk: string | Uint8Array) => {
+          logs.push(String(chunk));
+          return true;
+        });
+
+      try {
+        let calls = 0;
+        const mockFetch = vi.fn(async () => {
+          calls += 1;
+          if (calls === 1) {
+            return new Response(
+              JSON.stringify({
+                error: { code: 503, message: "Overloaded", status: "UNAVAILABLE" },
+              }),
+              { status: 503, headers: { "Content-Type": "application/json" } },
+            );
+          }
+          return makeSuccessResponse();
+        });
+
+        const gateway = new GeminiModelGateway({
+          apiKey: FAKE_API_KEY,
+          modelName: "gemini-3.5-flash-lite",
+          fetchFn: mockFetch as unknown as typeof fetch,
+          sleepFn: async () => {},
+        });
+
+        await gateway.complete(
+          makeRequest({
+            routeKey: "generation.lesson",
+            stage: "lesson",
+          }),
+        );
+
+        const retryLog = logs.find(
+          (line) => line.includes("[gemini-gateway]") && line.includes("RETRY"),
+        );
+        expect(retryLog).toBeDefined();
+        expect(retryLog).toContain("model: gemini-4-hydrogen");
+        expect(retryLog).not.toContain("model: gemini-3.5-flash-lite");
+      } finally {
+        stdoutSpy.mockRestore();
+      }
+    });
+
+    it("logs activeModel and redacted message on transcribeAudio timeout retry and error events", async () => {
+      const logs: string[] = [];
+      const stdoutSpy = vi
+        .spyOn(process.stdout, "write")
+        .mockImplementation((chunk: string | Uint8Array) => {
+          logs.push(String(chunk));
+          return true;
+        });
+
+      try {
+        const mockFetch = vi.fn(async () => {
+          throw new Error(`Socket hang up with key ${FAKE_API_KEY}`);
+        });
+
+        const gateway = new GeminiModelGateway({
+          apiKey: FAKE_API_KEY,
+          modelName: "gemini-3.5-flash-lite",
+          fetchFn: mockFetch as unknown as typeof fetch,
+          sleepFn: async () => {},
+        });
+
+        await expect(
+          gateway.transcribeAudio({
+            audioData: Buffer.from("fake-audio"),
+            mimeType: "audio/mpeg",
+            prompt: "Transcribe audio",
+            correlationId: "audio-log-test",
+            organizationId: "org-1" as OrganizationId,
+            documentId: "doc-1" as DocumentId,
+          }),
+        ).rejects.toThrow();
+
+        const gatewayLogs = logs.filter((line) => line.includes("[gemini-gateway]"));
+        expect(gatewayLogs).toHaveLength(3);
+        expect(gatewayLogs[0]).toContain("model: gemini-4-hydrogen");
+        expect(gatewayLogs[0]).toContain("RETRY");
+        expect(gatewayLogs[1]).toContain("model: gemini-4-hydrogen");
+        expect(gatewayLogs[1]).toContain("RETRY");
+        expect(gatewayLogs[2]).toContain("model: gemini-4-hydrogen");
+        expect(gatewayLogs[2]).toContain("ERROR");
+        expect(gatewayLogs[2]).toContain("All network/timeout retries exhausted");
+        expect(gatewayLogs.every((line) => !line.includes(FAKE_API_KEY))).toBe(true);
+        expect(gatewayLogs.every((line) => line.includes("[REDACTED]"))).toBe(true);
+      } finally {
+        stdoutSpy.mockRestore();
+      }
+    });
+  });
+
+  describe("Phase 2: Bounded Lesson Timeout/Network Recovery", () => {
+    const extractModelFromUrl = (url: unknown): string =>
+      String(url).match(/\/models\/([^:]+):generateContent/)?.[1] ?? "unknown";
+
+    const hangUntilAbort = (init?: RequestInit): Promise<Response> =>
+      new Promise<Response>((_resolve, reject) => {
+        init?.signal?.addEventListener("abort", () => {
+          const abortErr = new Error("Timeout occurred");
+          abortErr.name = "AbortError";
+          reject(abortErr);
+        });
+      });
+
+    const captureStdout = () => {
+      const logs: string[] = [];
+      const spy = vi
+        .spyOn(process.stdout, "write")
+        .mockImplementation((chunk: string | Uint8Array) => {
+          logs.push(String(chunk));
+          return true;
+        });
+      return { logs, restore: () => spy.mockRestore() };
+    };
+
+    it("1. Hydrogen timeout falls back immediately to gemini-3.8-flash and succeeds", async () => {
+      vi.useFakeTimers();
+      vi.setSystemTime(new Date("2026-12-27T20:00:00.000Z"));
+      const { logs, restore } = captureStdout();
+      try {
+        const calledModels: string[] = [];
+        const mockFetch = vi.fn(async (url: unknown, init?: RequestInit) => {
+          const model = extractModelFromUrl(url);
+          calledModels.push(model);
+          if (model === "gemini-4-hydrogen") {
+            return hangUntilAbort(init);
+          }
+          return makeSuccessResponse();
+        });
+
+        const gateway = new GeminiModelGateway({
+          apiKeys: [FAKE_API_KEY, FAKE_API_KEY_2],
+          modelName: "gemini-3.5-flash-lite",
+          fetchFn: mockFetch as unknown as typeof fetch,
+          sleepFn: async () => {},
+        });
+
+        const promise = gateway.complete(
+          makeRequest({ routeKey: "generation.lesson", stage: "lesson" }),
+        );
+        await vi.advanceTimersByTimeAsync(180_000);
+        const result = await promise;
+
+        expect(result.model).toBe("gemini-3.8-flash");
+        expect(calledModels).toEqual(["gemini-4-hydrogen", "gemini-3.8-flash"]);
+        const gwLogs = logs.filter((l) => l.includes("[gemini-gateway]"));
+        expect(gwLogs.some((l) => l.includes("model: gemini-4-hydrogen") && l.includes("FAILOVER") && l.includes("remainingBudgetMs="))).toBe(true);
+        expect(gwLogs.some((l) => l.includes("model: gemini-3.8-flash") && l.includes("SUCCESS"))).toBe(true);
+        expect(gwLogs.every((l) => !l.includes(FAKE_API_KEY))).toBe(true);
+      } finally {
+        restore();
+        vi.useRealTimers();
+      }
+    });
+
+    it("2. Hydrogen and 3.8 timeouts fall back to gemini-3.5-flash-lite and succeed within 480s", async () => {
+      vi.useFakeTimers();
+      vi.setSystemTime(new Date("2026-12-27T20:00:00.000Z"));
+      try {
+        const calledModels: string[] = [];
+        const startTimes: number[] = [];
+        const mockFetch = vi.fn(async (url: unknown, init?: RequestInit) => {
+          const model = extractModelFromUrl(url);
+          calledModels.push(model);
+          startTimes.push(Date.now());
+          if (model !== "gemini-3.5-flash-lite") {
+            return hangUntilAbort(init);
+          }
+          return makeSuccessResponse();
+        });
+
+        const gateway = new GeminiModelGateway({
+          apiKey: FAKE_API_KEY,
+          fetchFn: mockFetch as unknown as typeof fetch,
+          sleepFn: async () => {},
+        });
+
+        const promise = gateway.complete(
+          makeRequest({ routeKey: "generation.lesson", stage: "lesson" }),
+        );
+        await vi.advanceTimersByTimeAsync(180_000);
+        await vi.advanceTimersByTimeAsync(135_000);
+        const result = await promise;
+
+        expect(result.model).toBe("gemini-3.5-flash-lite");
+        expect(calledModels).toEqual([
+          "gemini-4-hydrogen",
+          "gemini-3.8-flash",
+          "gemini-3.5-flash-lite",
+        ]);
+        expect(startTimes[1] - startTimes[0]).toBe(180_000);
+        expect(startTimes[2] - startTimes[1]).toBe(135_000);
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+
+    it("3. All models timing out fails bounded at 450s (<= 480s) with accurate error metadata", async () => {
+      vi.useFakeTimers();
+      const t0 = new Date("2026-12-27T20:00:00.000Z").getTime();
+      vi.setSystemTime(t0);
+      try {
+        const calledModels: string[] = [];
+        const mockFetch = vi.fn(async (url: unknown, init?: RequestInit) => {
+          calledModels.push(extractModelFromUrl(url));
+          return hangUntilAbort(init);
+        });
+
+        const gateway = new GeminiModelGateway({
+          apiKeys: [FAKE_API_KEY, FAKE_API_KEY_2, "AIzaSyFakeKeyThree_0000000000000000000"],
+          fetchFn: mockFetch as unknown as typeof fetch,
+          sleepFn: async () => {},
+        });
+
+        const promise = gateway.complete(
+          makeRequest({ routeKey: "generation.lesson", stage: "lesson" }),
+        );
+        const assertion = expect(promise).rejects.toSatisfy((err: unknown) => {
+          expect(err).toBeInstanceOf(DomainError);
+          const d = err as DomainError;
+          expect(d.code).toBe("service_unavailable");
+          expect(d.message).toContain("timed out");
+          expect(d.details).toEqual({
+            provider: "gemini",
+            reason: "timeout",
+            model: "gemini-3.5-flash-lite",
+            attempts: 3,
+          });
+          return true;
+        });
+
+        await vi.advanceTimersByTimeAsync(180_000);
+        await vi.advanceTimersByTimeAsync(135_000);
+        await vi.advanceTimersByTimeAsync(135_000);
+        await assertion;
+
+        expect(Date.now() - t0).toBe(450_000);
+        expect(calledModels).toEqual([
+          "gemini-4-hydrogen",
+          "gemini-3.8-flash",
+          "gemini-3.5-flash-lite",
+        ]);
+        // Timeout must never mark any key slot unhealthy
+        const slots = gateway.getKeyPool().getSlotsSummary();
+        expect(slots.every((s) => s.state === "healthy" && s.cooldownUntil === null)).toBe(true);
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+
+    it("4. Fast network error retries once on Hydrogen with backoff, then falls back to 3.8", async () => {
+      vi.useFakeTimers();
+      vi.setSystemTime(new Date("2026-12-27T20:00:00.000Z"));
+      const { logs, restore } = captureStdout();
+      try {
+        const calledModels: string[] = [];
+        const sleeps: number[] = [];
+        const mockFetch = vi.fn(async (url: unknown) => {
+          const model = extractModelFromUrl(url);
+          calledModels.push(model);
+          if (model === "gemini-4-hydrogen") {
+            throw new Error("ECONNRESET");
+          }
+          return makeSuccessResponse();
+        });
+
+        const gateway = new GeminiModelGateway({
+          apiKey: FAKE_API_KEY,
+          fetchFn: mockFetch as unknown as typeof fetch,
+          sleepFn: async (ms) => {
+            sleeps.push(ms);
+          },
+        });
+
+        const result = await gateway.complete(
+          makeRequest({ routeKey: "generation.lesson", stage: "lesson" }),
+        );
+
+        expect(result.model).toBe("gemini-3.8-flash");
+        expect(calledModels).toEqual([
+          "gemini-4-hydrogen",
+          "gemini-4-hydrogen",
+          "gemini-3.8-flash",
+        ]);
+        expect(sleeps).toHaveLength(1);
+        expect(sleeps[0]).toBeGreaterThanOrEqual(1000);
+        expect(sleeps[0]).toBeLessThanOrEqual(1500);
+
+        const gwLogs = logs.filter((l) => l.includes("[gemini-gateway]"));
+        expect(gwLogs.some((l) => l.includes("model: gemini-4-hydrogen") && l.includes("RETRY"))).toBe(true);
+        expect(gwLogs.some((l) => l.includes("model: gemini-4-hydrogen") && l.includes("FAILOVER"))).toBe(true);
+        expect(gwLogs.some((l) => l.includes("model: gemini-3.8-flash") && l.includes("SUCCESS"))).toBe(true);
+      } finally {
+        restore();
+        vi.useRealTimers();
+      }
+    });
+
+    it("5. Does not start a new request when remaining budget is below minViableAttemptMs (15s)", async () => {
+      vi.useFakeTimers();
+      const t0 = new Date("2026-12-27T20:00:00.000Z").getTime();
+      vi.setSystemTime(t0);
+      try {
+        const calledModels: string[] = [];
+        const mockFetch = vi.fn(async (url: unknown) => {
+          calledModels.push(extractModelFromUrl(url));
+          // Simulate a slow network failure that burns 470s of the 480s total budget
+          vi.setSystemTime(t0 + 470_000);
+          throw new Error("Socket hang up");
+        });
+
+        const gateway = new GeminiModelGateway({
+          apiKey: FAKE_API_KEY,
+          fetchFn: mockFetch as unknown as typeof fetch,
+          sleepFn: async () => {},
+        });
+
+        await expect(
+          gateway.complete(makeRequest({ routeKey: "generation.lesson", stage: "lesson" })),
+        ).rejects.toSatisfy((err: unknown) => {
+          const d = err as DomainError;
+          expect(d.code).toBe("service_unavailable");
+          expect(d.details).toEqual({
+            provider: "gemini",
+            reason: "network_error",
+            model: "gemini-4-hydrogen",
+            attempts: 1,
+          });
+          return true;
+        });
+
+        expect(calledModels).toEqual(["gemini-4-hydrogen"]);
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+
+    it("6. Total timeout/network attempts never exceed 4 across all models", async () => {
+      const calledModels: string[] = [];
+      const mockFetch = vi.fn(async (url: unknown) => {
+        calledModels.push(extractModelFromUrl(url));
+        throw new Error("ECONNRESET");
+      });
+
+      const gateway = new GeminiModelGateway({
+        apiKey: FAKE_API_KEY,
+        fetchFn: mockFetch as unknown as typeof fetch,
+        sleepFn: async () => {},
+      });
+
+      await expect(
+        gateway.complete(makeRequest({ routeKey: "generation.lesson", stage: "lesson" })),
+      ).rejects.toSatisfy((err: unknown) => {
+        const d = err as DomainError;
+        expect(d.code).toBe("service_unavailable");
+        expect((d.details as { attempts?: number })?.attempts).toBe(4);
+        return true;
+      });
+
+      expect(calledModels).toEqual([
+        "gemini-4-hydrogen",
+        "gemini-4-hydrogen",
+        "gemini-3.8-flash",
+        "gemini-3.8-flash",
+      ]);
+      expect(calledModels).toHaveLength(4);
+    });
+
+    it("7. Never revisits a model already marked failed within the same request", async () => {
+      vi.useFakeTimers();
+      vi.setSystemTime(new Date("2026-12-27T20:00:00.000Z"));
+      try {
+        const calledModels: string[] = [];
+        const mockFetch = vi.fn(async (url: unknown, init?: RequestInit) => {
+          calledModels.push(extractModelFromUrl(url));
+          return hangUntilAbort(init);
+        });
+
+        const gateway = new GeminiModelGateway({
+          apiKey: FAKE_API_KEY,
+          fetchFn: mockFetch as unknown as typeof fetch,
+          sleepFn: async () => {},
+        });
+
+        const promise = gateway.complete(
+          makeRequest({
+            routeKey: "generation.lesson",
+            stage: "lesson",
+            fallbackModels: [
+              "gemini-4-hydrogen",
+              "gemini-3.8-flash",
+              "gemini-3.8-flash",
+              "gemini-3.5-flash-lite",
+            ],
+          }),
+        );
+        const caught = promise.catch((e) => e);
+        await vi.advanceTimersByTimeAsync(480_000);
+        const err = await caught;
+        expect(err).toBeInstanceOf(DomainError);
+        expect(calledModels).toEqual([
+          "gemini-4-hydrogen",
+          "gemini-3.8-flash",
+          "gemini-3.5-flash-lite",
+        ]);
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+
+    it("8. HTTP 429 RPD quota exhaustion on generation.lesson retains project rotation and model fallback", async () => {
+      const calls: Array<{ model: string; key: string }> = [];
+      const mockFetch = vi.fn(async (url: unknown, init?: RequestInit) => {
+        const model = extractModelFromUrl(url);
+        const key = (init?.headers as Record<string, string>)["x-goog-api-key"];
+        calls.push({ model, key });
+        if (model === "gemini-4-hydrogen") {
+          return new Response(
+            JSON.stringify({
+              error: {
+                code: 429,
+                message: "Quota exceeded for GenerateRequestsPerDayPerProjectPerModel",
+                status: "RESOURCE_EXHAUSTED",
+              },
+            }),
+            { status: 429, headers: { "Content-Type": "application/json" } },
+          );
+        }
+        return makeSuccessResponse();
+      });
+
+      const gateway = new GeminiModelGateway({
+        keyConfigs: [
+          { id: "key-1", projectId: "proj-1", apiKey: FAKE_API_KEY, priority: 1 },
+          { id: "key-2", projectId: "proj-2", apiKey: FAKE_API_KEY_2, priority: 2 },
+        ],
+        fetchFn: mockFetch as unknown as typeof fetch,
+        sleepFn: async () => {},
+      });
+
+      const result = await gateway.complete(
+        makeRequest({ routeKey: "generation.lesson", stage: "lesson" }),
+      );
+
+      expect(result.model).toBe("gemini-3.8-flash");
+      expect(calls).toEqual([
+        { model: "gemini-4-hydrogen", key: FAKE_API_KEY },
+        { model: "gemini-4-hydrogen", key: FAKE_API_KEY_2 },
+        { model: "gemini-3.8-flash", key: FAKE_API_KEY },
+      ]);
+      const limiter = gateway.getKeyPool().getRateLimiter();
+      expect(await limiter.isModelExhaustedOrUnavailable("proj-1", "gemini-4-hydrogen")).toBe(true);
+      expect(await limiter.isModelExhaustedOrUnavailable("proj-2", "gemini-4-hydrogen")).toBe(true);
+      expect(await limiter.isModelExhaustedOrUnavailable("proj-1", "gemini-3.8-flash")).toBe(false);
+    });
+
+    it("9. Invalid API key (401) behavior remains unchanged on generation.lesson", async () => {
+      const usedKeys: string[] = [];
+      const mockFetch = vi.fn(async (_url: unknown, init?: RequestInit) => {
+        const key = (init?.headers as Record<string, string>)["x-goog-api-key"];
+        usedKeys.push(key);
+        if (key === FAKE_API_KEY) {
+          return new Response(
+            JSON.stringify({
+              error: { code: 401, message: "API key not valid", status: "UNAUTHENTICATED" },
+            }),
+            { status: 401, headers: { "Content-Type": "application/json" } },
+          );
+        }
+        return makeSuccessResponse();
+      });
+
+      const gateway = new GeminiModelGateway({
+        keyConfigs: [
+          { id: "key-1", projectId: "proj-1", apiKey: FAKE_API_KEY, priority: 1 },
+          { id: "key-2", projectId: "proj-2", apiKey: FAKE_API_KEY_2, priority: 2 },
+        ],
+        fetchFn: mockFetch as unknown as typeof fetch,
+        sleepFn: async () => {},
+      });
+
+      const result = await gateway.complete(
+        makeRequest({ routeKey: "generation.lesson", stage: "lesson" }),
+      );
+
+      expect(result.model).toBe("gemini-4-hydrogen");
+      expect(usedKeys).toEqual([FAKE_API_KEY, FAKE_API_KEY_2]);
+      const summary = gateway.getKeyPool().getSlotsSummary();
+      expect(summary.find((s) => s.id === "key-1")?.state).toBe("invalid");
+      expect(summary.find((s) => s.id === "key-2")?.state).toBe("healthy");
+    });
+
+    it("10. Unrelated routes perform 3 single-model timeout attempts with zero fallback", async () => {
+      const unrelatedRoutes: Array<{ routeKey: string; expectedModel: string }> = [
+        { routeKey: "generation.flashcard", expectedModel: "gemini-3.8-flash" },
+        { routeKey: "generation.quiz", expectedModel: "gemini-3.8-flash" },
+        { routeKey: "generation.planning", expectedModel: "gemini-3.5-flash-lite" },
+        { routeKey: "generation.review_summary", expectedModel: "gemini-3.5-flash-lite" },
+        { routeKey: "mind_map", expectedModel: "gemini-3.5-flash-lite" },
+      ];
+
+      vi.useFakeTimers();
+      try {
+        for (const { routeKey, expectedModel } of unrelatedRoutes) {
+          const calledModels: string[] = [];
+          const mockFetch = vi.fn(async (url: unknown, init?: RequestInit) => {
+            calledModels.push(extractModelFromUrl(url));
+            return hangUntilAbort(init);
+          });
+
+          const gateway = new GeminiModelGateway({
+            apiKey: FAKE_API_KEY,
+            fetchFn: mockFetch as unknown as typeof fetch,
+            sleepFn: async () => {},
+          });
+
+          const promise = gateway.complete(makeRequest({ routeKey }));
+          const caught = promise.catch((e) => e);
+          await vi.advanceTimersByTimeAsync(180_000 * 3);
+          const err = await caught;
+          expect(err).toBeInstanceOf(DomainError);
+          expect((err as DomainError).code).toBe("service_unavailable");
+          expect(calledModels).toEqual([expectedModel, expectedModel, expectedModel]);
+        }
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+
+    it("11. Study Assistant route remains unchanged with zero fallback", async () => {
+      vi.useFakeTimers();
+      try {
+        const calledModels: string[] = [];
+        const mockFetch = vi.fn(async (url: unknown, init?: RequestInit) => {
+          calledModels.push(extractModelFromUrl(url));
+          return hangUntilAbort(init);
+        });
+
+        const gateway = new GeminiModelGateway({
+          apiKey: FAKE_API_KEY,
+          fetchFn: mockFetch as unknown as typeof fetch,
+          sleepFn: async () => {},
+        });
+
+        const promise = gateway.complete(
+          makeRequest({ routeKey: "assistant", stage: "interactive" }),
+        );
+        const caught = promise.catch((e) => e);
+        await vi.advanceTimersByTimeAsync(180_000 * 3);
+        const err = await caught;
+        expect(err).toBeInstanceOf(DomainError);
+        expect((err as DomainError).code).toBe("service_unavailable");
+        expect(calledModels).toEqual([
+          "gemini-3.5-flash-lite",
+          "gemini-3.5-flash-lite",
+          "gemini-3.5-flash-lite",
+        ]);
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+
+    it("12. disableModelFallback: true prevents fallback on generation.lesson timeout", async () => {
+      vi.useFakeTimers();
+      vi.setSystemTime(new Date("2026-12-27T20:00:00.000Z"));
+      try {
+        const calledModels: string[] = [];
+        const mockFetch = vi.fn(async (url: unknown, init?: RequestInit) => {
+          calledModels.push(extractModelFromUrl(url));
+          return hangUntilAbort(init);
+        });
+
+        const gateway = new GeminiModelGateway({
+          apiKey: FAKE_API_KEY,
+          fetchFn: mockFetch as unknown as typeof fetch,
+          sleepFn: async () => {},
+        });
+
+        const promise = gateway.complete(
+          makeRequest({
+            routeKey: "generation.lesson",
+            stage: "lesson",
+            disableModelFallback: true,
+          }),
+        );
+        const caught = promise.catch((e) => e);
+        await vi.advanceTimersByTimeAsync(180_000);
+        const err = await caught;
+        expect(err).toBeInstanceOf(DomainError);
+        expect((err as DomainError).code).toBe("service_unavailable");
+        expect(calledModels).toEqual(["gemini-4-hydrogen"]);
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+
+    it("13. Pinned gemini-3.8-flash falls back only downward to gemini-3.5-flash-lite, never Hydrogen", async () => {
+      vi.useFakeTimers();
+      vi.setSystemTime(new Date("2026-12-27T20:00:00.000Z"));
+      try {
+        const calledModels: string[] = [];
+        const mockFetch = vi.fn(async (url: unknown, init?: RequestInit) => {
+          const model = extractModelFromUrl(url);
+          calledModels.push(model);
+          if (model === "gemini-3.8-flash") {
+            return hangUntilAbort(init);
+          }
+          return makeSuccessResponse();
+        });
+
+        const gateway = new GeminiModelGateway({
+          apiKey: FAKE_API_KEY,
+          fetchFn: mockFetch as unknown as typeof fetch,
+          sleepFn: async () => {},
+        });
+
+        const promise = gateway.complete(
+          makeRequest({
+            routeKey: "generation.lesson",
+            stage: "lesson",
+            model: "gemini-3.8-flash",
+            disableModelFallback: false,
+          }),
+        );
+        await vi.advanceTimersByTimeAsync(180_000);
+        const result = await promise;
+
+        expect(result.model).toBe("gemini-3.5-flash-lite");
+        expect(calledModels).toEqual(["gemini-3.8-flash", "gemini-3.5-flash-lite"]);
+        expect(calledModels).not.toContain("gemini-4-hydrogen");
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+
+    it("14. Logs exact activeModel on all RETRY, FAILOVER, ERROR, and SUCCESS lines", async () => {
+      vi.useFakeTimers();
+      vi.setSystemTime(new Date("2026-12-27T20:00:00.000Z"));
+      const { logs, restore } = captureStdout();
+      try {
+        let hCalls = 0;
+        const mockFetch = vi.fn(async (url: unknown, init?: RequestInit) => {
+          const model = extractModelFromUrl(url);
+          if (model === "gemini-4-hydrogen") {
+            hCalls += 1;
+            if (hCalls === 1) throw new Error("ECONNRESET");
+            return hangUntilAbort(init);
+          }
+          if (model === "gemini-3.8-flash") {
+            return hangUntilAbort(init);
+          }
+          return makeSuccessResponse();
+        });
+
+        const gateway = new GeminiModelGateway({
+          apiKey: FAKE_API_KEY,
+          modelName: "gemini-3.5-flash-lite",
+          fetchFn: mockFetch as unknown as typeof fetch,
+          sleepFn: async () => {},
+        });
+
+        const promise = gateway.complete(
+          makeRequest({ routeKey: "generation.lesson", stage: "lesson" }),
+        );
+        await vi.advanceTimersByTimeAsync(180_000);
+        await vi.advanceTimersByTimeAsync(135_000);
+        const result = await promise;
+
+        expect(result.model).toBe("gemini-3.5-flash-lite");
+        const gwLogs = logs.filter((l) => l.includes("[gemini-gateway]"));
+        expect(gwLogs).toHaveLength(4);
+        expect(gwLogs[0]).toContain("model: gemini-4-hydrogen");
+        expect(gwLogs[0]).toContain("RETRY");
+        expect(gwLogs[1]).toContain("model: gemini-4-hydrogen");
+        expect(gwLogs[1]).toContain("FAILOVER");
+        expect(gwLogs[2]).toContain("model: gemini-3.8-flash");
+        expect(gwLogs[2]).toContain("FAILOVER");
+        expect(gwLogs[3]).toContain("model: gemini-3.5-flash-lite");
+        expect(gwLogs[3]).toContain("SUCCESS");
+      } finally {
+        restore();
+        vi.useRealTimers();
+      }
+    });
+
+    it("15. Timeout retains prompt-only reservation via reportSuccessAsync with activeModel", async () => {
+      vi.useFakeTimers();
+      vi.setSystemTime(new Date("2026-12-27T20:00:00.000Z"));
+      try {
+        const mockFetch = vi.fn(async (_url: unknown, init?: RequestInit) =>
+          hangUntilAbort(init),
+        );
+
+        const gateway = new GeminiModelGateway({
+          apiKey: FAKE_API_KEY,
+          fetchFn: mockFetch as unknown as typeof fetch,
+          sleepFn: async () => {},
+        });
+
+        const reportSuccessSpy = vi.spyOn(gateway.getKeyPool(), "reportSuccessAsync");
+        const releaseSpy = vi.spyOn(gateway.getKeyPool(), "releaseReservationAsync");
+
+        const promise = gateway.complete(
+          makeRequest({
+            routeKey: "generation.lesson",
+            stage: "lesson",
+            disableModelFallback: true,
+          }),
+        );
+        const caught = promise.catch((e) => e);
+        await vi.advanceTimersByTimeAsync(180_000);
+        await caught;
+
+        expect(reportSuccessSpy).toHaveBeenCalledTimes(1);
+        expect(reportSuccessSpy).toHaveBeenCalledWith(
+          "key-1",
+          expect.objectContaining({
+            model: "gemini-4-hydrogen",
+            reservationId: expect.any(String),
+            actualTokens: expect.any(Number),
+          }),
+        );
+        expect(releaseSpy).not.toHaveBeenCalled();
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+
+    it("16. Non-timeout network error releases reservation via releaseReservationAsync", async () => {
+      const mockFetch = vi.fn(async () => {
+        throw new Error("ECONNRESET");
+      });
+
+      const gateway = new GeminiModelGateway({
+        apiKey: FAKE_API_KEY,
+        fetchFn: mockFetch as unknown as typeof fetch,
+        sleepFn: async () => {},
+      });
+
+      const reportSuccessSpy = vi.spyOn(gateway.getKeyPool(), "reportSuccessAsync");
+      const releaseSpy = vi.spyOn(gateway.getKeyPool(), "releaseReservationAsync");
+
+      await expect(
+        gateway.complete(
+          makeRequest({
+            routeKey: "generation.lesson",
+            stage: "lesson",
+            disableModelFallback: true,
+          }),
+        ),
+      ).rejects.toMatchObject({ code: "service_unavailable" });
+
+      expect(releaseSpy).toHaveBeenCalledTimes(2);
+      expect(reportSuccessSpy).not.toHaveBeenCalled();
+    });
+
+    it("17. Existing HTTP 503 fallback behavior remains intact on generation.lesson", async () => {
+      const calledModels: string[] = [];
+      const mockFetch = vi.fn(async (url: unknown) => {
+        const model = extractModelFromUrl(url);
+        calledModels.push(model);
+        if (model === "gemini-4-hydrogen") {
+          return new Response(
+            JSON.stringify({
+              error: { code: 503, message: "Model overloaded", status: "UNAVAILABLE" },
+            }),
+            { status: 503, headers: { "Content-Type": "application/json" } },
+          );
+        }
+        return makeSuccessResponse();
+      });
+
+      const gateway = new GeminiModelGateway({
+        apiKeys: [FAKE_API_KEY, FAKE_API_KEY_2],
+        fetchFn: mockFetch as unknown as typeof fetch,
+        sleepFn: async () => {},
+      });
+
+      const result = await gateway.complete(
+        makeRequest({ routeKey: "generation.lesson", stage: "lesson" }),
+      );
+
+      expect(result.model).toBe("gemini-3.8-flash");
+      expect(calledModels).toEqual([
+        "gemini-4-hydrogen",
+        "gemini-4-hydrogen",
+        "gemini-4-hydrogen",
+        "gemini-3.8-flash",
+      ]);
+      expect(gateway.getKeyPool().getSlotsSummary().every((s) => s.state === "healthy")).toBe(true);
+    });
+
+    it("18. External AbortError (Worker SIGTERM without req.signal) retries same model only with no model fallback and releases reservation", async () => {
+      const calledModels: string[] = [];
+      const mockFetch = vi.fn(async (url: unknown) => {
+        calledModels.push(extractModelFromUrl(url));
+        const abortErr = new Error("Worker SIGTERM");
+        abortErr.name = "AbortError";
+        throw abortErr;
+      });
+
+      const gateway = new GeminiModelGateway({
+        apiKey: FAKE_API_KEY,
+        fetchFn: mockFetch as unknown as typeof fetch,
+        sleepFn: async () => {},
+      });
+
+      const reportSuccessSpy = vi.spyOn(gateway.getKeyPool(), "reportSuccessAsync");
+      const releaseSpy = vi.spyOn(gateway.getKeyPool(), "releaseReservationAsync");
+
+      await expect(
+        gateway.complete(
+          makeRequest({
+            routeKey: "generation.lesson",
+            stage: "lesson",
+            model: "gemini-3.8-flash",
+            disableModelFallback: false,
+          }),
+        ),
+      ).rejects.toMatchObject({ code: "service_unavailable" });
+
+      expect(calledModels).toEqual([
+        "gemini-3.8-flash",
+        "gemini-3.8-flash",
+        "gemini-3.8-flash",
+      ]);
+      expect(releaseSpy).toHaveBeenCalledTimes(3);
+      expect(reportSuccessSpy).not.toHaveBeenCalled();
+    });
+
+    it("19. Client req.signal abort fails immediately with no retry and no model fallback", async () => {
+      const calledModels: string[] = [];
+      const controller = new AbortController();
+      const mockFetch = vi.fn(async (url: unknown) => {
+        calledModels.push(extractModelFromUrl(url));
+        controller.abort(new Error("Client cancelled"));
+        const abortErr = new Error("Client cancelled");
+        abortErr.name = "AbortError";
+        throw abortErr;
+      });
+
+      const gateway = new GeminiModelGateway({
+        apiKey: FAKE_API_KEY,
+        fetchFn: mockFetch as unknown as typeof fetch,
+        sleepFn: async () => {},
+      });
+
+      await expect(
+        gateway.complete(
+          makeRequest({
+            routeKey: "generation.lesson",
+            stage: "lesson",
+            signal: controller.signal,
+          }),
+        ),
+      ).rejects.toThrow("Client cancelled");
+
+      expect(calledModels).toEqual(["gemini-4-hydrogen"]);
+    });
+  });
 });
 

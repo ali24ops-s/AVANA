@@ -39,7 +39,10 @@ import { NotificationService } from "@avana/api/notifications/notification-servi
 import { DrizzleWalletStore } from "@avana/api/wallet/wallet-store";
 import { WalletService } from "@avana/api/wallet/wallet-service";
 import { TelegramClient } from "@avana/api/observability/telegram-client";
-import { AdminAlertService } from "@avana/api/observability/admin-alert-service";
+import {
+  AdminAlertService,
+  buildGenerationFailedAlertPayload,
+} from "@avana/api/observability/admin-alert-service";
 import { DrizzleAssertionPublishingStore } from "@avana/api/pocket/drizzle-assertion-publishing-store";
 import { PocketEventHandlerRegistry } from "@avana/api/pocket/pocket-event-handler";
 import { AssertionPublishedHandler } from "@avana/api/pocket/assertion-published-handler";
@@ -143,17 +146,13 @@ export async function composeWorker(
   auditService.addListener((events) => {
     for (const event of events) {
       if (event.action === "generation.failed") {
+        const alertPayload = buildGenerationFailedAlertPayload(event, {
+          cooldownPrefix: "worker",
+        });
         void adminAlertService.notifyCritical(
           "generation.failed",
           "شکست نهایی فرآیند تولید محتوا در ورکر",
-          {
-            details: {
-              documentId: event.entityId,
-              errorCode: String(event.details?.errorCode ?? "unknown"),
-              retryCount: Number(event.details?.retryCount ?? 0),
-            },
-            cooldownKey: `worker:generation.failed:${event.entityId}:${event.details?.errorCode}`,
-          },
+          alertPayload,
         );
       }
     }

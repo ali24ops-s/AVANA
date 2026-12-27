@@ -2,7 +2,10 @@ import { describe, expect, it, vi } from "vitest";
 import { EventEmitter } from "node:events";
 import type https from "node:https";
 import { TelegramClient, type TelegramInlineKeyboardMarkup } from "../observability/telegram-client.js";
-import { AdminAlertService } from "../observability/admin-alert-service.js";
+import {
+  AdminAlertService,
+  buildGenerationFailedAlertPayload,
+} from "../observability/admin-alert-service.js";
 import { AuditService } from "../observability/audit-service.js";
 import { InMemoryAuditStore } from "../observability/test/in-memory-stores.js";
 import { createApp } from "../server/createApp.js";
@@ -642,14 +645,7 @@ describe("Telegram Operational Alerts Test Suite", () => {
             void mockAlertService.notifyCritical(
               "generation.failed",
               "شکست نهایی فرآیند تولید محتوا",
-              {
-                details: {
-                  documentId: event.entityId,
-                  errorCode: String(event.details?.errorCode ?? "unknown"),
-                  retryCount: Number(event.details?.retryCount ?? 0),
-                },
-                cooldownKey: `generation.failed:${event.entityId}:${event.details?.errorCode}`,
-              },
+              buildGenerationFailedAlertPayload(event),
             );
           }
         }
@@ -682,6 +678,95 @@ describe("Telegram Operational Alerts Test Suite", () => {
           cooldownKey: "generation.failed:doc-failed-001:model_overloaded",
         }),
       );
+    });
+
+    it("maps canonical snake_case error_code and retry_count and prefers them over camelCase", () => {
+      const payload = buildGenerationFailedAlertPayload(
+        {
+          entityId: "doc-snake-001",
+          details: {
+            error_code: "service_unavailable",
+            retry_count: 2,
+            errorCode: "legacy_code",
+            retryCount: 9,
+          },
+        },
+        { cooldownPrefix: "worker" },
+      );
+
+      expect(payload).toEqual({
+        details: {
+          documentId: "doc-snake-001",
+          errorCode: "service_unavailable",
+          retryCount: 2,
+        },
+        cooldownKey: "worker:generation.failed:doc-snake-001:service_unavailable",
+      });
+    });
+
+    it("preserves camelCase backward compatibility for legacy generation.failed events", () => {
+      const payload = buildGenerationFailedAlertPayload({
+        entityId: "doc-camel-001",
+        details: {
+          errorCode: "timeout",
+          retryCount: 1,
+        },
+      });
+
+      expect(payload).toEqual({
+        details: {
+          documentId: "doc-camel-001",
+          errorCode: "timeout",
+          retryCount: 1,
+        },
+        cooldownKey: "generation.failed:doc-camel-001:timeout",
+      });
+    });
+
+    it("handles missing optional metadata without inventing retryCount and falls back cleanly for empty error code", () => {
+      const missingAll = buildGenerationFailedAlertPayload({
+        entityId: "doc-missing-001",
+        details: {},
+      });
+      expect(missingAll).toEqual({
+        details: {
+          documentId: "doc-missing-001",
+          errorCode: "unknown",
+        },
+        cooldownKey: "generation.failed:doc-missing-001:unknown",
+      });
+      expect("retryCount" in missingAll.details).toBe(false);
+
+      const zeroRetry = buildGenerationFailedAlertPayload({
+        entityId: "doc-zero-001",
+        details: {
+          error_code: "service_unavailable",
+          retry_count: 0,
+        },
+      });
+      expect(zeroRetry).toEqual({
+        details: {
+          documentId: "doc-zero-001",
+          errorCode: "service_unavailable",
+          retryCount: 0,
+        },
+        cooldownKey: "generation.failed:doc-zero-001:service_unavailable",
+      });
+
+      const blankErrorCode = buildGenerationFailedAlertPayload({
+        entityId: "doc-blank-001",
+        details: {
+          error_code: "   ",
+          errorCode: "rate_limit_exceeded",
+        },
+      });
+      expect(blankErrorCode).toEqual({
+        details: {
+          documentId: "doc-blank-001",
+          errorCode: "rate_limit_exceeded",
+        },
+        cooldownKey: "generation.failed:doc-blank-001:rate_limit_exceeded",
+      });
     });
 
     it("does not trigger alert for non-failure audit actions (e.g. content.generated)", async () => {

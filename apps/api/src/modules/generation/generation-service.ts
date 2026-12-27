@@ -6147,8 +6147,12 @@ export class GenerationService {
         organizationId,
         err instanceof Error ? err.message : String(err),
       );
+      let latestDocumentRetryCount = doc.retryCount || 0;
       for (const sDoc of allSourceDocs) {
         const latestDoc = await this.requireDocument(organizationId, sDoc.id).catch(() => sDoc);
+        if (sDoc.id === documentId) {
+          latestDocumentRetryCount = latestDoc.retryCount || 0;
+        }
         const hasExtractedState =
           latestDoc.status === "extracted" ||
           latestDoc.status === "review_pending" ||
@@ -6192,20 +6196,24 @@ export class GenerationService {
           }
         }
 
+        const nextRetryCount = (latestDoc.retryCount || 0) + 1;
         await this.documentStore.update({
           ...latestDoc,
           status: "failed",
           errorCode,
-          retryCount: (latestDoc.retryCount || 0) + 1,
+          retryCount: nextRetryCount,
           updatedAt: nowErr,
         });
+        if (sDoc.id === documentId) {
+          latestDocumentRetryCount = nextRetryCount;
+        }
       }
       if (this.auditService) {
         await this.auditService.emit([
           auditGenerationFailed(actor.userId, organizationId, documentId, {
             type: "lesson",
             errorCode,
-            retryCount: (doc.retryCount || 0) + 1,
+            retryCount: latestDocumentRetryCount,
           }),
         ]);
       }
