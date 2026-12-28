@@ -1,14 +1,8 @@
 /**
  * Central Gemini Model Routing Table & Parameter Compatibility Layer.
  *
- * Maps AVANA service/stage routes to Primary and Fallback Gemini models:
- * - GenerationService (Lessons)       : gemini-4-hydrogen -> gemini-3.5-flash-lite
- * - PresentationGenerationService     : gemini-4-hydrogen -> gemini-3.5-flash-lite
- * - GenerationService (Flashcards)    : gemini-3.8-flash  -> gemini-3.5-flash-lite
- * - GenerationService (Quizzes)       : gemini-3.8-flash  -> gemini-3.5-flash-lite
- * - User File Quiz                    : gemini-3.8-flash  -> gemini-3.5-flash-lite
- * - Studio Exam (Processor & AI)      : gemini-3.8-flash  -> gemini-3.5-flash-lite
- * - Site Assistants (AssistantService): gemini-3.5-flash-lite (no fallback)
+ * Single-Model Architecture for ALL Gemini-powered AVANA capabilities:
+ * - Exclusive model: gemini-3.5-flash-lite (no failover to Hydrogen or 3.8)
  */
 
 export const GEMINI_MODEL_HYDROGEN_4 = "gemini-4-hydrogen" as const;
@@ -49,14 +43,23 @@ export interface GeminiTimeoutFallbackPolicy {
   maxTotalAttempts: number;
 }
 
-export const LESSON_TIMEOUT_FALLBACK_POLICY: Readonly<GeminiTimeoutFallbackPolicy> = {
-  maxTotalDurationMs: 480_000,
+/**
+ * Bounded timeout/network policy for single-model content generation routes.
+ * Prevents long multi-attempt hangs on request timeout while keeping a single
+ * fast retry for transient network errors (<30s).
+ */
+export const SINGLE_MODEL_TIMEOUT_POLICY: Readonly<GeminiTimeoutFallbackPolicy> = {
+  maxTotalDurationMs: 240_000,
   primaryAttemptTimeoutMs: 180_000,
-  fallbackAttemptTimeoutMs: 135_000,
+  fallbackAttemptTimeoutMs: 0,
   maxFastRetriesPerModel: 1,
   fastNetworkErrorThresholdMs: 30_000,
-  maxTotalAttempts: 4,
+  maxTotalAttempts: 2,
 };
+
+/** @deprecated Kept as alias to SINGLE_MODEL_TIMEOUT_POLICY for backwards compatibility. */
+export const LESSON_TIMEOUT_FALLBACK_POLICY: Readonly<GeminiTimeoutFallbackPolicy> =
+  SINGLE_MODEL_TIMEOUT_POLICY;
 
 export interface GeminiModelRoute {
   primaryModel: SupportedGeminiModel;
@@ -66,33 +69,38 @@ export interface GeminiModelRoute {
 
 export const GEMINI_MODEL_ROUTING_TABLE: Record<GeminiRouteKey, GeminiModelRoute> = {
   "generation.lesson": {
-    primaryModel: GEMINI_MODEL_HYDROGEN_4,
-    fallbackModels: [GEMINI_MODEL_FLASH_3_8, GEMINI_MODEL_FLASH_LITE_3_5],
-    timeoutFallbackPolicy: LESSON_TIMEOUT_FALLBACK_POLICY,
+    primaryModel: GEMINI_MODEL_FLASH_LITE_3_5,
+    fallbackModels: [],
+    timeoutFallbackPolicy: SINGLE_MODEL_TIMEOUT_POLICY,
   },
   presentation: {
-    primaryModel: GEMINI_MODEL_HYDROGEN_4,
-    fallbackModels: [GEMINI_MODEL_FLASH_3_8, GEMINI_MODEL_FLASH_LITE_3_5],
+    primaryModel: GEMINI_MODEL_FLASH_LITE_3_5,
+    fallbackModels: [],
+    timeoutFallbackPolicy: SINGLE_MODEL_TIMEOUT_POLICY,
   },
   audio_transcription: {
-    primaryModel: GEMINI_MODEL_HYDROGEN_4,
-    fallbackModels: [GEMINI_MODEL_FLASH_3_8, GEMINI_MODEL_FLASH_LITE_3_5],
+    primaryModel: GEMINI_MODEL_FLASH_LITE_3_5,
+    fallbackModels: [],
   },
   "generation.flashcard": {
-    primaryModel: GEMINI_MODEL_FLASH_3_8,
-    fallbackModels: [GEMINI_MODEL_FLASH_LITE_3_5],
+    primaryModel: GEMINI_MODEL_FLASH_LITE_3_5,
+    fallbackModels: [],
+    timeoutFallbackPolicy: SINGLE_MODEL_TIMEOUT_POLICY,
   },
   "generation.quiz": {
-    primaryModel: GEMINI_MODEL_FLASH_3_8,
-    fallbackModels: [GEMINI_MODEL_FLASH_LITE_3_5],
+    primaryModel: GEMINI_MODEL_FLASH_LITE_3_5,
+    fallbackModels: [],
+    timeoutFallbackPolicy: SINGLE_MODEL_TIMEOUT_POLICY,
   },
   user_file_quiz: {
-    primaryModel: GEMINI_MODEL_FLASH_3_8,
-    fallbackModels: [GEMINI_MODEL_FLASH_LITE_3_5],
+    primaryModel: GEMINI_MODEL_FLASH_LITE_3_5,
+    fallbackModels: [],
+    timeoutFallbackPolicy: SINGLE_MODEL_TIMEOUT_POLICY,
   },
   studio_exam: {
-    primaryModel: GEMINI_MODEL_FLASH_3_8,
-    fallbackModels: [GEMINI_MODEL_FLASH_LITE_3_5],
+    primaryModel: GEMINI_MODEL_FLASH_LITE_3_5,
+    fallbackModels: [],
+    timeoutFallbackPolicy: SINGLE_MODEL_TIMEOUT_POLICY,
   },
   assistant: {
     primaryModel: GEMINI_MODEL_FLASH_LITE_3_5,
@@ -101,18 +109,22 @@ export const GEMINI_MODEL_ROUTING_TABLE: Record<GeminiRouteKey, GeminiModelRoute
   "generation.planning": {
     primaryModel: GEMINI_MODEL_FLASH_LITE_3_5,
     fallbackModels: [],
+    timeoutFallbackPolicy: SINGLE_MODEL_TIMEOUT_POLICY,
   },
   "generation.review_summary": {
     primaryModel: GEMINI_MODEL_FLASH_LITE_3_5,
     fallbackModels: [],
+    timeoutFallbackPolicy: SINGLE_MODEL_TIMEOUT_POLICY,
   },
   mind_map: {
     primaryModel: GEMINI_MODEL_FLASH_LITE_3_5,
     fallbackModels: [],
+    timeoutFallbackPolicy: SINGLE_MODEL_TIMEOUT_POLICY,
   },
   personal_summary: {
     primaryModel: GEMINI_MODEL_FLASH_LITE_3_5,
     fallbackModels: [],
+    timeoutFallbackPolicy: SINGLE_MODEL_TIMEOUT_POLICY,
   },
   chemical_classifier: {
     primaryModel: GEMINI_MODEL_FLASH_LITE_3_5,
@@ -167,42 +179,18 @@ export function resolveGeminiTimeoutFallbackPolicy(
  * Resolve a routeKey or stage name into Primary + Fallback models.
  */
 export function resolveGeminiModelRoute(
-  routeKeyOrStage?: string,
-  options?: {
+  _routeKeyOrStage?: string,
+  _options?: {
     overrideModel?: string;
     overrideFallbackModels?: string[];
     disableFallback?: boolean;
   },
 ): { primaryModel: string; fallbackModels: string[] } {
-  const route = resolveRouteDefinition(routeKeyOrStage);
-
-  if (options?.overrideModel && options.overrideModel.trim().length > 0) {
-    const primaryModel = options.overrideModel.trim();
-    if (options.disableFallback) {
-      return { primaryModel, fallbackModels: [] };
-    }
-    if (options.overrideFallbackModels !== undefined) {
-      return {
-        primaryModel,
-        fallbackModels: [...options.overrideFallbackModels],
-      };
-    }
-    // Derive remaining fallback models from the resolved route in priority order
-    const fullChain: string[] = [route.primaryModel, ...route.fallbackModels];
-    const idx = fullChain.indexOf(primaryModel);
-    const derivedFallbacks =
-      idx >= 0
-        ? fullChain.slice(idx + 1)
-        : fullChain.filter((m) => m !== primaryModel);
-    return {
-      primaryModel,
-      fallbackModels: derivedFallbacks,
-    };
-  }
-
+  // Enforce single-model policy globally across all Gemini routes:
+  // ignore any stale pinned/override model or fallback list.
   return {
-    primaryModel: route.primaryModel,
-    fallbackModels: options?.disableFallback ? [] : [...route.fallbackModels],
+    primaryModel: GEMINI_MODEL_FLASH_LITE_3_5,
+    fallbackModels: [],
   };
 }
 
@@ -210,11 +198,7 @@ export function resolveGeminiModelRoute(
  * Checks if a model ID is supported for Presentation Assistant.
  */
 export function isAllowedPresentationModel(model: string): boolean {
-  return (
-    model === GEMINI_MODEL_HYDROGEN_4 ||
-    model === GEMINI_MODEL_FLASH_LITE_3_5 ||
-    model === GEMINI_MODEL_FLASH_3_8
-  );
+  return model === GEMINI_MODEL_FLASH_LITE_3_5;
 }
 
 /**

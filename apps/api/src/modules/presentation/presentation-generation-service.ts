@@ -305,7 +305,7 @@ export class PresentationGenerationService {
     ) {
       throw new DomainError(
         "unprocessable",
-        `Presentation Assistant requires an allowed Gemini model (gemini-4-hydrogen, gemini-3.8-flash, or ${PRESENTATION_CANONICAL_MODEL}), but configured gateway model is "${this.deps.gateway.model}".`,
+        `Presentation Assistant requires ${PRESENTATION_CANONICAL_MODEL}, but configured gateway model is "${this.deps.gateway.model}".`,
       );
     }
 

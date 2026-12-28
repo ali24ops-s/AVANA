@@ -90,7 +90,7 @@ function makeAudioReq() {
 }
 
 describe("Unified Gemini Model Fallback", () => {
-  it("1. switches from gemini-4-hydrogen to gemini-3.8-flash when all Hydrogen projects exhaust RPD", async () => {
+  it("1. stays on gemini-3.5-flash-lite for generation.lesson and rotates projects on RPD without calling Hydrogen or 3.8", async () => {
     const pool = makeMultiProjectPool();
     const calledUrls: string[] = [];
 
@@ -100,44 +100,43 @@ describe("Unified Gemini Model Fallback", () => {
       fetchFn: async (input) => {
         const url = String(input);
         calledUrls.push(url);
-        if (url.includes(GEMINI_MODEL_HYDROGEN_4)) {
+        if (calledUrls.length === 1) {
           return makeRpd429Response();
         }
-        return makeOkGeminiResponse('{"lesson":"ok"}', GEMINI_MODEL_FLASH_3_8);
-      },
-    });
-
-    const result = await gateway.complete(makeCompletionReq({ routeKey: "generation.lesson" }));
-    expect(result.model).toBe(GEMINI_MODEL_FLASH_3_8);
-    expect(calledUrls.filter((u) => u.includes(GEMINI_MODEL_HYDROGEN_4))).toHaveLength(2);
-    expect(calledUrls.filter((u) => u.includes(GEMINI_MODEL_FLASH_3_8))).toHaveLength(1);
-  });
-
-  it("2. switches from gemini-3.8-flash to gemini-3.5-flash-lite when all 3.8 projects exhaust RPD", async () => {
-    const pool = makeMultiProjectPool();
-    const calledUrls: string[] = [];
-
-    const gateway = new GeminiModelGateway({
-      keyPool: pool,
-      sleepFn: async () => {},
-      fetchFn: async (input) => {
-        const url = String(input);
-        calledUrls.push(url);
-        if (url.includes(GEMINI_MODEL_HYDROGEN_4) || url.includes(GEMINI_MODEL_FLASH_3_8)) {
-          return makeRpd429Response();
-        }
-        return makeOkGeminiResponse('{"lesson":"fallback"}', GEMINI_MODEL_FLASH_LITE_3_5);
+        return makeOkGeminiResponse('{"lesson":"ok"}', GEMINI_MODEL_FLASH_LITE_3_5);
       },
     });
 
     const result = await gateway.complete(makeCompletionReq({ routeKey: "generation.lesson" }));
     expect(result.model).toBe(GEMINI_MODEL_FLASH_LITE_3_5);
-    expect(calledUrls.filter((u) => u.includes(GEMINI_MODEL_HYDROGEN_4))).toHaveLength(2);
-    expect(calledUrls.filter((u) => u.includes(GEMINI_MODEL_FLASH_3_8))).toHaveLength(2);
-    expect(calledUrls.filter((u) => u.includes(GEMINI_MODEL_FLASH_LITE_3_5))).toHaveLength(1);
+    expect(calledUrls.filter((u) => u.includes(GEMINI_MODEL_HYDROGEN_4))).toHaveLength(0);
+    expect(calledUrls.filter((u) => u.includes(GEMINI_MODEL_FLASH_3_8))).toHaveLength(0);
+    expect(calledUrls.filter((u) => u.includes(GEMINI_MODEL_FLASH_LITE_3_5))).toHaveLength(2);
   });
 
-  it("3. Voice (transcribeAudio) succeeds with fallback model when Hydrogen RPD is exhausted across all projects", async () => {
+  it("2. fails cleanly on gemini-3.5-flash-lite when all projects exhaust RPD without falling back to Hydrogen or 3.8", async () => {
+    const pool = makeMultiProjectPool();
+    const calledUrls: string[] = [];
+
+    const gateway = new GeminiModelGateway({
+      keyPool: pool,
+      sleepFn: async () => {},
+      fetchFn: async (input) => {
+        const url = String(input);
+        calledUrls.push(url);
+        return makeRpd429Response();
+      },
+    });
+
+    await expect(
+      gateway.complete(makeCompletionReq({ routeKey: "generation.lesson" })),
+    ).rejects.toThrow(DomainError);
+    expect(calledUrls.filter((u) => u.includes(GEMINI_MODEL_HYDROGEN_4))).toHaveLength(0);
+    expect(calledUrls.filter((u) => u.includes(GEMINI_MODEL_FLASH_3_8))).toHaveLength(0);
+    expect(calledUrls.filter((u) => u.includes(GEMINI_MODEL_FLASH_LITE_3_5))).toHaveLength(2);
+  });
+
+  it("3. Voice (transcribeAudio) stays on gemini-3.5-flash-lite and rotates projects on RPD without calling Hydrogen or 3.8", async () => {
     const pool = makeMultiProjectPool();
     const generateModels: string[] = [];
 
@@ -158,7 +157,7 @@ describe("Unified Gemini Model Fallback", () => {
           const match = url.match(/models\/([^:]+):generateContent/);
           const model = match ? decodeURIComponent(match[1]) : "unknown";
           generateModels.push(model);
-          if (model === GEMINI_MODEL_HYDROGEN_4) {
+          if (generateModels.length === 1) {
             return makeRpd429Response();
           }
           return makeOkGeminiResponse(
@@ -171,11 +170,10 @@ describe("Unified Gemini Model Fallback", () => {
     });
 
     const result = await gateway.transcribeAudio(makeAudioReq());
-    expect(result.model).toBe(GEMINI_MODEL_FLASH_3_8);
+    expect(result.model).toBe(GEMINI_MODEL_FLASH_LITE_3_5);
     expect(generateModels).toEqual([
-      GEMINI_MODEL_HYDROGEN_4,
-      GEMINI_MODEL_HYDROGEN_4,
-      GEMINI_MODEL_FLASH_3_8,
+      GEMINI_MODEL_FLASH_LITE_3_5,
+      GEMINI_MODEL_FLASH_LITE_3_5,
     ]);
   });
 
@@ -206,7 +204,7 @@ describe("Unified Gemini Model Fallback", () => {
         if (url.includes(":generateContent")) {
           return makeOkGeminiResponse(
             JSON.stringify({ segments: [{ start_time: "00:00", end_time: "00:05", text: "ok" }] }),
-            GEMINI_MODEL_HYDROGEN_4,
+            GEMINI_MODEL_FLASH_LITE_3_5,
           );
         }
         return new Response(null, { status: 200 });
@@ -214,7 +212,7 @@ describe("Unified Gemini Model Fallback", () => {
     });
 
     const result = await gateway.transcribeAudio(makeAudioReq());
-    expect(result.model).toBe(GEMINI_MODEL_HYDROGEN_4);
+    expect(result.model).toBe(GEMINI_MODEL_FLASH_LITE_3_5);
     expect(uploadKeys).toEqual(["AIza-test-key-1", "AIza-test-key-2"]);
   });
 
@@ -241,10 +239,11 @@ describe("Unified Gemini Model Fallback", () => {
     expect(releaseSpy).toHaveBeenCalledTimes(1);
   });
 
-  it("6. records exact activeModel in reportFailureAsync and reportSuccessAsync for transcribeAudio", async () => {
+  it("6. records exact activeModel gemini-3.5-flash-lite in reportFailureAsync and reportSuccessAsync for transcribeAudio", async () => {
     const pool = makeMultiProjectPool();
     const failureSpy = vi.spyOn(pool, "reportFailureAsync");
     const successSpy = vi.spyOn(pool, "reportSuccessAsync");
+    let genAttempt = 0;
 
     const gateway = new GeminiModelGateway({
       keyPool: pool,
@@ -259,13 +258,14 @@ describe("Unified Gemini Model Fallback", () => {
             { status: 200 },
           );
         }
-        if (url.includes(GEMINI_MODEL_HYDROGEN_4)) {
-          return makeRpd429Response();
-        }
-        if (url.includes(GEMINI_MODEL_FLASH_3_8)) {
+        if (url.includes(":generateContent")) {
+          genAttempt += 1;
+          if (genAttempt === 1) {
+            return makeRpd429Response();
+          }
           return makeOkGeminiResponse(
             JSON.stringify({ segments: [{ start_time: "00:00", end_time: "00:05", text: "ok" }] }),
-            GEMINI_MODEL_FLASH_3_8,
+            GEMINI_MODEL_FLASH_LITE_3_5,
           );
         }
         return new Response(null, { status: 200 });
@@ -278,21 +278,15 @@ describe("Unified Gemini Model Fallback", () => {
       "key-1",
       "quota_exhausted",
       expect.any(Number),
-      expect.objectContaining({ model: GEMINI_MODEL_HYDROGEN_4 }),
-    );
-    expect(failureSpy).toHaveBeenCalledWith(
-      "key-2",
-      "quota_exhausted",
-      expect.any(Number),
-      expect.objectContaining({ model: GEMINI_MODEL_HYDROGEN_4 }),
+      expect.objectContaining({ model: GEMINI_MODEL_FLASH_LITE_3_5 }),
     );
     expect(successSpy).toHaveBeenCalledWith(
-      "key-1",
-      expect.objectContaining({ model: GEMINI_MODEL_FLASH_3_8 }),
+      "key-2",
+      expect.objectContaining({ model: GEMINI_MODEL_FLASH_LITE_3_5 }),
     );
   });
 
-  it("7. does NOT downgrade model solely due to RPM/TPM 429 rate limits", async () => {
+  it("7. does NOT switch model on RPM/TPM 429 rate limits and stays on gemini-3.5-flash-lite", async () => {
     const pool = makeMultiProjectPool();
     const calledUrls: string[] = [];
 
@@ -310,7 +304,8 @@ describe("Unified Gemini Model Fallback", () => {
       gateway.complete(makeCompletionReq({ routeKey: "generation.lesson" })),
     ).rejects.toThrow(DomainError);
 
-    expect(calledUrls.every((u) => u.includes(GEMINI_MODEL_HYDROGEN_4))).toBe(true);
+    expect(calledUrls.every((u) => u.includes(GEMINI_MODEL_FLASH_LITE_3_5))).toBe(true);
+    expect(calledUrls.some((u) => u.includes(GEMINI_MODEL_HYDROGEN_4))).toBe(false);
     expect(calledUrls.some((u) => u.includes(GEMINI_MODEL_FLASH_3_8))).toBe(false);
   });
 
@@ -336,14 +331,14 @@ describe("Unified Gemini Model Fallback", () => {
     expect(callCount).toBe(1);
   });
 
-  it("9. preserves model priority order across sequential chunks when pinned model is passed", () => {
+  it("9. enforces single model gemini-3.5-flash-lite for content generation even when pinned model is passed", () => {
     const fromHydrogen = resolveGeminiModelRoute("generation.lesson", {
       overrideModel: GEMINI_MODEL_HYDROGEN_4,
       disableFallback: false,
     });
     expect(fromHydrogen).toEqual({
-      primaryModel: GEMINI_MODEL_HYDROGEN_4,
-      fallbackModels: [GEMINI_MODEL_FLASH_3_8, GEMINI_MODEL_FLASH_LITE_3_5],
+      primaryModel: GEMINI_MODEL_FLASH_LITE_3_5,
+      fallbackModels: [],
     });
 
     const fromFlash38 = resolveGeminiModelRoute("generation.lesson", {
@@ -351,8 +346,8 @@ describe("Unified Gemini Model Fallback", () => {
       disableFallback: false,
     });
     expect(fromFlash38).toEqual({
-      primaryModel: GEMINI_MODEL_FLASH_3_8,
-      fallbackModels: [GEMINI_MODEL_FLASH_LITE_3_5],
+      primaryModel: GEMINI_MODEL_FLASH_LITE_3_5,
+      fallbackModels: [],
     });
   });
 
@@ -418,7 +413,7 @@ describe("Unified Gemini Model Fallback", () => {
     });
 
     await expect(gateway.transcribeAudio(makeAudioReq())).rejects.toThrow(DomainError);
-    // 3 bounded attempts per model across Hydrogen -> 3.8-flash -> 3.5-flash-lite = 9 total
-    expect(callCount).toBe(9);
+    // 3 bounded attempts on single model gemini-3.5-flash-lite
+    expect(callCount).toBe(3);
   });
 });

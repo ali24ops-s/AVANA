@@ -752,10 +752,10 @@ describe("Gemini 503 — Mandatory Architectural Requirements (Tests 11-15)", ()
 
     const mockFetch = vi.fn(async (url: unknown, init?: RequestInit) => {
       const urlStr = String(url);
-      if (init?.method === "GET" && urlStr.includes("/v1beta/models/gemini-3.8-flash")) {
+      if (init?.method === "GET" && urlStr.includes("/v1beta/models/gemini-3.5-flash-lite")) {
         metadataGetCount += 1;
         return new Response(
-          JSON.stringify({ name: "models/gemini-3.8-flash", outputTokenLimit: 65536 }),
+          JSON.stringify({ name: "models/gemini-3.5-flash-lite", outputTokenLimit: 65536 }),
           { status: 200, headers: { "Content-Type": "application/json" } },
         );
       }
@@ -770,7 +770,7 @@ describe("Gemini 503 — Mandatory Architectural Requirements (Tests 11-15)", ()
             { content: { parts: [{ text: "{\"questions\":[]}" }], role: "model" }, finishReason: "STOP" },
           ],
           usageMetadata: { promptTokenCount: 10, candidatesTokenCount: 5 },
-          modelVersion: "gemini-3.8-flash",
+          modelVersion: "gemini-3.5-flash-lite",
         }),
         { status: 200, headers: { "Content-Type": "application/json" } },
       );

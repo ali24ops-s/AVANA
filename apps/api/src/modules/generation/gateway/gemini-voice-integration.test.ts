@@ -14,6 +14,7 @@ import {
   GeminiKeyPool,
   GEMINI_MODEL_HYDROGEN_4,
   GEMINI_MODEL_FLASH_3_8,
+  GEMINI_MODEL_FLASH_LITE_3_5,
 } from "./index.js";
 import { GenerationService } from "../generation-service.js";
 import { processGenerationJob } from "../generation-processor.js";
@@ -223,28 +224,23 @@ describe("Gemini Fallback Persistence & Voice Integration", () => {
     ).rejects.toThrow();
 
     expect(calledLessonModelsWorker1).toEqual([
-      GEMINI_MODEL_HYDROGEN_4, // S0
-      GEMINI_MODEL_HYDROGEN_4, // S1
-      GEMINI_MODEL_HYDROGEN_4, // S2
-      GEMINI_MODEL_HYDROGEN_4, // S3 proj-1 429
-      GEMINI_MODEL_HYDROGEN_4, // S3 proj-2 429
-      GEMINI_MODEL_FLASH_3_8,  // S3 fallback
-      GEMINI_MODEL_FLASH_3_8,  // S4 attempt 1
-      GEMINI_MODEL_FLASH_3_8,  // S4 attempt 2 (transient retry)
-      GEMINI_MODEL_FLASH_3_8,  // S4 attempt 3 (transient retry)
+      GEMINI_MODEL_FLASH_LITE_3_5, // S0
+      GEMINI_MODEL_FLASH_LITE_3_5, // S1
+      GEMINI_MODEL_FLASH_LITE_3_5, // S2
+      GEMINI_MODEL_FLASH_LITE_3_5, // S3
+      GEMINI_MODEL_FLASH_LITE_3_5, // S4 attempt 1
+      GEMINI_MODEL_FLASH_LITE_3_5, // S4 attempt 2 (transient retry)
+      GEMINI_MODEL_FLASH_LITE_3_5, // S4 attempt 3 (transient retry)
     ]);
 
-    // Verify pinned model in DB was updated from Hydrogen to gemini-3.8-flash
+    // Verify pinned model in DB is gemini-3.5-flash-lite
     const updatedPin = await chunkRecordStore.findByDocumentAndKey(
       DOC_ID,
       `stage_model_pin:lesson:${jobId}`,
       ORG_ID,
     );
-    expect((updatedPin?.payload as { model?: string; previousModel?: string })?.model).toBe(
-      GEMINI_MODEL_FLASH_3_8,
-    );
-    expect((updatedPin?.payload as { previousModel?: string })?.previousModel).toBe(
-      GEMINI_MODEL_HYDROGEN_4,
+    expect((updatedPin?.payload as { model?: string })?.model).toBe(
+      GEMINI_MODEL_FLASH_LITE_3_5,
     );
 
     // Simulate Worker Restart: new GenerationService & fresh Gateway with Hydrogen capacity restored
@@ -293,8 +289,8 @@ describe("Gemini Fallback Persistence & Voice Integration", () => {
       jobId: jobId as never,
     });
 
-    // Must load planning + S0..S3 from cache and generate ONLY S4 directly on gemini-3.8-flash
-    expect(calledModelsWorker2).toEqual([GEMINI_MODEL_FLASH_3_8]);
+    // Must load planning + S0..S3 from cache and generate ONLY S4 directly on gemini-3.5-flash-lite
+    expect(calledModelsWorker2).toEqual([GEMINI_MODEL_FLASH_LITE_3_5]);
   });
 
   it("4-6. Full Voice Integration: processAudioExtractionJob -> DocumentProcessingService -> AudioTranscriptExtractor -> transcribeAudio falls back to 3.8 Flash and saves extracted chunks", async () => {
@@ -406,11 +402,7 @@ describe("Gemini Fallback Persistence & Voice Integration", () => {
     });
 
     expect(jobResult).toEqual({ document_id: DOC_ID, status: "extracted" });
-    expect(usedModels).toEqual([
-      GEMINI_MODEL_HYDROGEN_4,
-      GEMINI_MODEL_HYDROGEN_4,
-      GEMINI_MODEL_FLASH_3_8,
-    ]);
+    expect(usedModels).toEqual([GEMINI_MODEL_FLASH_LITE_3_5]);
 
     const updatedDoc = await docStore.findByIdForOrganization(DOC_ID, ORG_ID);
     expect(updatedDoc?.status).toBe("extracted");
@@ -499,12 +491,8 @@ describe("Gemini Fallback Persistence & Voice Integration", () => {
       organizationId: ORG_ID,
       documentId: DOC_ID,
     });
-    expect(resA.model).toBe(GEMINI_MODEL_FLASH_3_8);
-    expect(calledModelsA).toEqual([
-      GEMINI_MODEL_HYDROGEN_4,
-      GEMINI_MODEL_HYDROGEN_4,
-      GEMINI_MODEL_FLASH_3_8,
-    ]);
+    expect(resA.model).toBe(GEMINI_MODEL_FLASH_LITE_3_5);
+    expect(calledModelsA).toEqual([GEMINI_MODEL_FLASH_LITE_3_5]);
 
     // Part B: 403 Real Permission Denied -> immediate DomainError("forbidden"), 1 call, reservation released
     const poolB = makeMultiProjectPool();
