@@ -10,10 +10,14 @@ import {
   Loader2,
   PowerOff,
   RefreshCw,
+  RotateCcw,
+  Settings2,
   ShieldAlert,
   ShieldCheck,
+  Wallet,
   X,
 } from "lucide-react";
+import { AdminPackPolicyModal } from "../../components/admin/AdminPackPolicyModal.js";
 import { toPersianDigits } from "@avana/domain";
 import { createApiClient, getApiBaseUrl } from "../../lib/api/client.js";
 import { createOrganizationApi } from "../../lib/api/organizations.js";
@@ -26,7 +30,23 @@ import { useAuth } from "../../providers/AuthProvider.js";
 import { isUserAdmin } from "../../utils/adminPermissions.js";
 
 type OrgLicenseItem = OrganizationProtectedPackLicensesResponse["licenses"][number];
-type AdminActionType = "deactivate" | "transfer" | "revoke";
+type AdminActionType = "deactivate" | "transfer" | "revoke" | "refund";
+
+function formatTomanFa(amount: number): string {
+  return `${toPersianDigits(amount.toLocaleString("en-US"))} تومان`;
+}
+
+function isRefundEligible(item: OrgLicenseItem): boolean {
+  return Boolean(
+    item.accessType === "permanent" &&
+      item.status === "active" &&
+      !item.refundedAt &&
+      !item.refundTransactionId &&
+      item.walletTransactionId &&
+      typeof item.paidAmount === "number" &&
+      item.paidAmount > 0,
+  );
+}
 
 function mapAdminErrorToPersian(err: unknown): string {
   const apiLike =
@@ -55,6 +75,12 @@ function mapAdminErrorToPersian(err: unknown): string {
   }
   if (status === 404 || code === "not_found") {
     return "لایسنس مورد نظر یافت نشد.";
+  }
+  if (status === 409 || code === "conflict") {
+    return raw || "این عملیات قبلاً انجام شده یا با وضعیت فعلی مجوز تداخل دارد.";
+  }
+  if (status === 400 || code === "bad_request") {
+    return raw || "اطلاعات واردشده معتبر نیست. لطفاً مجدداً بررسی کنید.";
   }
   if (status === 429 || code === "too_many_requests") {
     return "تعداد درخواست‌ها بیش از حد مجاز بوده است. لطفاً چند لحظه بعد دوباره تلاش کنید.";
@@ -180,6 +206,7 @@ export function AdminProtectedPackLicensesPage() {
   const [eventsLicenseId, setEventsLicenseId] = useState<string | null>(null);
   const [events, setEvents] = useState<ProtectedPackActivationEventView[]>([]);
   const [isLoadingEvents, setIsLoadingEvents] = useState(false);
+  const [policyPackId, setPolicyPackId] = useState<string | null>(null);
 
   const closeActionModal = useCallback(() => {
     if (isSubmittingRef.current) return;
@@ -297,6 +324,11 @@ export function AdminProtectedPackLicensesPage() {
       } else if (type === "transfer") {
         await api.adminTransferLicense(selectedOrgId, license.id, actionReason.trim());
         setSuccessMsg("انتقال مدیریتی لایسنس انجام شد (بدون مصرف سهمیه انتقال کاربر).");
+      } else if (type === "refund") {
+        const res = await api.refundLicense(selectedOrgId, license.id, actionReason.trim());
+        setSuccessMsg(
+          `بازپرداخت ${formatTomanFa(res.refundedAmount)} به کیف پول کاربر با موفقیت انجام شد و مجوز و دستگاه فعال لغو شدند. شناسه تراکنش بازپرداخت: ${res.refundTransactionId}`,
+        );
       } else {
         await api.revokeLicense(selectedOrgId, license.id, actionReason.trim());
         setSuccessMsg("لایسنس به‌صورت دائمی لغو شد.");
@@ -483,6 +515,8 @@ export function AdminProtectedPackLicensesPage() {
             <div className="space-y-3" data-testid="admin-licenses-list">
               {filteredLicenses.map((item) => {
                 const isRevoked = item.status === "revoked";
+                const isRefunded = Boolean(item.refundedAt || item.refundTransactionId);
+                const canRefund = isRefundEligible(item);
                 const isEventsOpen = eventsLicenseId === item.id;
                 return (
                   <article
@@ -497,18 +531,33 @@ export function AdminProtectedPackLicensesPage() {
                             {item.packId}
                           </span>
                           <span
+                            data-testid={`admin-license-status-${item.id}`}
                             className={`px-2.5 py-0.5 rounded-full text-[11px] font-bold ${
-                              item.status === "active"
-                                ? "bg-[#e4f4ec] text-[#3d8f6e]"
-                                : isRevoked
-                                  ? "bg-[#fde8e8] text-[#b84c4c]"
-                                  : "bg-[#fdf2e4] text-[#c2853f]"
+                              isRefunded
+                                ? "bg-purple-50 text-purple-800 border border-purple-200"
+                                : item.status === "active"
+                                  ? "bg-[#e4f4ec] text-[#3d8f6e]"
+                                  : isRevoked
+                                    ? "bg-[#fde8e8] text-[#b84c4c]"
+                                    : "bg-[#fdf2e4] text-[#c2853f]"
                             }`}
                           >
-                            {item.status === "active" ? "فعال" : isRevoked ? "لغوشده" : "معلق"}
+                            {isRefunded
+                              ? "بازپرداخت‌شده"
+                              : item.status === "active"
+                                ? "فعال"
+                                : isRevoked
+                                  ? "لغوشده"
+                                  : "معلق"}
                           </span>
                           <span className="px-2.5 py-0.5 rounded-full text-[11px] font-medium bg-[#F7F9FA] border border-[#E2E7EA] text-[#5B6268]">
-                            {item.claimMode === "first_claim" ? "First Claim" : "Assigned"}
+                            {item.accessType === "subscription"
+                              ? "اشتراکی"
+                              : item.accessType === "permanent"
+                                ? "دائمی"
+                                : item.claimMode === "first_claim"
+                                  ? "First Claim"
+                                  : "Assigned"}
                           </span>
                         </div>
 
@@ -531,12 +580,47 @@ export function AdminProtectedPackLicensesPage() {
                               {item.activeDevice?.deviceLabel || (item.activeDevice ? "ثبت‌شده" : "ندارد")}
                             </strong>
                           </span>
+                          {typeof item.paidAmount === "number" && item.paidAmount > 0 && (
+                            <span>
+                              مبلغ پرداختی:{" "}
+                              <strong className="text-[#006666]">
+                                {formatTomanFa(item.paidAmount)}
+                              </strong>
+                            </span>
+                          )}
                           <span>انتقال کاربر: {toPersianDigits(item.transferCount)}</span>
                           <span>نسل: {toPersianDigits(item.licenseGeneration)}</span>
                         </div>
+                        {isRefunded && (
+                          <div
+                            data-testid={`admin-license-refund-meta-${item.id}`}
+                            className="rounded-lg border border-purple-200 bg-purple-50/70 px-3 py-1.5 text-[11px] text-purple-900 flex flex-wrap items-center gap-x-4 gap-y-1"
+                          >
+                            <span>زمان بازپرداخت: {formatDateTimeFa(item.refundedAt)}</span>
+                            {item.refundTransactionId && (
+                              <span>
+                                شناسه تراکنش:{" "}
+                                <bdi dir="ltr" className="font-mono">
+                                  {item.refundTransactionId}
+                                </bdi>
+                              </span>
+                            )}
+                            {item.refundReason && <span>دلیل: {item.refundReason}</span>}
+                          </div>
+                        )}
                       </div>
 
                       <div className="flex flex-wrap items-center gap-2 shrink-0">
+                        <button
+                          type="button"
+                          onClick={() => setPolicyPackId(item.packId)}
+                          data-testid={`admin-policy-btn-${item.id}`}
+                          className="inline-flex items-center gap-1.5 rounded-xl border border-[#008080]/35 bg-[#f0fafa] px-3 py-2 text-xs font-bold text-[#006666] hover:bg-[#e0f2f2]"
+                        >
+                          <Settings2 className="w-3.5 h-3.5" />
+                          <span>سیاست فروش</span>
+                        </button>
+
                         <button
                           type="button"
                           onClick={() => void handleToggleEvents(item.id)}
@@ -577,6 +661,33 @@ export function AdminProtectedPackLicensesPage() {
                         >
                           <ArrowLeftRight className="w-3.5 h-3.5" />
                           <span>انتقال مدیریتی</span>
+                        </button>
+
+                        <button
+                          type="button"
+                          disabled={!canRefund}
+                          onClick={(e) => {
+                            lastTriggerRef.current = e.currentTarget;
+                            setModalError(null);
+                            setPendingAction({ type: "refund", license: item });
+                            setActionReason("");
+                          }}
+                          title={
+                            canRefund
+                              ? "بازپرداخت مبلغ پرداخت‌شده به کیف پول و لغو دائمی مجوز"
+                              : item.accessType === "subscription"
+                                ? "مجوز اشتراکی قابل بازپرداخت نیست"
+                                : isRefunded
+                                  ? "این مجوز قبلاً بازپرداخت شده است"
+                                  : isRevoked
+                                    ? "مجوز لغوشده قابل بازپرداخت نیست"
+                                    : "تراکنش پرداخت معتبر برای بازپرداخت وجود ندارد"
+                          }
+                          data-testid={`admin-refund-btn-${item.id}`}
+                          className="inline-flex items-center gap-1.5 rounded-xl border border-purple-200 bg-purple-50 px-3 py-2 text-xs font-bold text-purple-800 hover:bg-purple-100 disabled:opacity-40"
+                        >
+                          <RotateCcw className="w-3.5 h-3.5" />
+                          <span>بازپرداخت و لغو</span>
                         </button>
 
                         <button
@@ -639,6 +750,19 @@ export function AdminProtectedPackLicensesPage() {
         </>
       )}
 
+      {/* Pack Sales Policy Modal */}
+      {policyPackId && selectedOrgId && (
+        <AdminPackPolicyModal
+          api={api}
+          organizationId={selectedOrgId}
+          packId={policyPackId}
+          onClose={() => setPolicyPackId(null)}
+          onSaved={() => {
+            setSuccessMsg("سیاست فروش بسته با موفقیت به‌روزرسانی شد.");
+          }}
+        />
+      )}
+
       {/* Confirmation Modal requiring mandatory reason */}
       {pendingAction &&
         (() => {
@@ -657,11 +781,13 @@ export function AdminProtectedPackLicensesPage() {
                 {/* Header */}
                 <div className="flex items-start justify-between gap-2 px-5 pt-4 pb-3 border-b border-[#E2E7EA]/70 shrink-0">
                   <h3 className="text-sm font-extrabold text-[#1a2226] pt-1">
-                    {pendingAction.type === "revoke"
-                      ? "تأیید لغو دائمی لایسنس (غیرقابل بازگشت)"
-                      : pendingAction.type === "transfer"
-                        ? "تأیید انتقال مدیریتی لایسنس"
-                        : "تأیید غیرفعال‌سازی دستگاه"}
+                    {pendingAction.type === "refund"
+                      ? "تأیید بازپرداخت و لغو دائمی مجوز"
+                      : pendingAction.type === "revoke"
+                        ? "تأیید لغو دائمی لایسنس (غیرقابل بازگشت)"
+                        : pendingAction.type === "transfer"
+                          ? "تأیید انتقال مدیریتی لایسنس"
+                          : "تأیید غیرفعال‌سازی دستگاه"}
                   </h3>
                   <button
                     type="button"
@@ -678,17 +804,71 @@ export function AdminProtectedPackLicensesPage() {
                 <div className="flex-1 min-h-0 overflow-y-auto overscroll-contain px-5 py-4 space-y-4">
                   <div
                     className={`rounded-xl border p-3 text-xs leading-relaxed ${
-                      pendingAction.type === "revoke"
+                      pendingAction.type === "revoke" || pendingAction.type === "refund"
                         ? "border-rose-200 bg-rose-50 text-rose-900"
                         : "border-amber-200 bg-amber-50 text-amber-900"
                     }`}
                   >
-                    {pendingAction.type === "revoke"
-                      ? "هشدار: لغو لایسنس غیرقابل بازگشت است. دستگاه فعال باطل می‌شود و دیگر هیچ دستگاهی اجازه فعال‌سازی این لایسنس را نخواهد داشت."
-                      : pendingAction.type === "transfer"
-                        ? "دستگاه فعال قبلی باطل می‌شود تا کاربر روی دستگاه جدید فعال‌سازی کند. این عملیات سهمیه انتقال خودسرویس کاربر را مصرف نمی‌کند."
-                        : "دستگاه فعال فعلی غیرفعال می‌شود و لایسنس برای فعال‌سازی مجدد آزاد می‌ماند. سهمیه انتقال کاربر تغییر نمی‌کند."}
+                    {pendingAction.type === "refund"
+                      ? "هشدار: این عملیات اتمیک و غیرقابل بازگشت است. مبلغ پرداخت‌شده به کیف پول کاربر بازگردانده می‌شود، مجوز دائمی و دستگاه متصل فوراً لغو می‌شوند و در اولین اتصال بعدی Grant قبلی رد خواهد شد."
+                      : pendingAction.type === "revoke"
+                        ? "هشدار: لغو لایسنس غیرقابل بازگشت است. دستگاه فعال باطل می‌شود و دیگر هیچ دستگاهی اجازه فعال‌سازی این لایسنس را نخواهد داشت."
+                        : pendingAction.type === "transfer"
+                          ? "دستگاه فعال قبلی باطل می‌شود تا کاربر روی دستگاه جدید فعال‌سازی کند. این عملیات سهمیه انتقال خودسرویس کاربر را مصرف نمی‌کند."
+                          : "دستگاه فعال فعلی غیرفعال می‌شود و لایسنس برای فعال‌سازی مجدد آزاد می‌ماند. سهمیه انتقال کاربر تغییر نمی‌کند."}
                   </div>
+
+                  {pendingAction.type === "refund" && (
+                    <div
+                      data-testid="admin-refund-summary"
+                      className="rounded-xl border border-[#E2E7EA] bg-[#F7F9FA] p-3.5 space-y-2 text-xs"
+                    >
+                      <div className="flex items-center gap-1.5 font-extrabold text-[#006666]">
+                        <Wallet className="w-3.5 h-3.5" />
+                        <span>جزئیات خرید اولیه و بازپرداخت</span>
+                      </div>
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <span className="text-[#5B6268]">مبلغ قابل بازپرداخت:</span>
+                        <strong
+                          data-testid="admin-refund-amount"
+                          className="text-sm font-extrabold text-[#008080]"
+                        >
+                          {typeof pendingAction.license.paidAmount === "number"
+                            ? formatTomanFa(pendingAction.license.paidAmount)
+                            : "—"}
+                        </strong>
+                      </div>
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <span className="text-[#5B6268]">کیف پول دریافت‌کننده (مالک):</span>
+                        <bdi dir="ltr" className="font-mono text-[#1a2226] break-all">
+                          {pendingAction.license.ownerUserId ?? "—"}
+                        </bdi>
+                      </div>
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <span className="text-[#5B6268]">شناسه تراکنش خرید اولیه:</span>
+                        <bdi dir="ltr" className="font-mono text-[#1a2226] break-all">
+                          {pendingAction.license.walletTransactionId ?? "—"}
+                        </bdi>
+                      </div>
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <span className="text-[#5B6268]">وضعیت فعلی مجوز:</span>
+                        <strong className="text-[#1a2226]">
+                          {pendingAction.license.status === "active"
+                            ? "فعال (مجوز دائمی)"
+                            : pendingAction.license.status === "revoked"
+                              ? "لغوشده"
+                              : "معلق"}
+                        </strong>
+                      </div>
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <span className="text-[#5B6268]">دستگاه متصل:</span>
+                        <strong className="text-[#1a2226]">
+                          {pendingAction.license.activeDevice?.deviceLabel ||
+                            (pendingAction.license.activeDevice ? "ثبت‌شده" : "ندارد")}
+                        </strong>
+                      </div>
+                    </div>
+                  )}
 
                   {modalError && (
                     <div
@@ -733,13 +913,17 @@ export function AdminProtectedPackLicensesPage() {
                     onClick={() => void handleConfirmAction()}
                     data-testid="admin-confirm-action-btn"
                     className={`min-h-[44px] sm:min-h-0 inline-flex items-center justify-center gap-1.5 rounded-xl px-4 py-2 text-xs font-bold text-white disabled:opacity-50 ${
-                      pendingAction.type === "revoke"
+                      pendingAction.type === "revoke" || pendingAction.type === "refund"
                         ? "bg-rose-600 hover:bg-rose-700"
                         : "bg-[#008080] hover:bg-[#006666]"
                     }`}
                   >
                     {isSubmitting && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
-                    <span>تأیید نهایی</span>
+                    <span>
+                      {pendingAction.type === "refund"
+                        ? "تأیید بازپرداخت و لغو"
+                        : "تأیید نهایی"}
+                    </span>
                   </button>
                 </div>
               </div>

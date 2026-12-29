@@ -2,10 +2,14 @@ import {
   createCipheriv,
   createDecipheriv,
   createHmac,
+  createPrivateKey,
+  createPublicKey,
   hkdfSync,
   pbkdf2Sync,
   randomBytes,
+  sign as cryptoSign,
   timingSafeEqual,
+  verify as cryptoVerify,
 } from "node:crypto";
 import { DomainError } from "@avana/domain";
 
@@ -678,5 +682,212 @@ export function decryptProtectedPackEnvelope(
     kPw?.fill(0);
     kek?.fill(0);
     cek?.fill(0);
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Phase 2: ECDSA P-256 Signed License Grant (Offline Verification & Key Rotation)
+// ---------------------------------------------------------------------------
+
+export const PROTECTED_PACK_OFFLINE_CHECKIN_MAX_DAYS = 30 as const;
+export const PROTECTED_PACK_OFFLINE_CHECKIN_MAX_MS =
+  PROTECTED_PACK_OFFLINE_CHECKIN_MAX_DAYS * 24 * 60 * 60 * 1000;
+
+export type ProtectedPackAccessType = "permanent" | "subscription";
+
+export interface ProtectedPackSignedGrantPayload {
+  keyId: string;
+  licenseId: string;
+  packId: string;
+  userId: string;
+  devicePublicKeySign: string;
+  accessType: ProtectedPackAccessType;
+  expiresAt: string | null;
+  licenseGeneration: number;
+  issuedAt: string;
+  lastValidatedAt: string;
+  /**
+   * `null` for truly permanent licenses (no periodic online check-in required).
+   * For subscription licenses: `min(lastValidatedAt + 30 days, expiresAt)` UTC ISO-8601.
+   */
+  offlineValidUntil: string | null;
+}
+
+export interface ProtectedPackSignedGrant {
+  keyId: string;
+  payload: ProtectedPackSignedGrantPayload;
+  signature: string;
+}
+
+export interface ProtectedPackGrantSigningConfig {
+  privateKeyPem?: string;
+  keyId?: string;
+}
+
+/**
+ * Deterministic canonical JSON payload for ECDSA P-256 signed license grants.
+ * Keys are strictly ordered alphabetically so server and browser produce identical bytes.
+ */
+export function buildCanonicalSignedGrantPayload(
+  payload: ProtectedPackSignedGrantPayload,
+): string {
+  return JSON.stringify({
+    accessType: payload.accessType,
+    devicePublicKeySign: payload.devicePublicKeySign,
+    expiresAt: payload.expiresAt,
+    issuedAt: payload.issuedAt,
+    keyId: payload.keyId,
+    lastValidatedAt: payload.lastValidatedAt,
+    licenseGeneration: payload.licenseGeneration,
+    licenseId: payload.licenseId,
+    offlineValidUntil: payload.offlineValidUntil,
+    packId: payload.packId,
+    userId: payload.userId,
+  });
+}
+
+/**
+ * Computes `offlineValidUntil`:
+ * - For `permanent` licenses: returns `null` (unlimited offline usage; no periodic check-in required).
+ * - For `subscription` licenses: returns `min(lastValidatedAt + 30 days, expiresAt)` in UTC ISO-8601.
+ */
+export function computeOfflineValidUntil(
+  lastValidatedAtIso: string,
+  expiresAtIso: string | null,
+  accessType?: ProtectedPackAccessType,
+): string | null {
+  const validatedMs = Date.parse(lastValidatedAtIso);
+  if (!Number.isFinite(validatedMs)) {
+    throw new DomainError("bad_request", "زمان اعتبارسنجی مجوز نامعتبر است.");
+  }
+  if (accessType === "permanent" || (accessType === undefined && !expiresAtIso)) {
+    return null;
+  }
+  const checkinCapMs = validatedMs + PROTECTED_PACK_OFFLINE_CHECKIN_MAX_MS;
+  if (!expiresAtIso) {
+    return new Date(checkinCapMs).toISOString();
+  }
+  const expiresMs = Date.parse(expiresAtIso);
+  if (!Number.isFinite(expiresMs)) {
+    throw new DomainError("bad_request", "تاریخ انقضای مجوز نامعتبر است.");
+  }
+  return new Date(Math.min(checkinCapMs, expiresMs)).toISOString();
+}
+
+/**
+ * Resolves the dedicated ECDSA P-256 grant signing private key.
+ * Strictly separate from ENCRYPTION_KEY. Fails closed when missing or invalid.
+ */
+export function resolveGrantSigningPrivateKey(
+  config?: ProtectedPackGrantSigningConfig,
+): { privateKeyPem: string; keyId: string } {
+  const rawKey =
+    config?.privateKeyPem ??
+    process.env.PROTECTED_PACK_GRANT_SIGNING_PRIVATE_KEY;
+  if (!rawKey || !rawKey.trim()) {
+    throw new DomainError(
+      "internal_error",
+      "کلید امضای مجوز (PROTECTED_PACK_GRANT_SIGNING_PRIVATE_KEY) پیکربندی نشده است.",
+    );
+  }
+  const normalizedPem = rawKey.trim().replace(/\\n/g, "\n");
+  const keyObj = createPrivateKey(normalizedPem);
+  if (
+    keyObj.asymmetricKeyType !== "ec" ||
+    keyObj.asymmetricKeyDetails?.namedCurve !== "prime256v1"
+  ) {
+    throw new DomainError(
+      "internal_error",
+      "کلید امضای مجوز باید از نوع ECDSA P-256 باشد.",
+    );
+  }
+  const keyId =
+    (config?.keyId ?? process.env.PROTECTED_PACK_GRANT_SIGNING_KEY_ID ?? "v1")
+      .trim() || "v1";
+  return { privateKeyPem: normalizedPem, keyId };
+}
+
+export function deriveGrantPublicKeySpkiPem(privateKeyPem: string): string {
+  const keyObj = createPublicKey(createPrivateKey(privateKeyPem));
+  return keyObj.export({ type: "spki", format: "pem" }).toString();
+}
+
+/**
+ * Signs a license grant payload using the server's dedicated ECDSA P-256 private key.
+ * Output signature is base64-encoded IEEE P1363 (compatible directly with WebCrypto).
+ */
+export function signLicenseGrant(input: {
+  licenseId: string;
+  packId: string;
+  userId: string;
+  devicePublicKeySign: string;
+  accessType: ProtectedPackAccessType;
+  expiresAt: string | null;
+  licenseGeneration: number;
+  now?: Date;
+  signingConfig?: ProtectedPackGrantSigningConfig;
+}): ProtectedPackSignedGrant {
+  const { privateKeyPem, keyId } = resolveGrantSigningPrivateKey(
+    input.signingConfig,
+  );
+  const nowIso = (input.now ?? new Date()).toISOString();
+  const offlineValidUntil = computeOfflineValidUntil(
+    nowIso,
+    input.expiresAt,
+    input.accessType,
+  );
+
+  const payload: ProtectedPackSignedGrantPayload = {
+    keyId,
+    licenseId: input.licenseId,
+    packId: input.packId,
+    userId: input.userId,
+    devicePublicKeySign: input.devicePublicKeySign.trim(),
+    accessType: input.accessType,
+    expiresAt: input.expiresAt,
+    licenseGeneration: input.licenseGeneration,
+    issuedAt: nowIso,
+    lastValidatedAt: nowIso,
+    offlineValidUntil,
+  };
+
+  const canonical = buildCanonicalSignedGrantPayload(payload);
+  const signatureBytes = cryptoSign(
+    "sha256",
+    Buffer.from(canonical, "utf8"),
+    { key: privateKeyPem, dsaEncoding: "ieee-p1363" },
+  );
+
+  return {
+    keyId,
+    payload,
+    signature: signatureBytes.toString("base64"),
+  };
+}
+
+/**
+ * Verifies a signed license grant against a keyring (`keyId -> SPKI PEM`).
+ * Supports smooth key rotation by allowing multiple trusted public keys simultaneously.
+ */
+export function verifyLicenseGrantServer(
+  grant: ProtectedPackSignedGrant,
+  publicKeyRing: Record<string, string>,
+): boolean {
+  const pubPem = publicKeyRing[grant.keyId];
+  if (!pubPem || grant.payload.keyId !== grant.keyId) {
+    return false;
+  }
+  try {
+    const pubKey = createPublicKey(pubPem);
+    const canonical = buildCanonicalSignedGrantPayload(grant.payload);
+    const sigBytes = Buffer.from(grant.signature, "base64");
+    return cryptoVerify(
+      "sha256",
+      Buffer.from(canonical, "utf8"),
+      { key: pubKey, dsaEncoding: "ieee-p1363" },
+      sigBytes,
+    );
+  } catch {
+    return false;
   }
 }

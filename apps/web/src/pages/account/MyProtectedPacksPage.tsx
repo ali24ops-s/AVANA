@@ -84,6 +84,7 @@ export function MyProtectedPacksPage() {
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [successMsg, setSuccessMsg] = useState<string | null>(null);
   const [expandedId, setExpandedId] = useState<string | null>(null);
+  const [refreshingLicenseId, setRefreshingLicenseId] = useState<string | null>(null);
 
   const [transferTarget, setTransferTarget] = useState<UserLicenseItem | null>(null);
   const [transferReason, setTransferReason] = useState("");
@@ -130,6 +131,26 @@ export function MyProtectedPacksPage() {
   useEffect(() => {
     void loadLicenses();
   }, [loadLicenses]);
+
+  const handleRefreshGrant = async (licenseId: string) => {
+    if (refreshingLicenseId) return;
+    setRefreshingLicenseId(licenseId);
+    setErrorMsg(null);
+    setSuccessMsg(null);
+    try {
+      const res = await api.refreshLicenseGrant(licenseId);
+      setSuccessMsg(
+        res.subscriptionExtended
+          ? "اعتبار اشتراک و مجوز شما با موفقیت تمدید شد."
+          : "وضعیت مجوز آنلاین بررسی و به‌روزرسانی شد.",
+      );
+      await loadLicenses();
+    } catch (err: unknown) {
+      setErrorMsg(mapUserErrorToPersian(err));
+    } finally {
+      setRefreshingLicenseId(null);
+    }
+  };
 
   const handleConfirmTransfer = async () => {
     if (!transferTarget || isTransferring || isTransferringRef.current) return;
@@ -244,7 +265,13 @@ export function MyProtectedPacksPage() {
               const isRevoked = item.status === "revoked";
               const isActive = item.status === "active";
               const isExpanded = expandedId === item.id;
-              const canTransfer = isActive && item.transfersRemaining > 0;
+              const isSubscription = item.accessType === "subscription";
+              const isSubExpired = Boolean(
+                isSubscription &&
+                  item.expiresAt &&
+                  Date.parse(item.expiresAt) <= Date.now(),
+              );
+              const canTransfer = isActive && item.transfersRemaining > 0 && !isSubExpired;
 
               return (
                 <article
@@ -272,7 +299,43 @@ export function MyProtectedPacksPage() {
                         <span className="inline-flex items-center px-2.5 py-0.5 rounded-full text-[11px] font-medium bg-[#F7F9FA] border border-[#E2E7EA] text-[#5B6268]">
                           {item.claimMode === "first_claim" ? "First Claim" : "تخصیص‌یافته"}
                         </span>
+                        <span
+                          data-testid={`my-pack-access-type-${item.id}`}
+                          className={`inline-flex items-center px-2.5 py-0.5 rounded-full text-[11px] font-bold ${
+                            isSubscription
+                              ? isSubExpired
+                                ? "bg-rose-100 text-rose-800"
+                                : "bg-[#f0fafa] border border-[#008080]/30 text-[#006666]"
+                              : "bg-emerald-50 border border-emerald-200 text-emerald-800"
+                          }`}
+                        >
+                          {isSubscription
+                            ? isSubExpired
+                              ? "اشتراکی (منقضی‌شده)"
+                              : "اشتراکی"
+                            : "دائمی"}
+                        </span>
                       </div>
+
+                      {isSubscription && (
+                        <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-[11px] text-[#5B6268]">
+                          <span>
+                            انقضای مجوز:{" "}
+                            <strong className={isSubExpired ? "text-rose-700" : "text-[#1a2226]"}>
+                              {formatDateFa(item.expiresAt)}
+                            </strong>
+                          </span>
+                          <span>
+                            آخرین Check-in:{" "}
+                            <strong className="text-[#1a2226]">
+                              {formatDateFa(item.lastValidatedAt)}
+                            </strong>
+                          </span>
+                          <span>
+                            (نیازمند اتصال هر {toPersianDigits(30)} روز)
+                          </span>
+                        </div>
+                      )}
 
                       <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-xs text-[#5B6268]">
                         <span className="inline-flex items-start gap-1">
@@ -309,6 +372,23 @@ export function MyProtectedPacksPage() {
                           <ExternalLink className="w-3.5 h-3.5 shrink-0" />
                           <span>باز کردن بسته</span>
                         </Link>
+                      )}
+
+                      {isActive && isSubscription && (
+                        <button
+                          type="button"
+                          disabled={refreshingLicenseId === item.id}
+                          onClick={() => void handleRefreshGrant(item.id)}
+                          data-testid={`my-pack-refresh-grant-btn-${item.id}`}
+                          className="inline-flex items-center justify-center gap-1.5 rounded-xl border border-[#008080]/35 bg-[#f0fafa] px-3 py-2.5 sm:py-2 min-h-[40px] sm:min-h-0 text-xs font-bold text-[#006666] hover:bg-[#e0f2f2] disabled:opacity-50 transition-colors whitespace-nowrap"
+                        >
+                          <RefreshCw
+                            className={`w-3.5 h-3.5 shrink-0 ${
+                              refreshingLicenseId === item.id ? "animate-spin" : ""
+                            }`}
+                          />
+                          <span>بررسی اعتبار</span>
+                        </button>
                       )}
 
                       <button

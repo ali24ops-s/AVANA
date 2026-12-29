@@ -732,19 +732,10 @@ describe("AVANA Protected Pack — Phase 2.3B Backend API & Challenge Store", ()
     ).rejects.toThrow(/ECONNREFUSED/);
   });
 
-  it("prevents concurrent transfers from exceeding self-service cap and blocks unauthorized adminOverride", async () => {
+  it("prevents concurrent transfers from bypassing 90-day cooldown and blocks unauthorized adminOverride", async () => {
     const app = await buildTestApp();
 
-    // First transfer brings transferCount to 1 (cap is 2)
-    const first = await app.inject({
-      method: "POST",
-      url: `/v1/organizations/${orgId}/protected-packs/licenses/${issuedLicenseId}/transfer`,
-      headers: { authorization: ownerCookie },
-      payload: { reason: "Transfer 1" },
-    });
-    expect(first.statusCode).toBe(200);
-
-    // Two concurrent self-service transfers when transferCount is 1 -> only ONE can succeed
+    // Two concurrent self-service transfers when no transfer has occurred -> only ONE can succeed
     const [tA, tB] = await Promise.all([
       app.inject({
         method: "POST",
@@ -769,18 +760,18 @@ describe("AVANA Protected Pack — Phase 2.3B Backend API & Challenge Store", ()
     expect(
       (finalStatus.json() as { license: { transferCount: number } }).license
         .transferCount,
-    ).toBe(2);
+    ).toBe(1);
 
     // Unauthorized student attempting adminOverride must be rejected
     const studentOverride = await app.inject({
       method: "POST",
       url: `/v1/organizations/${orgId}/protected-packs/licenses/${issuedLicenseId}/transfer`,
       headers: { authorization: ownerCookie },
-      payload: { reason: "Bypass cap", adminOverride: true },
+      payload: { reason: "Bypass cooldown", adminOverride: true },
     });
     expect(studentOverride.statusCode).toBe(403);
 
-    // Authorized org admin can override cap
+    // Authorized org admin can override 90-day cooldown without incrementing transferCount
     const adminOverrideRes = await app.inject({
       method: "POST",
       url: `/v1/organizations/${orgId}/protected-packs/licenses/${issuedLicenseId}/transfer`,
@@ -791,7 +782,7 @@ describe("AVANA Protected Pack — Phase 2.3B Backend API & Challenge Store", ()
     expect(
       (adminOverrideRes.json() as { license: { transferCount: number } }).license
         .transferCount,
-    ).toBe(2);
+    ).toBe(1);
   });
 
   it("rejects activation with a pre-transfer challenge even if created concurrently with transfer", async () => {

@@ -13,6 +13,7 @@ import {
   type DocumentId,
   type ModuleId,
   type OrganizationId,
+  type ReferencePricingBaseline,
   type ReviewSummaryPayload,
   type UserId,
   DomainError,
@@ -94,8 +95,17 @@ export interface ExportProtectedPackParams extends ExportStandardPackParams {
   userAgent?: string | null;
 }
 
+export interface ExportProtectedPackPriceSnapshot {
+  basePriceSnapshot: number;
+  permanentPrice: number | null;
+  includedSections: string[];
+  pricedAt: string | null;
+  currency: string;
+}
+
 export interface ExportProtectedPackResult extends ExportStandardPackResult {
   licenseId: string;
+  priceSnapshot?: ExportProtectedPackPriceSnapshot | null;
 }
 
 export interface OfficialModulePackParams {
@@ -142,6 +152,16 @@ export interface PackExportServiceDeps {
   systemOrganizationId?: OrganizationId;
   protectedPackLicenseService?: ProtectedPackLicenseService;
   protectedPackActivationUrl?: string;
+  /** Optional provider returning document usable tokens & pricing baseline used to freeze Pack price at export time. */
+  pricingSnapshotProvider?: (args: {
+    documentId: DocumentId;
+    organizationId: OrganizationId;
+    includedSections: AvanaPackSectionType[];
+  }) => Promise<{
+    targetUsableTokens: number;
+    baseline?: Partial<ReferencePricingBaseline>;
+    priceMultiplier?: number;
+  }>;
 }
 
 const VALID_DRAFT_STATUSES = new Set(["draft", "edited", "accepted"]);
@@ -1220,6 +1240,35 @@ export class PackExportService {
         serializedPayload,
       });
 
+      let priceSnapshot: ExportProtectedPackPriceSnapshot | null = null;
+      if (
+        this.deps.pricingSnapshotProvider &&
+        typeof this.deps.protectedPackLicenseService?.snapshotPackPrice ===
+          "function"
+      ) {
+        const pricingCtx = await this.deps.pricingSnapshotProvider({
+          documentId: rawInput.documentId as DocumentId,
+          organizationId: params.standardParams.organizationId,
+          includedSections,
+        });
+        const snapPolicy =
+          await this.deps.protectedPackLicenseService.snapshotPackPrice({
+            actorUserId: params.standardParams.actor.userId,
+            packId: rawInput.packId,
+            includedSections,
+            targetUsableTokens: pricingCtx.targetUsableTokens,
+            baseline: pricingCtx.baseline,
+            priceMultiplier: pricingCtx.priceMultiplier,
+          });
+        priceSnapshot = {
+          basePriceSnapshot: snapPolicy.basePriceSnapshot ?? 0,
+          permanentPrice: snapPolicy.permanentPrice,
+          includedSections: snapPolicy.includedSections ?? includedSections,
+          pricedAt: snapPolicy.pricedAt,
+          currency: snapPolicy.currency,
+        };
+      }
+
       const html = buildAvanaPackHtml(rawInput, {
         encryptionLayer: {
           enabled: true,
@@ -1244,6 +1293,7 @@ export class PackExportService {
         packId: rawInput.packId,
         licenseId,
         includedSections,
+        ...(priceSnapshot ? { priceSnapshot } : {}),
       };
 
       if (cacheKey && !inFlightOnly) {
@@ -1446,6 +1496,36 @@ export class PackExportService {
           },
         );
 
+      let priceSnapshot: ExportProtectedPackPriceSnapshot | null = null;
+      if (
+        this.deps.pricingSnapshotProvider &&
+        typeof this.deps.protectedPackLicenseService?.snapshotPackPrice ===
+          "function"
+      ) {
+        const pricingCtx = await this.deps.pricingSnapshotProvider({
+          documentId: collected.rawInput.documentId as DocumentId,
+          organizationId: collected.organizationId,
+          includedSections: collected.includedSections,
+        });
+        const snapPolicy =
+          await this.deps.protectedPackLicenseService.snapshotPackPrice({
+            actorUserId: params.actor.userId,
+            packId: collected.rawInput.packId,
+            includedSections: collected.includedSections,
+            targetUsableTokens: pricingCtx.targetUsableTokens,
+            baseline: pricingCtx.baseline,
+            priceMultiplier: pricingCtx.priceMultiplier,
+          });
+        priceSnapshot = {
+          basePriceSnapshot: snapPolicy.basePriceSnapshot ?? 0,
+          permanentPrice: snapPolicy.permanentPrice,
+          includedSections:
+            snapPolicy.includedSections ?? collected.includedSections,
+          pricedAt: snapPolicy.pricedAt,
+          currency: snapPolicy.currency,
+        };
+      }
+
       const html = buildAvanaPackHtml(collected.rawInput, {
         encryptionLayer: {
           enabled: true,
@@ -1470,6 +1550,7 @@ export class PackExportService {
         packId: collected.rawInput.packId,
         licenseId: license.id,
         includedSections: collected.includedSections,
+        ...(priceSnapshot ? { priceSnapshot } : {}),
       };
 
       if (!inFlightOnly) {

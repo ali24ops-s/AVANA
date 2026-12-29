@@ -28,6 +28,7 @@ import { createApiClient, getApiBaseUrl } from "../lib/api/client.js";
 import {
   createProtectedPackActivationTransport,
   createProtectedPackApi,
+  type SourcePackInspectionResponse,
 } from "../lib/api/protected-packs.js";
 import {
   activatePackInViewer,
@@ -40,6 +41,7 @@ import {
 } from "../lib/protected-pack/packViewerController.js";
 import { useAuth } from "../providers/AuthProvider.js";
 import { isUserAdmin } from "../utils/adminPermissions.js";
+import { RecipientLicensePanel } from "../components/protected-pack/RecipientLicensePanel.js";
 
 type ActivationStage =
   | "idle"
@@ -247,6 +249,12 @@ export function ProtectedPackActivatePage() {
 
   const [activatedPack, setActivatedPack] =
     useState<DecryptedAvanaPackPayload | null>(null);
+  const [sourceInspection, setSourceInspection] =
+    useState<SourcePackInspectionResponse | null>(null);
+  const [effectiveLicenseIdOverride, setEffectiveLicenseIdOverride] = useState<
+    string | null
+  >(null);
+  const [isClaimingRecipient, setIsClaimingRecipient] = useState(false);
   const [errorInfo, setErrorInfo] = useState<FriendlyErrorInfo | null>(null);
   const [rawDebugError, setRawDebugError] = useState<string | null>(null);
   const [isDebugOpen, setIsDebugOpen] = useState(false);
@@ -488,7 +496,58 @@ export function ProtectedPackActivatePage() {
 
   const requiresPassword = envelope?.formatVersion === 1;
 
-  const handleActivate = async () => {
+  useEffect(() => {
+    if (!isAuthenticated || !envelope || !isOnline) {
+      setSourceInspection(null);
+      setEffectiveLicenseIdOverride(null);
+      return;
+    }
+    let cancelled = false;
+    void (async () => {
+      try {
+        if (typeof protectedPackApi.inspectSourcePack !== "function") return;
+        const inspected = await protectedPackApi.inspectSourcePack(
+          envelope.licenseId,
+        );
+        if (cancelled) return;
+        setSourceInspection(inspected);
+        if (
+          inspected.status === "already_claimed" &&
+          inspected.effectiveLicense?.id
+        ) {
+          setEffectiveLicenseIdOverride(inspected.effectiveLicense.id);
+          try {
+            const idbStore = createBrowserIdbStore();
+            const localRec = await inspectDeviceLicenseState({
+              licenseId: inspected.effectiveLicense.id,
+              envelope,
+              idbStore,
+              currentUserId: user?.id ?? null,
+            });
+            if (!cancelled && localRec.status !== "unactivated") {
+              setLicenseState(localRec.status);
+              if (localRec.status === "active") {
+                setStage("success");
+              }
+            }
+          } catch {
+            // Leave existing state
+          }
+        } else {
+          setEffectiveLicenseIdOverride(null);
+        }
+      } catch {
+        // Silently ignore inspect failures (e.g. legacy mock/offline) so standard flow is unaffected
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, [envelope, isAuthenticated, isOnline, protectedPackApi, user?.id]);
+
+  const handleActivate = async (licenseIdOverrideParam?: string) => {
+    const resolvedLicenseIdOverride =
+      licenseIdOverrideParam ?? effectiveLicenseIdOverride ?? undefined;
     if (
       !envelope ||
       (requiresPassword && !password.trim()) ||
@@ -532,6 +591,9 @@ export function ProtectedPackActivatePage() {
 
       const result = await activatePackInViewer({
         envelope,
+        ...(resolvedLicenseIdOverride
+          ? { licenseIdOverride: resolvedLicenseIdOverride }
+          : {}),
         ...(requiresPassword ? { password } : {}),
         ownerUserId: user?.id ?? null,
         idbStore,
@@ -550,7 +612,7 @@ export function ProtectedPackActivatePage() {
       try {
         const idbStore = createBrowserIdbStore();
         const inspected = await inspectDeviceLicenseState({
-          licenseId: envelope.licenseId,
+          licenseId: resolvedLicenseIdOverride ?? envelope.licenseId,
           envelope,
           idbStore,
           currentUserId: user?.id ?? null,
@@ -566,7 +628,78 @@ export function ProtectedPackActivatePage() {
     }
   };
 
-  const activeLicenseId = envelope?.licenseId || queryLicenseId;
+  const refreshSourceInspection = useCallback(async () => {
+    if (!envelope || !isAuthenticated || !isOnline) return;
+    if (typeof protectedPackApi.inspectSourcePack !== "function") return;
+    const inspected = await protectedPackApi.inspectSourcePack(envelope.licenseId);
+    setSourceInspection(inspected);
+    if (
+      inspected.status === "already_claimed" &&
+      inspected.effectiveLicense?.id
+    ) {
+      setEffectiveLicenseIdOverride(inspected.effectiveLicense.id);
+    }
+  }, [envelope, isAuthenticated, isOnline, protectedPackApi]);
+
+  const handlePurchasePermanent = async (idempotencyKey: string) => {
+    if (!envelope || !isOnline || isWorking) return;
+    setErrorInfo(null);
+    setRawDebugError(null);
+    const existingLicenseId = sourceInspection?.effectiveLicense?.id;
+    const purchaseRes =
+      existingLicenseId && sourceInspection?.status === "already_claimed"
+        ? await protectedPackApi.purchaseLicense(existingLicenseId, idempotencyKey)
+        : await protectedPackApi.purchaseFromSource(envelope.licenseId, idempotencyKey);
+    const nextLicenseId = purchaseRes.license.id;
+    setEffectiveLicenseIdOverride(nextLicenseId);
+    setSourceInspection((prev) =>
+      prev
+        ? {
+            ...prev,
+            status: "already_claimed",
+            canClaim: false,
+            canUpgradeToPermanent: false,
+            effectiveLicense: purchaseRes.license,
+          }
+        : prev,
+    );
+    if (purchaseRes.license.status === "active" && !existingLicenseId) {
+      await handleActivate(nextLicenseId);
+    }
+  };
+
+  const handleClaimRecipientLicense = async () => {
+    if (!envelope || !isOnline || isClaimingRecipient || isWorking) return;
+    setIsClaimingRecipient(true);
+    setErrorInfo(null);
+    setRawDebugError(null);
+    try {
+      const claimRes = await protectedPackApi.claimRecipientLicense(
+        envelope.licenseId,
+      );
+      const newLicenseId = claimRes.license.id;
+      setEffectiveLicenseIdOverride(newLicenseId);
+      setSourceInspection((prev) =>
+        prev
+          ? {
+              ...prev,
+              status: "already_claimed",
+              canClaim: false,
+              effectiveLicense: claimRes.license,
+            }
+          : prev,
+      );
+      setIsClaimingRecipient(false);
+      await handleActivate(newLicenseId);
+    } catch (err: unknown) {
+      setRawDebugError(err instanceof Error ? err.message : String(err));
+      setErrorInfo(buildFriendlyActivationError(err));
+      setIsClaimingRecipient(false);
+    }
+  };
+
+  const activeLicenseId =
+    effectiveLicenseIdOverride || envelope?.licenseId || queryLicenseId;
   const activePackId = envelope?.packId || queryPackId;
   const packViewerHref = activeLicenseId
     ? `/pack-viewer?licenseId=${encodeURIComponent(activeLicenseId)}`
@@ -882,25 +1015,52 @@ export function ProtectedPackActivatePage() {
                           </div>
                         )}
 
-                        <button
-                          type="button"
-                          onClick={() => void handleActivate()}
-                          disabled={isWorking || (requiresPassword && !password.trim())}
-                          data-testid="protected-pack-activate-button"
-                          className="w-full py-2.5 px-4 rounded-xl bg-[#008080] hover:bg-[#006666] disabled:opacity-50 text-white text-xs sm:text-sm font-bold flex items-center justify-center gap-2 transition-colors"
-                        >
-                          {isWorking ? (
-                            <>
-                              <Loader2 className="w-4 h-4 animate-spin" />
-                              <span>در حال فعالسازی دستگاه...</span>
-                            </>
-                          ) : (
-                            <>
-                              <ShieldCheck className="w-4 h-4" />
-                              <span>فعالسازی بسته</span>
-                            </>
-                          )}
-                        </button>
+                        {sourceInspection &&
+                        (sourceInspection.status === "claimable" ||
+                          sourceInspection.status === "already_claimed" ||
+                          sourceInspection.status === "claim_disabled" ||
+                          sourceInspection.status === "source_revoked" ||
+                          sourceInspection.status === "recipient_revoked" ||
+                          sourceInspection.status ===
+                            "derived_source_not_allowed") ? (
+                          <RecipientLicensePanel
+                            inspection={sourceInspection}
+                            isOnline={isOnline}
+                            isBusy={isClaimingRecipient || isWorking}
+                            onClaimWithSubscription={handleClaimRecipientLicense}
+                            onPurchasePermanent={handlePurchasePermanent}
+                            onRefreshStatus={refreshSourceInspection}
+                            onActivateExisting={
+                              sourceInspection.status === "already_claimed" &&
+                              sourceInspection.effectiveLicense?.status === "active"
+                                ? () => void handleActivate(sourceInspection.effectiveLicense?.id)
+                                : undefined
+                            }
+                            testIdPrefix="protected-pack-recipient"
+                          />
+                        ) : (
+                          <button
+                            type="button"
+                            onClick={() => void handleActivate()}
+                            disabled={
+                              isWorking || (requiresPassword && !password.trim())
+                            }
+                            data-testid="protected-pack-activate-button"
+                            className="w-full py-2.5 px-4 rounded-xl bg-[#008080] hover:bg-[#006666] disabled:opacity-50 text-white text-xs sm:text-sm font-bold flex items-center justify-center gap-2 transition-colors"
+                          >
+                            {isWorking ? (
+                              <>
+                                <Loader2 className="w-4 h-4 animate-spin" />
+                                <span>در حال فعالسازی دستگاه...</span>
+                              </>
+                            ) : (
+                              <>
+                                <ShieldCheck className="w-4 h-4" />
+                                <span>فعالسازی بسته</span>
+                              </>
+                            )}
+                          </button>
+                        )}
                       </div>
                     )}
                 </div>

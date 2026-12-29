@@ -3,16 +3,22 @@ import { DomainError, type DocumentId, type OrganizationId, type UserId } from "
 import type {
   CreateProtectedPackLicenseInput,
   DeactivateDeviceAtomicInput,
+  EnsurePackPriceSnapshotInput,
   ProtectedPackActivationEventEntity,
   ProtectedPackClaimMode,
   ProtectedPackDeviceEntity,
   ProtectedPackLicenseEntity,
   ProtectedPackLicenseStatus,
   ProtectedPackLicenseStore,
+  ProtectedPackPolicyEntity,
   RecordFailedActivationInput,
+  RefreshLicenseGrantAtomicInput,
+  RefundAndRevokeLicenseAtomicInput,
   RegisterDeviceAtomicInput,
   RevokeLicenseAtomicInput,
   TransferLicenseAtomicInput,
+  UpgradeLicenseToPermanentInput,
+  UpsertProtectedPackPolicyInput,
 } from "./protected-pack-license-store.js";
 
 /**
@@ -26,8 +32,214 @@ export class InMemoryProtectedPackLicenseStore
 {
   private readonly licenses = new Map<string, ProtectedPackLicenseEntity>();
   private readonly devices = new Map<string, ProtectedPackDeviceEntity>();
+  private readonly policies = new Map<string, ProtectedPackPolicyEntity>();
   private readonly events: ProtectedPackActivationEventEntity[] = [];
   private readonly licenseLocks = new Map<string, Promise<void>>();
+
+  async findPolicyByPackId(
+    packId: string,
+  ): Promise<ProtectedPackPolicyEntity | undefined> {
+    const p = this.policies.get(packId);
+    return p ? { ...p } : undefined;
+  }
+
+  async upsertPolicy(
+    input: UpsertProtectedPackPolicyInput,
+  ): Promise<ProtectedPackPolicyEntity> {
+    const now = new Date().toISOString();
+    const existing = this.policies.get(input.packId);
+    const record: ProtectedPackPolicyEntity = existing
+      ? {
+          ...existing,
+          allowSubscription: input.allowSubscription,
+          allowPermanentPurchase: input.allowPermanentPurchase,
+          // Preserve immutable price snapshot once recorded.
+          permanentPrice: existing.basePriceSnapshot ?? input.permanentPrice,
+          currency: input.currency ?? existing.currency,
+          salesStatus: input.salesStatus,
+          updatedBy: input.actorUserId,
+          updatedAt: now,
+        }
+      : {
+          id: randomUUID(),
+          packId: input.packId,
+          allowSubscription: input.allowSubscription,
+          allowPermanentPurchase: input.allowPermanentPurchase,
+          permanentPrice: input.permanentPrice,
+          basePriceSnapshot: null,
+          includedSections: null,
+          pricingSnapshotJson: null,
+          pricedAt: null,
+          currency: input.currency ?? "toman",
+          salesStatus: input.salesStatus,
+          createdBy: input.actorUserId,
+          updatedBy: input.actorUserId,
+          createdAt: now,
+          updatedAt: now,
+        };
+    this.policies.set(input.packId, record);
+    return { ...record };
+  }
+
+  async ensurePriceSnapshotForPack(
+    input: EnsurePackPriceSnapshotInput,
+  ): Promise<ProtectedPackPolicyEntity> {
+    if (!Number.isInteger(input.basePriceSnapshot) || input.basePriceSnapshot < 0) {
+      throw new DomainError(
+        "bad_request",
+        "قیمت مبنای Snapshot بسته باید عدد صحیح نامنفی باشد.",
+      );
+    }
+    const nowIso = (input.now ?? new Date()).toISOString();
+    const existing = this.policies.get(input.packId);
+    if (existing) {
+      if (existing.basePriceSnapshot !== null) {
+        return { ...existing };
+      }
+      const updated: ProtectedPackPolicyEntity = {
+        ...existing,
+        basePriceSnapshot: input.basePriceSnapshot,
+        permanentPrice:
+          input.basePriceSnapshot > 0 ? input.basePriceSnapshot : null,
+        includedSections: [...input.includedSections],
+        pricingSnapshotJson: { ...input.pricingSnapshotJson },
+        pricedAt: nowIso,
+        updatedBy: input.actorUserId,
+        updatedAt: nowIso,
+      };
+      this.policies.set(input.packId, updated);
+      return { ...updated };
+    }
+
+    const positivePrice =
+      input.basePriceSnapshot > 0 ? input.basePriceSnapshot : null;
+    const record: ProtectedPackPolicyEntity = {
+      id: randomUUID(),
+      packId: input.packId,
+      allowSubscription: true,
+      allowPermanentPurchase: true,
+      permanentPrice: positivePrice,
+      basePriceSnapshot: input.basePriceSnapshot,
+      includedSections: [...input.includedSections],
+      pricingSnapshotJson: { ...input.pricingSnapshotJson },
+      pricedAt: nowIso,
+      currency: input.currency ?? "toman",
+      salesStatus: "active",
+      createdBy: input.actorUserId,
+      updatedBy: input.actorUserId,
+      createdAt: nowIso,
+      updatedAt: nowIso,
+    };
+    this.policies.set(input.packId, record);
+    return { ...record };
+  }
+
+  async upgradeLicenseToPermanentAtomic(
+    input: UpgradeLicenseToPermanentInput,
+  ): Promise<{ license: ProtectedPackLicenseEntity; upgraded: boolean }> {
+    return this.withLicenseLock(input.licenseId, async () => {
+      const existing = this.licenses.get(input.licenseId);
+      if (!existing) {
+        throw new DomainError("not_found", "لایسنس بسته یافت نشد.");
+      }
+      if (existing.ownerUserId !== input.ownerUserId) {
+        throw new DomainError(
+          "forbidden",
+          "این لایسنس متعلق به حساب کاربری دیگری است.",
+        );
+      }
+      if (existing.status === "revoked") {
+        throw new DomainError(
+          "forbidden",
+          "امکان ارتقای لایسنس لغوشده به دائمی وجود ندارد.",
+        );
+      }
+      if (existing.accessType === "permanent") {
+        return { license: { ...existing }, upgraded: false };
+      }
+
+      const updated: ProtectedPackLicenseEntity = {
+        ...existing,
+        accessType: "permanent",
+        expiresAt: null,
+        orderId: input.orderId,
+        walletTransactionId: input.walletTransactionId,
+        paidAmount: input.paidAmount,
+        licenseGeneration: existing.licenseGeneration + 1,
+        lastValidatedAt: new Date(input.lastValidatedAt).toISOString(),
+        lastGrantIssuedAt: new Date(input.lastGrantIssuedAt).toISOString(),
+      };
+      this.licenses.set(input.licenseId, updated);
+      this.appendEvent({
+        id: randomUUID(),
+        licenseId: input.licenseId,
+        deviceId: null,
+        actorUserId: input.ownerUserId,
+        eventType: "upgraded_to_permanent",
+        ipAddress: input.ipAddress ?? null,
+        userAgent: input.userAgent ?? null,
+        metadata: {
+          orderId: input.orderId,
+          walletTransactionId: input.walletTransactionId,
+          paidAmount: input.paidAmount,
+          licenseGeneration: updated.licenseGeneration,
+          ...(input.metadata ?? {}),
+        },
+        createdAt: new Date().toISOString(),
+      });
+      return { license: { ...updated }, upgraded: true };
+    });
+  }
+
+  async refreshLicenseGrantAtomic(
+    input: RefreshLicenseGrantAtomicInput,
+  ): Promise<ProtectedPackLicenseEntity> {
+    return this.withLicenseLock(input.licenseId, async () => {
+      const existing = this.licenses.get(input.licenseId);
+      if (!existing) {
+        throw new DomainError("not_found", "لایسنس بسته یافت نشد.");
+      }
+      if (existing.status !== "active") {
+        throw new DomainError(
+          "forbidden",
+          "این لایسنس غیرفعال یا لغو شده است.",
+        );
+      }
+      const nextGen = input.bumpGeneration
+        ? existing.licenseGeneration + 1
+        : existing.licenseGeneration;
+      const updated: ProtectedPackLicenseEntity = {
+        ...existing,
+        ...(existing.accessType === "subscription" && input.newExpiresAt
+          ? { expiresAt: new Date(input.newExpiresAt).toISOString() }
+          : {}),
+        licenseGeneration: nextGen,
+        lastValidatedAt: new Date(input.lastValidatedAt).toISOString(),
+        lastGrantIssuedAt: new Date(input.lastGrantIssuedAt).toISOString(),
+      };
+      this.licenses.set(input.licenseId, updated);
+      this.appendEvent({
+        id: randomUUID(),
+        licenseId: input.licenseId,
+        deviceId: null,
+        actorUserId: input.actorUserId,
+        eventType: "grant_refreshed",
+        ipAddress: input.ipAddress ?? null,
+        userAgent: input.userAgent ?? null,
+        metadata: {
+          accessType: existing.accessType,
+          licenseGeneration: nextGen,
+          ...(input.newExpiresAt
+            ? { expiresAt: new Date(input.newExpiresAt).toISOString() }
+            : {}),
+          ...(input.metadata ?? {}),
+        },
+        createdAt: new Date().toISOString(),
+      });
+      return { ...updated };
+    });
+  }
+
 
   private async withLicenseLock<T>(
     licenseId: string,
@@ -66,6 +278,7 @@ export class InMemoryProtectedPackLicenseStore
       organizationId: input.organizationId,
       documentId: input.documentId,
       courseId: input.courseId,
+      sourceLicenseId: input.sourceLicenseId ?? null,
       ownerUserId: input.ownerUserId,
       claimMode: input.claimMode ?? "assigned",
       claimedAt: input.claimedAt ? new Date(input.claimedAt).toISOString() : null,
@@ -75,17 +288,29 @@ export class InMemoryProtectedPackLicenseStore
       verifierAuthTag: input.verifierAuthTag ?? null,
       packId: input.packId,
       status: "active",
+      accessType: input.accessType ?? "permanent",
+      expiresAt: input.expiresAt ? new Date(input.expiresAt).toISOString() : null,
+      orderId: input.orderId ?? null,
+      walletTransactionId: input.walletTransactionId ?? null,
+      paidAmount: input.paidAmount ?? null,
+      lastValidatedAt: null,
+      lastGrantIssuedAt: null,
       encryptedServerShare: input.encryptedServerShare,
       shareIv: input.shareIv,
       shareAuthTag: input.shareAuthTag,
       licenseGeneration: 1,
       transferCount: 0,
+      lastSelfTransferAt: null,
       failedActivationAttempts: 0,
       lockedUntil: null,
       createdAt: now,
       revokedAt: null,
       revokedBy: null,
       revocationReason: null,
+      refundedAt: null,
+      refundTransactionId: null,
+      refundedBy: null,
+      refundReason: null,
     };
     this.licenses.set(id, license);
 
@@ -102,6 +327,110 @@ export class InMemoryProtectedPackLicenseStore
     });
 
     return { ...license };
+  }
+
+  async findRecipientLicenseByOwnerAndSource(
+    ownerUserId: UserId,
+    sourceLicenseId: string,
+  ): Promise<ProtectedPackLicenseEntity | undefined> {
+    for (const lic of this.licenses.values()) {
+      if (
+        lic.ownerUserId === ownerUserId &&
+        lic.sourceLicenseId === sourceLicenseId
+      ) {
+        return { ...lic };
+      }
+    }
+    return undefined;
+  }
+
+  async createRecipientLicenseAtomic(
+    input: CreateProtectedPackLicenseInput & {
+      sourceLicenseId: string;
+      ownerUserId: UserId;
+    },
+  ): Promise<{ license: ProtectedPackLicenseEntity; created: boolean }> {
+    return this.withLicenseLock(
+      `recipient:${input.ownerUserId}:${input.sourceLicenseId}`,
+      async () => {
+        const existing = await this.findRecipientLicenseByOwnerAndSource(
+          input.ownerUserId,
+          input.sourceLicenseId,
+        );
+        if (existing) {
+          if (existing.status === "revoked") {
+            throw new DomainError(
+              "forbidden",
+              "لایسنس مستقل شما برای این بسته قبلاً لغو شده است و امکان دریافت مجدد خودکار آن وجود ندارد.",
+            );
+          }
+          return { license: existing, created: false };
+        }
+
+        const id = input.id ?? randomUUID();
+        const now = new Date().toISOString();
+        const license: ProtectedPackLicenseEntity = {
+          id,
+          organizationId: input.organizationId,
+          documentId: input.documentId,
+          courseId: input.courseId,
+          sourceLicenseId: input.sourceLicenseId,
+          ownerUserId: input.ownerUserId,
+          claimMode: "assigned",
+          claimedAt: null,
+          packSchemaVersion: input.packSchemaVersion ?? 1,
+          encryptedClaimVerifier: null,
+          verifierIv: null,
+          verifierAuthTag: null,
+          packId: input.packId,
+          status: "active",
+          accessType: input.accessType ?? "permanent",
+          expiresAt: input.expiresAt
+            ? new Date(input.expiresAt).toISOString()
+            : null,
+          orderId: input.orderId ?? null,
+          walletTransactionId: input.walletTransactionId ?? null,
+          paidAmount: input.paidAmount ?? null,
+          lastValidatedAt: null,
+          lastGrantIssuedAt: null,
+          encryptedServerShare: input.encryptedServerShare,
+          shareIv: input.shareIv,
+          shareAuthTag: input.shareAuthTag,
+          licenseGeneration: 1,
+          transferCount: 0,
+          lastSelfTransferAt: null,
+          failedActivationAttempts: 0,
+          lockedUntil: null,
+          createdAt: now,
+          revokedAt: null,
+          revokedBy: null,
+          revocationReason: null,
+          refundedAt: null,
+          refundTransactionId: null,
+          refundedBy: null,
+          refundReason: null,
+        };
+        this.licenses.set(id, license);
+
+        this.appendEvent({
+          id: randomUUID(),
+          licenseId: id,
+          deviceId: null,
+          actorUserId: input.actorUserId,
+          eventType: input.eventType ?? "recipient_issued",
+          ipAddress: input.ipAddress ?? null,
+          userAgent: input.userAgent ?? null,
+          metadata: {
+            sourceLicenseId: input.sourceLicenseId,
+            packId: input.packId,
+            ...(input.metadata ?? {}),
+          },
+          createdAt: now,
+        });
+
+        return { license: { ...license }, created: true };
+      },
+    );
   }
 
   async findLicenseById(
@@ -326,6 +655,7 @@ export class InMemoryProtectedPackLicenseStore
     });
   }
 
+
   async deactivateDeviceAtomic(
     input: DeactivateDeviceAtomicInput,
   ): Promise<{
@@ -399,15 +729,28 @@ export class InMemoryProtectedPackLicenseStore
         );
       }
 
-      const maxTransfers = input.maxSelfServiceTransfers ?? 2;
-      if (!input.adminOverride && license.transferCount >= maxTransfers) {
-        throw new DomainError(
-          "forbidden",
-          "سقف انتقال خودکار لایسنس به پایان رسیده است. لطفاً با مدیر سازمان تماس بگیرید.",
-        );
+      const nowDate = input.now ?? new Date();
+      const now = nowDate.toISOString();
+      if (!input.adminOverride) {
+        if (license.accessType === "subscription") {
+          throw new DomainError(
+            "forbidden",
+            "انتقال خودکار مجوز اشتراکی مجاز نیست. برای انتقال این مجوز به دستگاه دیگر، لطفاً درخواست خود را از طریق پشتیبانی ثبت کنید.",
+          );
+        }
+        const cooldownDays = input.transferCooldownDays ?? 90;
+        const cooldownMs = cooldownDays * 24 * 60 * 60 * 1000;
+        if (license.lastSelfTransferAt) {
+          const lastMs = Date.parse(license.lastSelfTransferAt);
+          if (Number.isFinite(lastMs) && nowDate.getTime() < lastMs + cooldownMs) {
+            throw new DomainError(
+              "forbidden",
+              "انتقال خودکار مجوز دائمی تنها هر ۹۰ روز یک‌بار مجاز است. برای انتقال خارج از این بازه با پشتیبانی تماس بگیرید.",
+            );
+          }
+        }
       }
 
-      const now = new Date().toISOString();
       let revokedDevice: ProtectedPackDeviceEntity | null = null;
       for (const [id, d] of this.devices.entries()) {
         if (d.licenseId === input.licenseId && d.status === "active") {
@@ -425,7 +768,10 @@ export class InMemoryProtectedPackLicenseStore
       const updated: ProtectedPackLicenseEntity = {
         ...license,
         ...(!input.adminOverride
-          ? { transferCount: license.transferCount + 1 }
+          ? {
+              transferCount: license.transferCount + 1,
+              lastSelfTransferAt: now,
+            }
           : {}),
         licenseGeneration: license.licenseGeneration + 1,
         failedActivationAttempts: 0,
@@ -445,6 +791,7 @@ export class InMemoryProtectedPackLicenseStore
           reason: input.reason,
           mode: input.adminOverride ? "admin_override" : "self_service",
           transferCount: updated.transferCount,
+          lastSelfTransferAt: updated.lastSelfTransferAt,
           licenseGeneration: updated.licenseGeneration,
         },
         createdAt: now,
@@ -504,6 +851,111 @@ export class InMemoryProtectedPackLicenseStore
       });
 
       return { ...updated };
+    });
+  }
+
+  async refundAndRevokeLicenseAtomic(
+    input: RefundAndRevokeLicenseAtomicInput,
+  ): Promise<{
+    license: ProtectedPackLicenseEntity;
+    revokedDevice: ProtectedPackDeviceEntity | null;
+  }> {
+    return this.withLicenseLock(input.licenseId, async () => {
+      const license = this.licenses.get(input.licenseId);
+      if (!license || license.organizationId !== input.organizationId) {
+        throw new DomainError("not_found", "لایسنس بسته یافت نشد.");
+      }
+      if (license.accessType !== "permanent") {
+        throw new DomainError(
+          "forbidden",
+          "بازپرداخت برای مجوزهای اشتراکی مجاز نیست.",
+        );
+      }
+      if (license.refundedAt || license.refundTransactionId) {
+        throw new DomainError(
+          "conflict",
+          "این مجوز قبلاً بازپرداخت شده است.",
+        );
+      }
+      if (license.status === "revoked") {
+        throw new DomainError(
+          "conflict",
+          "امکان بازپرداخت مجوز لغوشده وجود ندارد.",
+        );
+      }
+      if (
+        !license.walletTransactionId ||
+        license.paidAmount === null ||
+        license.paidAmount <= 0
+      ) {
+        throw new DomainError(
+          "forbidden",
+          "این مجوز دارای تراکنش پرداخت معتبر برای بازپرداخت نیست.",
+        );
+      }
+      if (
+        license.walletTransactionId !== input.originalWalletTransactionId ||
+        license.paidAmount !== input.refundedAmount
+      ) {
+        throw new DomainError(
+          "conflict",
+          "اطلاعات مبلغ یا تراکنش اولیه با رکورد مجوز مطابقت ندارد.",
+        );
+      }
+
+      const nowIso = (input.now ?? new Date()).toISOString();
+      let revokedDevice: ProtectedPackDeviceEntity | null = null;
+      for (const [id, d] of this.devices.entries()) {
+        if (d.licenseId === input.licenseId && d.status === "active") {
+          revokedDevice = {
+            ...d,
+            status: "revoked",
+            revokedAt: nowIso,
+            revokedBy: input.actorUserId,
+          };
+          this.devices.set(id, revokedDevice);
+          break;
+        }
+      }
+
+      const updated: ProtectedPackLicenseEntity = {
+        ...license,
+        status: "revoked",
+        licenseGeneration: license.licenseGeneration + 1,
+        revokedAt: nowIso,
+        revokedBy: input.actorUserId,
+        revocationReason: input.reason,
+        refundedAt: nowIso,
+        refundTransactionId: input.refundTransactionId,
+        refundedBy: input.actorUserId,
+        refundReason: input.reason,
+      };
+      this.licenses.set(license.id, updated);
+
+      this.appendEvent({
+        id: randomUUID(),
+        licenseId: input.licenseId,
+        deviceId: revokedDevice?.id ?? null,
+        actorUserId: input.actorUserId,
+        eventType: "refunded",
+        ipAddress: input.ipAddress ?? null,
+        userAgent: input.userAgent ?? null,
+        metadata: {
+          reason: input.reason,
+          refundedAmount: input.refundedAmount,
+          originalWalletTransactionId: input.originalWalletTransactionId,
+          refundTransactionId: input.refundTransactionId,
+          licenseGeneration: updated.licenseGeneration,
+          revokedDeviceId: revokedDevice?.id ?? null,
+          refundedAt: nowIso,
+        },
+        createdAt: nowIso,
+      });
+
+      return {
+        license: { ...updated },
+        revokedDevice: revokedDevice ? { ...revokedDevice } : null,
+      };
     });
   }
 

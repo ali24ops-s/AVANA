@@ -295,6 +295,45 @@ export async function inspectDeviceLicenseState(params: {
   return classifyRecord(rec, params.envelope);
 }
 
+export async function findRecipientLicenseRecordBySourceEnvelope(params: {
+  sourceEnvelopeLicenseId: string;
+  idbStore: ProtectedPackIndexedDbStore;
+  currentUserId: string | null | undefined;
+}): Promise<ProtectedPackStoredLicenseRecord | null> {
+  if (
+    !params.currentUserId ||
+    params.currentUserId.trim().length === 0 ||
+    !params.sourceEnvelopeLicenseId
+  ) {
+    return null;
+  }
+
+  let records: ProtectedPackStoredLicenseRecord[] = [];
+  try {
+    records = await params.idbStore.listLicenseRecords();
+  } catch {
+    return null;
+  }
+
+  const matches = records.filter(
+    (rec) =>
+      rec &&
+      typeof rec.licenseId === "string" &&
+      rec.licenseId !== params.sourceEnvelopeLicenseId &&
+      rec.ownerUserId === params.currentUserId &&
+      rec.encryptedEnvelope?.licenseId === params.sourceEnvelopeLicenseId,
+  );
+
+  if (matches.length === 0) {
+    return null;
+  }
+
+  const activeMatch = matches.find(
+    (rec) => rec.status === "active" && Boolean(rec.wrappedCek),
+  );
+  return activeMatch ?? matches[0] ?? null;
+}
+
 export async function listDevicePacks(
   idbStore: ProtectedPackIndexedDbStore,
   currentUserId: string | null | undefined,
@@ -359,6 +398,7 @@ async function persistTitleMetadataOnly(
 
 export async function activatePackInViewer(params: {
   envelope: ProtectedPackEnvelope;
+  licenseIdOverride?: string;
   password?: string;
   ownerUserId?: string | null;
   idbStore: ProtectedPackIndexedDbStore;

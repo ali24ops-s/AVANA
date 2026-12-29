@@ -228,24 +228,28 @@ describe("AVANA Protected Pack — License Service & Security", () => {
     expect(t1.license.transferCount).toBe(1);
     expect(t1.revokedDevice?.status).toBe("revoked");
 
-    const t2 = await service.transferLicense({
-      actor: STUDENT_A,
-      organizationId: ORG_A,
-      licenseId: license.id,
-      reason: "Browser reset",
-    });
-    expect(t2.license.transferCount).toBe(2);
-
+    // Immediate 2nd self-service transfer within 90 days is rejected
     await expect(
       service.transferLicense({
         actor: STUDENT_A,
         organizationId: ORG_A,
         licenseId: license.id,
-        reason: "Third transfer",
+        reason: "Too early transfer",
       }),
-    ).rejects.toThrow(/سقف انتقال/);
+    ).rejects.toThrow(/۹۰ روز/);
 
-    // Admin override succeeds
+    // 2nd self-service transfer after 90 days succeeds
+    const after90Days = new Date(Date.now() + 91 * 24 * 60 * 60 * 1000);
+    const t2 = await service.transferLicense({
+      actor: STUDENT_A,
+      organizationId: ORG_A,
+      licenseId: license.id,
+      reason: "Browser reset after 90 days",
+      now: after90Days,
+    });
+    expect(t2.license.transferCount).toBe(2);
+
+    // Admin override succeeds even inside the 90-day cooldown
     const t3 = await service.transferLicense({
       actor: ADMIN_A,
       organizationId: ORG_A,

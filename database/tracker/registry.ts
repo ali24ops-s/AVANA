@@ -118,6 +118,12 @@ import { up as up0117 } from "../migrations/0117_protected_pack_licensing.js";
 import { up as up0118 } from "../migrations/0118_protected_pack_license_generation.js";
 import { up as up0119 } from "../migrations/0119_protected_pack_ownership.js";
 import { up as up0120 } from "../migrations/0120_wallet_topup_cashback_promotions.js";
+import { up as up0121 } from "../migrations/0121_protected_pack_recipient_licensing.js";
+import { up as up0122 } from "../migrations/0122_protected_pack_recipient_revocation_guard.js";
+import { up as up0123 } from "../migrations/0123_protected_pack_policies_and_monetization.js";
+import { up as up0124 } from "../migrations/0124_protected_pack_transfer_cooldown.js";
+import { up as up0125 } from "../migrations/0125_protected_pack_price_snapshot.js";
+import { up as up0126 } from "../migrations/0126_protected_pack_refund_tracking.js";
 
 export const ALL_MIGRATIONS: MigrationDefinition[] = [
   {
@@ -821,5 +827,41 @@ export const ALL_MIGRATIONS: MigrationDefinition[] = [
     sequence: 120,
     up: up0120,
     sourceFile: "0120_wallet_topup_cashback_promotions.ts",
+  },
+  {
+    id: "0121_protected_pack_recipient_licensing",
+    sequence: 121,
+    up: up0121,
+    sourceFile: "0121_protected_pack_recipient_licensing.ts",
+  },
+  {
+    id: "0122_protected_pack_recipient_revocation_guard",
+    sequence: 122,
+    up: up0122,
+    sourceFile: "0122_protected_pack_recipient_revocation_guard.ts",
+  },
+  {
+    id: "0123_protected_pack_policies_and_monetization",
+    sequence: 123,
+    up: up0123,
+    sourceFile: "0123_protected_pack_policies_and_monetization.ts",
+  },
+  {
+    id: "0124_protected_pack_transfer_cooldown",
+    sequence: 124,
+    up: up0124,
+    sourceFile: "0124_protected_pack_transfer_cooldown.ts",
+  },
+  {
+    id: "0125_protected_pack_price_snapshot",
+    sequence: 125,
+    up: up0125,
+    sourceFile: "0125_protected_pack_price_snapshot.ts",
+  },
+  {
+    id: "0126_protected_pack_refund_tracking",
+    sequence: 126,
+    up: up0126,
+    sourceFile: "0126_protected_pack_refund_tracking.ts",
   },
 ];

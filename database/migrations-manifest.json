@@ -1,5 +1,5 @@
 {
-  "build_timestamp": "2026-12-26T19:26:42.533Z",
+  "build_timestamp": "2026-12-29T16:27:00.456Z",
   "migrations": [
     {
       "id": "0001_init",
@@ -936,6 +936,54 @@
       "dist_file": "0120_wallet_topup_cashback_promotions.js",
       "source_sha256": "da472c48ab71a3e0ec821de5d7ee9d1b3274fa2cc6a48a2ac846d74add9fcc34",
       "dist_sha256": "0802c5ecf0b2b80aab21ea790d45263a7555d9394f3d5033aa5d074b32ae0e9b"
+    },
+    {
+      "id": "0121_protected_pack_recipient_licensing",
+      "sequence": 121,
+      "source_file": "0121_protected_pack_recipient_licensing.ts",
+      "dist_file": "0121_protected_pack_recipient_licensing.js",
+      "source_sha256": "7860c27e1b0edb97aa755bf5960795e1fa114943845f4f5daeedcbd5560d265f",
+      "dist_sha256": "33ee05f45d5d3dbfd67f23b40b01a16ff261885ee35090b5dca0f82d9a0d2c90"
+    },
+    {
+      "id": "0122_protected_pack_recipient_revocation_guard",
+      "sequence": 122,
+      "source_file": "0122_protected_pack_recipient_revocation_guard.ts",
+      "dist_file": "0122_protected_pack_recipient_revocation_guard.js",
+      "source_sha256": "b1b963dc4e9026db1e77f39450de15a01d88c2280dcde4b297e92177b84f7c7a",
+      "dist_sha256": "de37d0d9aff366308fe7c1a4c300fdfdbd83950964f286a2c91ab976cfa1f532"
+    },
+    {
+      "id": "0123_protected_pack_policies_and_monetization",
+      "sequence": 123,
+      "source_file": "0123_protected_pack_policies_and_monetization.ts",
+      "dist_file": "0123_protected_pack_policies_and_monetization.js",
+      "source_sha256": "e6a28ef23ab3c152ffbf69a2ffc452685bf6a0f3161370cf40bc02258733d823",
+      "dist_sha256": "f3318667ee67d8c8a31e9302901c153e0cd420cc6e87810be3c707a6a4027e6c"
+    },
+    {
+      "id": "0124_protected_pack_transfer_cooldown",
+      "sequence": 124,
+      "source_file": "0124_protected_pack_transfer_cooldown.ts",
+      "dist_file": "0124_protected_pack_transfer_cooldown.js",
+      "source_sha256": "5c57122653443b63826a567a001ca0f47ffdd0df505d213331dc287aa199c5d2",
+      "dist_sha256": "a7f65e0196036d308b9625ccd38e79112bcf3a005b286ba9d74f9c1f12485ddf"
+    },
+    {
+      "id": "0125_protected_pack_price_snapshot",
+      "sequence": 125,
+      "source_file": "0125_protected_pack_price_snapshot.ts",
+      "dist_file": "0125_protected_pack_price_snapshot.js",
+      "source_sha256": "6edb16c998f64f87afdce382f696939e1c3c2dd6d5fc96b76afbd5f869078a4a",
+      "dist_sha256": "10fe059a2051d811c3998e8f0eca0347862268ca64b887067955e8cc1e3253ba"
+    },
+    {
+      "id": "0126_protected_pack_refund_tracking",
+      "sequence": 126,
+      "source_file": "0126_protected_pack_refund_tracking.ts",
+      "dist_file": "0126_protected_pack_refund_tracking.js",
+      "source_sha256": "85cd8849139340b44738e0cffee504ac0b97df8ec05d20c01a6e19193b0b7386",
+      "dist_sha256": "a38fa15eb888a496b0fbebd258eb4da78485781ea072ffb9c7890937ff6d951a"
     }
   ]
 }

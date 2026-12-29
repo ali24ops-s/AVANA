@@ -20,6 +20,7 @@ import {
   formatTomanPrice,
   DomainError,
 } from "@avana/domain";
+import type { TransactionClient } from "@avana/database/client";
 import type { WalletStore } from "./wallet-store.js";
 import type { AuditService } from "../../observability/audit-service.js";
 
@@ -235,9 +236,11 @@ export class WalletService {
   /**
    * Internal service method to debit a user's wallet atomically.
    * Throws DomainError('INSUFFICIENT_FUNDS') if user has insufficient credits.
+   * Accepts an optional shared `options.tx` to participate in a caller-owned DB transaction.
    */
   async debit(
     input: DebitWalletInput,
+    options?: { tx?: TransactionClient },
   ): Promise<{ wallet: WalletRecord; transaction: WalletTransactionRecord; isDuplicate: boolean }> {
     const result = await this.store.executeAtomicWalletMutation({
       userId: input.userId,
@@ -248,9 +251,10 @@ export class WalletService {
       referenceId: input.referenceId,
       idempotencyKey: input.idempotencyKey,
       metadata: input.metadata,
+      ...(options?.tx ? { tx: options.tx } : {}),
     });
 
-    if (!result.isDuplicate && this.auditService) {
+    if (!result.isDuplicate && this.auditService && !options?.tx) {
       await this.auditService.emit([
         {
           actorId: input.userId,
@@ -276,10 +280,54 @@ export class WalletService {
   }
 
   /**
+   * Emits the `wallet.debited` audit log after a caller-owned shared DB transaction commits.
+   * Best-effort: never throws because the financial mutation is already committed.
+   */
+  async recordCommittedDebitAudit(input: {
+    userId: UserId;
+    walletId: WalletRecord["id"];
+    transaction: WalletTransactionRecord;
+    amount: number;
+    source: DebitWalletInput["source"];
+    referenceType: DebitWalletInput["referenceType"];
+    referenceId: string;
+  }): Promise<void> {
+    if (!this.auditService) return;
+    try {
+      await this.auditService.emit([
+        {
+          actorId: input.userId,
+          organizationId: null,
+          action: "wallet.debited",
+          entityType: "wallet",
+          entityId: input.walletId,
+          createdAt: input.transaction.createdAt,
+          details: {
+            transactionId: input.transaction.id,
+            amount: input.amount,
+            source: input.source,
+            balanceBefore: input.transaction.balanceBefore,
+            balanceAfter: input.transaction.balanceAfter,
+            referenceType: input.referenceType,
+            referenceId: input.referenceId,
+          },
+        },
+      ]);
+    } catch (auditErr: unknown) {
+      // Suppress audit log failure so the already-committed purchase remains successful,
+      // but emit a reconciliation alert so ops can backfill audit_logs from wallet_transactions.
+      process.stderr.write(
+        `[WALLET_AUDIT_WARN] Failed to emit wallet.debited audit after commit tx=${input.transaction.id} ref=${input.referenceType}:${input.referenceId}: ${auditErr instanceof Error ? auditErr.message : String(auditErr)}\n`,
+      );
+    }
+  }
+
+  /**
    * Internal service method to refund a user's wallet atomically.
    */
   async refund(
     input: RefundWalletInput,
+    options?: { tx?: TransactionClient },
   ): Promise<{ wallet: WalletRecord; transaction: WalletTransactionRecord; isDuplicate: boolean }> {
     const result = await this.store.executeAtomicWalletMutation({
       userId: input.userId,
@@ -290,30 +338,76 @@ export class WalletService {
       referenceId: input.referenceId,
       idempotencyKey: input.idempotencyKey,
       metadata: input.metadata,
+      ...(options?.tx ? { tx: options.tx } : {}),
     });
 
-    if (!result.isDuplicate && this.auditService) {
+    if (!result.isDuplicate && this.auditService && !options?.tx) {
+      try {
+        await this.auditService.emit([
+          {
+            actorId: input.userId,
+            organizationId: null,
+            action: "wallet.refunded",
+            entityType: "wallet",
+            entityId: result.wallet.id,
+            createdAt: result.transaction.createdAt,
+            details: {
+              transactionId: result.transaction.id,
+              amount: input.amount,
+              source: input.source ?? "generation_refund",
+              balanceBefore: result.transaction.balanceBefore,
+              balanceAfter: result.transaction.balanceAfter,
+              referenceType: input.referenceType,
+              referenceId: input.referenceId,
+            },
+          },
+        ]);
+      } catch {
+        // Best-effort audit emission: never fail a committed wallet refund
+      }
+    }
+
+    return result;
+  }
+
+  /**
+   * Emits the `wallet.refunded` audit log after a caller-owned shared DB transaction commits.
+   * Best-effort: never throws because the financial mutation is already committed.
+   */
+  async recordCommittedRefundAudit(input: {
+    userId: UserId;
+    actorId?: UserId;
+    walletId: WalletRecord["id"];
+    transaction: WalletTransactionRecord;
+    amount: number;
+    source: NonNullable<RefundWalletInput["source"]>;
+    referenceType: RefundWalletInput["referenceType"];
+    referenceId: string;
+  }): Promise<void> {
+    if (!this.auditService) return;
+    try {
       await this.auditService.emit([
         {
-          actorId: input.userId,
+          actorId: input.actorId ?? input.userId,
           organizationId: null,
           action: "wallet.refunded",
           entityType: "wallet",
-          entityId: result.wallet.id,
-          createdAt: result.transaction.createdAt,
+          entityId: input.walletId,
+          createdAt: input.transaction.createdAt,
           details: {
-            transactionId: result.transaction.id,
+            userId: input.userId,
+            transactionId: input.transaction.id,
             amount: input.amount,
-            source: input.source ?? "generation_refund",
-            balanceBefore: result.transaction.balanceBefore,
-            balanceAfter: result.transaction.balanceAfter,
+            source: input.source,
+            balanceBefore: input.transaction.balanceBefore,
+            balanceAfter: input.transaction.balanceAfter,
             referenceType: input.referenceType,
             referenceId: input.referenceId,
           },
         },
       ]);
+    } catch {
+      // Best-effort audit emission after commit
     }
-
-    return result;
   }
 }

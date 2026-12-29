@@ -6143,6 +6143,7 @@ export const protectedPackLicenses = pgTable(
     courseId: uuid("course_id").references(() => courses.id, {
       onDelete: "set null",
     }),
+    sourceLicenseId: uuid("source_license_id"),
     ownerUserId: uuid("owner_user_id").references(() => users.id, {
       onDelete: "restrict",
     }),
@@ -6161,6 +6162,9 @@ export const protectedPackLicenses = pgTable(
     shareAuthTag: varchar("share_auth_tag", { length: 64 }).notNull(),
     licenseGeneration: integer("license_generation").notNull().default(1),
     transferCount: integer("transfer_count").notNull().default(0),
+    lastSelfTransferAt: timestamp("last_self_transfer_at", {
+      withTimezone: true,
+    }),
     failedActivationAttempts: integer("failed_activation_attempts")
       .notNull()
       .default(0),
@@ -6173,6 +6177,25 @@ export const protectedPackLicenses = pgTable(
       onDelete: "set null",
     }),
     revocationReason: text("revocation_reason"),
+    refundedAt: timestamp("refunded_at", { withTimezone: true }),
+    refundTransactionId: uuid("refund_transaction_id"),
+    refundedBy: uuid("refunded_by").references(() => users.id, {
+      onDelete: "set null",
+    }),
+    refundReason: text("refund_reason"),
+    accessType: varchar("access_type", { length: 24 })
+      .notNull()
+      .default("permanent"),
+    expiresAt: timestamp("expires_at", { withTimezone: true }),
+    orderId: uuid("order_id").references(() => orders.id, {
+      onDelete: "set null",
+    }),
+    walletTransactionId: uuid("wallet_transaction_id"),
+    paidAmount: integer("paid_amount"),
+    lastValidatedAt: timestamp("last_validated_at", { withTimezone: true }),
+    lastGrantIssuedAt: timestamp("last_grant_issued_at", {
+      withTimezone: true,
+    }),
   },
   (table) => ({
     orgDocIdx: index("idx_protected_pack_licenses_org_doc").on(
@@ -6189,6 +6212,16 @@ export const protectedPackLicenses = pgTable(
       .where(
         sql`${table.claimMode} = 'first_claim' AND ${table.ownerUserId} IS NULL`,
       ),
+    oneRecipientPerSourceIdx: uniqueIndex(
+      "idx_protected_pack_licenses_one_recipient_per_source",
+    )
+      .on(table.ownerUserId, table.sourceLicenseId)
+      .where(
+        sql`${table.ownerUserId} IS NOT NULL AND ${table.sourceLicenseId} IS NOT NULL`,
+      ),
+    sourceLicenseIdx: index("idx_protected_pack_licenses_source_license")
+      .on(table.sourceLicenseId)
+      .where(sql`${table.sourceLicenseId} IS NOT NULL`),
   }),
 );
 
@@ -6262,6 +6295,52 @@ export const protectedPackActivationEvents = pgTable(
       .where(sql`${table.deviceId} IS NOT NULL`),
   }),
 );
+
+export const protectedPackPolicies = pgTable(
+  "protected_pack_policies",
+  {
+    id: uuid("id").defaultRandom().primaryKey(),
+    packId: varchar("pack_id", { length: 255 }).notNull().unique(),
+    allowSubscription: boolean("allow_subscription").notNull().default(true),
+    allowPermanentPurchase: boolean("allow_permanent_purchase")
+      .notNull()
+      .default(true),
+    permanentPrice: integer("permanent_price"),
+    basePriceSnapshot: integer("base_price_snapshot"),
+    includedSections: jsonb("included_sections").$type<string[] | null>(),
+    pricingSnapshotJson: jsonb("pricing_snapshot_json").$type<Record<
+      string,
+      unknown
+    > | null>(),
+    pricedAt: timestamp("priced_at", { withTimezone: true }),
+    currency: varchar("currency", { length: 10 }).notNull().default("toman"),
+    salesStatus: varchar("sales_status", { length: 24 })
+      .notNull()
+      .default("active"),
+    createdBy: uuid("created_by").references(() => users.id, {
+      onDelete: "set null",
+    }),
+    updatedBy: uuid("updated_by").references(() => users.id, {
+      onDelete: "set null",
+    }),
+    createdAt: timestamp("created_at", { withTimezone: true })
+      .defaultNow()
+      .notNull(),
+    updatedAt: timestamp("updated_at", { withTimezone: true })
+      .defaultNow()
+      .notNull(),
+  },
+  (table) => ({
+    salesStatusIdx: index("idx_protected_pack_policies_sales_status").on(
+      table.salesStatus,
+    ),
+  }),
+);
+
+export type ProtectedPackPolicyRecord =
+  typeof protectedPackPolicies.$inferSelect;
+export type NewProtectedPackPolicyRecord =
+  typeof protectedPackPolicies.$inferInsert;
 
 export type ProtectedPackLicenseRecord =
   typeof protectedPackLicenses.$inferSelect;

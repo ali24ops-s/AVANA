@@ -29,6 +29,7 @@ import { createApiClient, getApiBaseUrl } from "../lib/api/client.js";
 import {
   createProtectedPackActivationTransport,
   createProtectedPackApi,
+  type SourcePackInspectionResponse,
 } from "../lib/api/protected-packs.js";
 import {
   loadPackStudyProgress,
@@ -42,6 +43,7 @@ import {
   createBrowserIdbStore,
   type DecryptedAvanaPackPayload,
   type DevicePackListItem,
+  findRecipientLicenseRecordBySourceEnvelope,
   formatPackViewerError,
   inspectDeviceLicenseState,
   listDevicePacks,
@@ -57,6 +59,7 @@ import { PackMindMapViewer } from "../components/pack-viewer/PackMindMapViewer.j
 import { PackQuizViewer } from "../components/pack-viewer/PackQuizViewer.js";
 import { PackReviewSummaryViewer } from "../components/pack-viewer/PackReviewSummaryViewer.js";
 import { PACK_VIEWER_USER_ID_KEY, useAuth } from "../providers/AuthProvider.js";
+import { RecipientLicensePanel } from "../components/protected-pack/RecipientLicensePanel.js";
 
 type PackViewerActiveSection = "intro" | PackSectionKey;
 
@@ -109,6 +112,12 @@ export function PackViewerShellPage() {
   const [password, setPassword] = useState("");
   const [isWorking, setIsWorking] = useState(false);
   const isActivatingRef = useRef(false);
+  const [sourceInspection, setSourceInspection] =
+    useState<SourcePackInspectionResponse | null>(null);
+  const [effectiveLicenseIdOverride, setEffectiveLicenseIdOverride] = useState<
+    string | null
+  >(null);
+  const [isClaimingRecipient, setIsClaimingRecipient] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [decryptedPack, setDecryptedPack] =
     useState<DecryptedAvanaPackPayload | null>(null);
@@ -180,6 +189,8 @@ export function PackViewerShellPage() {
       setLicenseState("unactivated");
       setPassword("");
       setErrorMsg(null);
+      setSourceInspection(null);
+      setEffectiveLicenseIdOverride(null);
       setStudyProgress(loadPackStudyProgress("", null));
     }
   }, [effectiveUserId]);
@@ -353,17 +364,47 @@ export function PackViewerShellPage() {
       setEnvelope(parsedEnvelope);
 
       const idbStore = createBrowserIdbStore();
-      const inspected = await inspectDeviceLicenseState({
+      let resolvedLicenseId = parsedEnvelope.licenseId;
+      let inspected = await inspectDeviceLicenseState({
         licenseId: parsedEnvelope.licenseId,
         envelope: parsedEnvelope,
         idbStore,
         currentUserId: effectiveUserId,
       });
+
+      // Offline-safe fallback for recipients (`L_B`) re-selecting the shared source HTML (`L_A`).
+      // Never selects another user's record or a different pack's envelope.
+      if (
+        effectiveUserId &&
+        (inspected.status === "unactivated" ||
+          inspected.denialReason === "wrong_owner")
+      ) {
+        const recipientRec = await findRecipientLicenseRecordBySourceEnvelope({
+          sourceEnvelopeLicenseId: parsedEnvelope.licenseId,
+          idbStore,
+          currentUserId: effectiveUserId,
+        });
+        if (recipientRec) {
+          resolvedLicenseId = recipientRec.licenseId;
+          setEffectiveLicenseIdOverride(recipientRec.licenseId);
+          inspected = await inspectDeviceLicenseState({
+            licenseId: recipientRec.licenseId,
+            envelope: parsedEnvelope,
+            idbStore,
+            currentUserId: effectiveUserId,
+          });
+        } else {
+          setEffectiveLicenseIdOverride(null);
+        }
+      } else {
+        setEffectiveLicenseIdOverride(null);
+      }
+
       setLicenseState(inspected.status);
 
       if (inspected.status === "active") {
         const unlocked = await unlockPackOfflineInViewer({
-          licenseId: parsedEnvelope.licenseId,
+          licenseId: resolvedLicenseId,
           envelope: parsedEnvelope,
           idbStore,
           currentUserId: effectiveUserId,
@@ -431,7 +472,55 @@ export function PackViewerShellPage() {
 
   const requiresPassword = envelope?.formatVersion === 1;
 
-  const handleActivate = async () => {
+  useEffect(() => {
+    if (!user?.id || !envelope || !isOnline) {
+      setSourceInspection(null);
+      setEffectiveLicenseIdOverride(null);
+      return;
+    }
+    let cancelled = false;
+    void (async () => {
+      try {
+        if (typeof protectedPackApi.inspectSourcePack !== "function") return;
+        const inspected = await protectedPackApi.inspectSourcePack(
+          envelope.licenseId,
+        );
+        if (cancelled) return;
+        setSourceInspection(inspected);
+        if (
+          inspected.status === "already_claimed" &&
+          inspected.effectiveLicense?.id
+        ) {
+          setEffectiveLicenseIdOverride(inspected.effectiveLicense.id);
+          try {
+            const idbStore = createBrowserIdbStore();
+            const localRec = await inspectDeviceLicenseState({
+              licenseId: inspected.effectiveLicense.id,
+              envelope,
+              idbStore,
+              currentUserId: effectiveUserId,
+            });
+            if (!cancelled && localRec.status !== "unactivated") {
+              setLicenseState(localRec.status);
+            }
+          } catch {
+            // Keep existing state
+          }
+        } else {
+          setEffectiveLicenseIdOverride(null);
+        }
+      } catch {
+        // Silently ignore inspect failures (e.g. legacy mock/offline)
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, [effectiveUserId, envelope, isOnline, protectedPackApi, user?.id]);
+
+  const handleActivate = async (licenseIdOverrideParam?: string) => {
+    const resolvedLicenseIdOverride =
+      licenseIdOverrideParam ?? effectiveLicenseIdOverride ?? undefined;
     if (
       !envelope ||
       (requiresPassword && !password.trim()) ||
@@ -451,6 +540,9 @@ export function PackViewerShellPage() {
       );
       const result = await activatePackInViewer({
         envelope,
+        ...(resolvedLicenseIdOverride
+          ? { licenseIdOverride: resolvedLicenseIdOverride }
+          : {}),
         ...(requiresPassword ? { password } : {}),
         ownerUserId: user?.id ?? null,
         idbStore,
@@ -465,7 +557,7 @@ export function PackViewerShellPage() {
       try {
         const idbStore = createBrowserIdbStore();
         const inspected = await inspectDeviceLicenseState({
-          licenseId: envelope.licenseId,
+          licenseId: resolvedLicenseIdOverride ?? envelope.licenseId,
           envelope,
           idbStore,
           currentUserId: effectiveUserId,
@@ -481,14 +573,104 @@ export function PackViewerShellPage() {
     }
   };
 
+  const refreshSourceInspection = useCallback(async () => {
+    if (!envelope || !isAuthenticated || !isOnline) return;
+    if (typeof protectedPackApi.inspectSourcePack !== "function") return;
+    const inspected = await protectedPackApi.inspectSourcePack(envelope.licenseId);
+    setSourceInspection(inspected);
+    if (
+      inspected.status === "already_claimed" &&
+      inspected.effectiveLicense?.id
+    ) {
+      setEffectiveLicenseIdOverride(inspected.effectiveLicense.id);
+    }
+  }, [envelope, isAuthenticated, isOnline, protectedPackApi]);
+
+  const handlePurchasePermanent = async (idempotencyKey: string) => {
+    if (!envelope || !isOnline || isWorking) return;
+    setErrorMsg(null);
+    const existingLicenseId = sourceInspection?.effectiveLicense?.id;
+    const purchaseRes =
+      existingLicenseId && sourceInspection?.status === "already_claimed"
+        ? await protectedPackApi.purchaseLicense(existingLicenseId, idempotencyKey)
+        : await protectedPackApi.purchaseFromSource(envelope.licenseId, idempotencyKey);
+    const nextLicenseId = purchaseRes.license.id;
+    setEffectiveLicenseIdOverride(nextLicenseId);
+    setSourceInspection((prev) =>
+      prev
+        ? {
+            ...prev,
+            status: "already_claimed",
+            canClaim: false,
+            canUpgradeToPermanent: false,
+            effectiveLicense: purchaseRes.license,
+          }
+        : prev,
+    );
+    if (purchaseRes.license.status === "active" && !existingLicenseId) {
+      await handleActivate(nextLicenseId);
+    }
+  };
+
+  const handleClaimRecipientLicense = async () => {
+    if (!envelope || !isOnline || isClaimingRecipient || isWorking) return;
+    setIsClaimingRecipient(true);
+    setErrorMsg(null);
+    try {
+      const claimRes = await protectedPackApi.claimRecipientLicense(
+        envelope.licenseId,
+      );
+      const newLicenseId = claimRes.license.id;
+      setEffectiveLicenseIdOverride(newLicenseId);
+      setSourceInspection((prev) =>
+        prev
+          ? {
+              ...prev,
+              status: "already_claimed",
+              canClaim: false,
+              effectiveLicense: claimRes.license,
+            }
+          : prev,
+      );
+      setIsClaimingRecipient(false);
+      await handleActivate(newLicenseId);
+    } catch (err: unknown) {
+      setErrorMsg(formatPackViewerError(err));
+      setIsClaimingRecipient(false);
+    }
+  };
+
   const handleOfflineUnlock = async () => {
     if (!envelope || isWorking) return;
     setErrorMsg(null);
     setIsWorking(true);
     try {
       const idbStore = createBrowserIdbStore();
+      let resolvedLicenseId = effectiveLicenseIdOverride ?? envelope.licenseId;
+      if (!effectiveLicenseIdOverride && effectiveUserId) {
+        const direct = await inspectDeviceLicenseState({
+          licenseId: envelope.licenseId,
+          envelope,
+          idbStore,
+          currentUserId: effectiveUserId,
+        });
+        if (
+          direct.status === "unactivated" ||
+          direct.denialReason === "wrong_owner"
+        ) {
+          const recipientRec = await findRecipientLicenseRecordBySourceEnvelope({
+            sourceEnvelopeLicenseId: envelope.licenseId,
+            idbStore,
+            currentUserId: effectiveUserId,
+          });
+          if (recipientRec) {
+            resolvedLicenseId = recipientRec.licenseId;
+            setEffectiveLicenseIdOverride(recipientRec.licenseId);
+          }
+        }
+      }
       const unlocked = await unlockPackOfflineInViewer({
-        licenseId: envelope.licenseId,
+        licenseId: resolvedLicenseId,
         envelope,
         idbStore,
         currentUserId: effectiveUserId,
@@ -805,20 +987,44 @@ export function PackViewerShellPage() {
                     className="w-full rounded-xl border border-[#E2E7EA] bg-white px-3.5 py-2.5 text-base md:text-sm"
                   />
                 )}
-                <button
-                  type="button"
-                  onClick={handleActivate}
-                  disabled={
-                    isWorking ||
-                    (requiresPassword && !password.trim()) ||
-                    !isOnline
-                  }
-                  className="w-full rounded-xl bg-[#008080] hover:bg-[#006666] disabled:opacity-50 text-white py-2.5 text-xs sm:text-sm font-bold transition-colors"
-                >
-                  {isWorking
-                    ? "در حال فعالسازی و رمزگشایی..."
-                    : "فعالسازی و بازگشایی بسته"}
-                </button>
+                {sourceInspection &&
+                (sourceInspection.status === "claimable" ||
+                  sourceInspection.status === "already_claimed" ||
+                  sourceInspection.status === "claim_disabled" ||
+                  sourceInspection.status === "source_revoked" ||
+                  sourceInspection.status === "recipient_revoked" ||
+                  sourceInspection.status === "derived_source_not_allowed") ? (
+                  <RecipientLicensePanel
+                    inspection={sourceInspection}
+                    isOnline={isOnline}
+                    isBusy={isClaimingRecipient || isWorking}
+                    onClaimWithSubscription={handleClaimRecipientLicense}
+                    onPurchasePermanent={handlePurchasePermanent}
+                    onRefreshStatus={refreshSourceInspection}
+                    onActivateExisting={
+                      sourceInspection.status === "already_claimed" &&
+                      sourceInspection.effectiveLicense?.status === "active"
+                        ? () => void handleActivate(sourceInspection.effectiveLicense?.id)
+                        : undefined
+                    }
+                    testIdPrefix="pack-viewer-recipient"
+                  />
+                ) : (
+                  <button
+                    type="button"
+                    onClick={() => void handleActivate()}
+                    disabled={
+                      isWorking ||
+                      (requiresPassword && !password.trim()) ||
+                      !isOnline
+                    }
+                    className="w-full rounded-xl bg-[#008080] hover:bg-[#006666] disabled:opacity-50 text-white py-2.5 text-xs sm:text-sm font-bold transition-colors"
+                  >
+                    {isWorking
+                      ? "در حال فعالسازی و رمزگشایی..."
+                      : "فعالسازی و بازگشایی بسته"}
+                  </button>
+                )}
               </div>
             )}
         </section>

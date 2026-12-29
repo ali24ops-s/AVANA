@@ -10,14 +10,26 @@ export interface ProtectedPackLicensePublicView {
   organizationId: string;
   documentId: string;
   courseId: string | null;
+  sourceLicenseId?: string | null;
   ownerUserId: string | null;
   claimMode: "assigned" | "first_claim";
   claimedAt: string | null;
   packSchemaVersion: number;
   packId: string;
   status: "active" | "suspended" | "revoked";
+  accessType?: "permanent" | "subscription";
+  expiresAt?: string | null;
+  walletTransactionId?: string | null;
+  paidAmount?: number | null;
+  lastValidatedAt?: string | null;
+  lastGrantIssuedAt?: string | null;
   licenseGeneration: number;
   transferCount: number;
+  lastSelfTransferAt?: string | null;
+  refundedAt?: string | null;
+  refundTransactionId?: string | null;
+  refundedBy?: string | null;
+  refundReason?: string | null;
 }
 
 export interface ProtectedPackLicenseStatusResponse {
@@ -79,8 +91,185 @@ function createTimeoutSignal(
   };
 }
 
+export type SourcePackInspectionStatus =
+  | "source_owner"
+  | "already_claimed"
+  | "recipient_revoked"
+  | "claimable"
+  | "derived_source_not_allowed"
+  | "unclaimed_first_claim"
+  | "source_revoked"
+  | "claim_disabled";
+
+export interface SourcePackInspectionResponse {
+  sourceLicenseId?: string;
+  packId?: string;
+  documentId?: string;
+  courseId?: string | null;
+  packSchemaVersion?: number;
+  sourceStatus?: "active" | "suspended" | "revoked";
+  sourceClaimMode?: "assigned" | "first_claim";
+  status: SourcePackInspectionStatus;
+  isSourceOwner?: boolean;
+  canClaim: boolean;
+  claimDisabledReason: string | null;
+  effectiveLicense?: ProtectedPackLicensePublicView | null;
+  activeDevice?: ProtectedPackLicenseStatusResponse["activeDevice"];
+  policy?: ProtectedPackPolicyPublicView;
+  subscriptionEligible?: boolean;
+  subscriptionExpiresAt?: string | null;
+  canUpgradeToPermanent?: boolean;
+}
+
+export interface ProtectedPackPolicyPublicView {
+  allowSubscription: boolean;
+  allowPermanentPurchase: boolean;
+  permanentPrice: number | null;
+  currency: string;
+  salesStatus: "disabled" | "active" | "paused";
+}
+
+export interface PurchasePermanentLicenseResponse {
+  license: ProtectedPackLicensePublicView;
+  alreadyPermanent: boolean;
+  chargedAmount: number;
+  walletTransactionId: string | null;
+  signedGrant?: import("@avana/domain").SignedLicenseGrant;
+}
+
+export interface RefreshLicenseGrantResponse {
+  license: ProtectedPackLicensePublicView;
+  subscriptionExtended: boolean;
+  signedGrant?: import("@avana/domain").SignedLicenseGrant;
+}
+
+export interface ClaimRecipientLicenseResponse {
+  license: ProtectedPackLicensePublicView;
+  created: boolean;
+  alreadyOwned: boolean;
+}
+
+export interface RefundPermanentLicenseResponse {
+  license: ProtectedPackLicensePublicView;
+  revokedDevice: { id: string; status: string; revokedAt: string | null } | null;
+  refundedAmount: number;
+  originalWalletTransactionId: string;
+  refundTransactionId: string;
+}
+
 export function createProtectedPackApi(client: ApiClient) {
   return {
+    async inspectSourcePack(
+      sourceLicenseId: string,
+    ): Promise<SourcePackInspectionResponse> {
+      const { signal, cleanup } = createTimeoutSignal();
+      try {
+        return await client.get<SourcePackInspectionResponse>(
+          `/v1/protected-packs/source/${encodeURIComponent(sourceLicenseId)}/inspect`,
+          { signal },
+        );
+      } finally {
+        cleanup();
+      }
+    },
+
+    async claimRecipientLicense(
+      sourceLicenseId: string,
+    ): Promise<ClaimRecipientLicenseResponse> {
+      const { signal, cleanup } = createTimeoutSignal();
+      try {
+        return await client.post<ClaimRecipientLicenseResponse>(
+          `/v1/protected-packs/source/${encodeURIComponent(sourceLicenseId)}/claim`,
+          {},
+          { signal },
+        );
+      } finally {
+        cleanup();
+      }
+    },
+
+    async purchaseLicense(
+      licenseId: string,
+      idempotencyKey?: string,
+    ): Promise<PurchasePermanentLicenseResponse> {
+      const { signal, cleanup } = createTimeoutSignal();
+      try {
+        return await client.post<PurchasePermanentLicenseResponse>(
+          `/v1/protected-packs/licenses/${encodeURIComponent(licenseId)}/purchase`,
+          { ...(idempotencyKey ? { idempotencyKey } : {}) },
+          { signal },
+        );
+      } finally {
+        cleanup();
+      }
+    },
+
+    async purchaseFromSource(
+      sourceLicenseId: string,
+      idempotencyKey?: string,
+    ): Promise<PurchasePermanentLicenseResponse> {
+      const { signal, cleanup } = createTimeoutSignal();
+      try {
+        return await client.post<PurchasePermanentLicenseResponse>(
+          `/v1/protected-packs/source/${encodeURIComponent(sourceLicenseId)}/purchase`,
+          { ...(idempotencyKey ? { idempotencyKey } : {}) },
+          { signal },
+        );
+      } finally {
+        cleanup();
+      }
+    },
+
+    async refreshLicenseGrant(
+      licenseId: string,
+      devicePublicKeySign?: string,
+    ): Promise<RefreshLicenseGrantResponse> {
+      const { signal, cleanup } = createTimeoutSignal();
+      try {
+        return await client.post<RefreshLicenseGrantResponse>(
+          `/v1/protected-packs/licenses/${encodeURIComponent(licenseId)}/refresh`,
+          {
+            ...(devicePublicKeySign ? { devicePublicKeySign } : {}),
+          },
+          { signal },
+        );
+      } finally {
+        cleanup();
+      }
+    },
+
+    async getPackPolicy(
+      organizationId: string,
+      packId: string,
+    ): Promise<{ policy: ProtectedPackPolicyPublicView & { packId: string } }> {
+      const { signal, cleanup } = createTimeoutSignal();
+      try {
+        return await client.get(
+          `/v1/organizations/${encodeURIComponent(organizationId)}/protected-packs/${encodeURIComponent(packId)}/policy`,
+          { signal },
+        );
+      } finally {
+        cleanup();
+      }
+    },
+
+    async upsertPackPolicy(
+      organizationId: string,
+      packId: string,
+      body: ProtectedPackPolicyPublicView,
+    ): Promise<{ policy: ProtectedPackPolicyPublicView & { packId: string } }> {
+      const { signal, cleanup } = createTimeoutSignal();
+      try {
+        return await client.put(
+          `/v1/organizations/${encodeURIComponent(organizationId)}/protected-packs/${encodeURIComponent(packId)}/policy`,
+          body,
+          { signal },
+        );
+      } finally {
+        cleanup();
+      }
+    },
+
     async requestChallenge(
       licenseId: string,
       body: { publicKeySign: string; publicKeyWrap: string },
@@ -168,6 +357,23 @@ export function createProtectedPackApi(client: ApiClient) {
       try {
         return await client.post<{ license: ProtectedPackLicensePublicView }>(
           `/v1/organizations/${encodeURIComponent(organizationId)}/protected-packs/licenses/${encodeURIComponent(licenseId)}/revoke`,
+          { reason },
+          { signal },
+        );
+      } finally {
+        cleanup();
+      }
+    },
+
+    async refundLicense(
+      organizationId: string,
+      licenseId: string,
+      reason: string,
+    ): Promise<RefundPermanentLicenseResponse> {
+      const { signal, cleanup } = createTimeoutSignal();
+      try {
+        return await client.post<RefundPermanentLicenseResponse>(
+          `/v1/organizations/${encodeURIComponent(organizationId)}/protected-packs/licenses/${encodeURIComponent(licenseId)}/refund`,
           { reason },
           { signal },
         );

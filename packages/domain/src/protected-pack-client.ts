@@ -184,6 +184,192 @@ export interface ProtectedPackStoredLicenseRecord {
   pendingProtocolVersion?: number | null;
   pendingUserId?: string | null;
   lastError?: string | null;
+  signedGrant?: SignedLicenseGrant | null;
+  lastObservedTimestampMs?: number | null;
+}
+
+export type ProtectedPackAccessType = "permanent" | "subscription";
+
+export interface SignedLicenseGrantPayload {
+  keyId: string;
+  licenseId: string;
+  packId: string;
+  userId: string;
+  devicePublicKeySign: string;
+  accessType: ProtectedPackAccessType;
+  expiresAt: string | null;
+  licenseGeneration: number;
+  issuedAt: string;
+  lastValidatedAt: string;
+  /** `null` for permanent licenses (no periodic check-in required). */
+  offlineValidUntil: string | null;
+}
+
+export interface SignedLicenseGrant {
+  keyId: string;
+  payload: SignedLicenseGrantPayload;
+  signature: string;
+}
+
+export const PROTECTED_PACK_CLOCK_ROLLBACK_TOLERANCE_MS = 5 * 60 * 1000;
+
+export function buildCanonicalSignedGrantPayload(
+  payload: SignedLicenseGrantPayload,
+): string {
+  return JSON.stringify({
+    accessType: payload.accessType,
+    devicePublicKeySign: payload.devicePublicKeySign,
+    expiresAt: payload.expiresAt,
+    issuedAt: payload.issuedAt,
+    keyId: payload.keyId,
+    lastValidatedAt: payload.lastValidatedAt,
+    licenseGeneration: payload.licenseGeneration,
+    licenseId: payload.licenseId,
+    offlineValidUntil: payload.offlineValidUntil,
+    packId: payload.packId,
+    userId: payload.userId,
+  });
+}
+
+export interface OfflineGrantValidationResult {
+  valid: boolean;
+  reason?:
+    | "missing_grant"
+    | "unknown_key_id"
+    | "invalid_signature"
+    | "license_mismatch"
+    | "pack_mismatch"
+    | "user_mismatch"
+    | "device_mismatch"
+    | "subscription_expired"
+    | "offline_checkin_expired"
+    | "clock_rollback";
+}
+
+function pemSpkiToDerBytes(pem: string): ArrayBuffer {
+  const clean = pem
+    .replace(/-----BEGIN PUBLIC KEY-----/g, "")
+    .replace(/-----END PUBLIC KEY-----/g, "")
+    .replace(/\s+/g, "");
+  return toArrayBuffer(base64ToUint8Array(clean));
+}
+
+/**
+ * Verifies an ECDSA P-256 signed license grant offline using WebCrypto and a
+ * multi-key rotation ring (`keyId -> SPKI PEM`).
+ */
+export async function verifySignedLicenseGrantOffline(params: {
+  grant: SignedLicenseGrant | null | undefined;
+  publicKeyRing: Record<string, string>;
+  expectedLicenseId: string;
+  expectedPackId: string;
+  expectedUserId: string;
+  expectedDevicePublicKeySign: string;
+  minLicenseGeneration?: number;
+  lastObservedTimestampMs?: number | null;
+  nowMs?: number;
+  subtle?: WebSubtleCrypto & {
+    importKey(
+      format: "spki" | "raw",
+      keyData: WebCryptoBufferSource,
+      algorithm: string | Record<string, unknown>,
+      extractable: boolean,
+      keyUsages: string[],
+    ): Promise<WebCryptoKey>;
+    verify(
+      algorithm: Record<string, unknown>,
+      key: WebCryptoKey,
+      signature: WebCryptoBufferSource,
+      data: WebCryptoBufferSource,
+    ): Promise<boolean>;
+  };
+}): Promise<OfflineGrantValidationResult> {
+  const { grant } = params;
+  if (!grant || !grant.payload || !grant.signature || !grant.keyId) {
+    return { valid: false, reason: "missing_grant" };
+  }
+  const pem = params.publicKeyRing[grant.keyId];
+  if (!pem || grant.payload.keyId !== grant.keyId) {
+    return { valid: false, reason: "unknown_key_id" };
+  }
+  if (grant.payload.licenseId !== params.expectedLicenseId) {
+    return { valid: false, reason: "license_mismatch" };
+  }
+  if (grant.payload.packId !== params.expectedPackId) {
+    return { valid: false, reason: "pack_mismatch" };
+  }
+  if (grant.payload.userId !== params.expectedUserId) {
+    return { valid: false, reason: "user_mismatch" };
+  }
+  if (
+    grant.payload.devicePublicKeySign.trim() !==
+    params.expectedDevicePublicKeySign.trim()
+  ) {
+    return { valid: false, reason: "device_mismatch" };
+  }
+  if (
+    params.minLicenseGeneration !== undefined &&
+    grant.payload.licenseGeneration < params.minLicenseGeneration
+  ) {
+    return { valid: false, reason: "license_mismatch" };
+  }
+
+  const subtle =
+    params.subtle ??
+    (getDefaultSubtle() as unknown as NonNullable<typeof params.subtle>);
+  try {
+    const key = await subtle.importKey(
+      "spki",
+      pemSpkiToDerBytes(pem),
+      { name: "ECDSA", namedCurve: "P-256" },
+      false,
+      ["verify"],
+    );
+    const canonical = buildCanonicalSignedGrantPayload(grant.payload);
+    const ok = await subtle.verify(
+      { name: "ECDSA", hash: { name: "SHA-256" } },
+      key,
+      toArrayBuffer(base64ToUint8Array(grant.signature)),
+      toArrayBuffer(new TextEncoder().encode(canonical)),
+    );
+    if (!ok) {
+      return { valid: false, reason: "invalid_signature" };
+    }
+  } catch {
+    return { valid: false, reason: "invalid_signature" };
+  }
+
+  const nowMs = params.nowMs ?? Date.now();
+  const lastObserved = params.lastObservedTimestampMs ?? null;
+  if (
+    typeof lastObserved === "number" &&
+    Number.isFinite(lastObserved) &&
+    nowMs < lastObserved - PROTECTED_PACK_CLOCK_ROLLBACK_TOLERANCE_MS
+  ) {
+    return { valid: false, reason: "clock_rollback" };
+  }
+
+  if (grant.payload.accessType === "subscription") {
+    const expMs = grant.payload.expiresAt
+      ? Date.parse(grant.payload.expiresAt)
+      : NaN;
+    if (!Number.isFinite(expMs) || nowMs > expMs) {
+      return { valid: false, reason: "subscription_expired" };
+    }
+    const offlineUntilMs = grant.payload.offlineValidUntil
+      ? Date.parse(grant.payload.offlineValidUntil)
+      : NaN;
+    if (!Number.isFinite(offlineUntilMs) || nowMs > offlineUntilMs) {
+      return { valid: false, reason: "offline_checkin_expired" };
+    }
+  } else if (grant.payload.offlineValidUntil !== null) {
+    const offlineUntilMs = Date.parse(grant.payload.offlineValidUntil);
+    if (!Number.isFinite(offlineUntilMs) || nowMs > offlineUntilMs) {
+      return { valid: false, reason: "offline_checkin_expired" };
+    }
+  }
+
+  return { valid: true };
 }
 
 export interface ActivationChallengeResponse {
@@ -928,6 +1114,12 @@ function validateActivationGrant(
 
 export function runClientActivationFlow(params: {
   envelope: ProtectedPackEnvelope;
+  /**
+   * Optional independent recipient license ID (`L_B`) when activating a shared
+   * Protected Pack HTML whose embedded envelope retains the source `licenseId` (`L_A`)
+   * for AES-256-GCM AAD verification.
+   */
+  licenseIdOverride?: string;
   password?: string;
   ownerUserId?: string | null;
   idbStore: ProtectedPackIndexedDbStore;
@@ -937,19 +1129,21 @@ export function runClientActivationFlow(params: {
   record: ProtectedPackStoredLicenseRecord;
   plaintextJson: string;
 }> {
-  const existing = inFlightActivations.get(params.envelope.licenseId);
+  const activeLicenseId = params.licenseIdOverride ?? params.envelope.licenseId;
+  const existing = inFlightActivations.get(activeLicenseId);
   if (existing) {
     return existing;
   }
   const promise = executeClientActivationFlow(params).finally(() => {
-    inFlightActivations.delete(params.envelope.licenseId);
+    inFlightActivations.delete(activeLicenseId);
   });
-  inFlightActivations.set(params.envelope.licenseId, promise);
+  inFlightActivations.set(activeLicenseId, promise);
   return promise;
 }
 
 async function executeClientActivationFlow(params: {
   envelope: ProtectedPackEnvelope;
+  licenseIdOverride?: string;
   password?: string;
   ownerUserId?: string | null;
   idbStore: ProtectedPackIndexedDbStore;
@@ -961,10 +1155,11 @@ async function executeClientActivationFlow(params: {
 }> {
   const subtle = params.subtle ?? getDefaultSubtle();
   const { envelope, password, idbStore, transport } = params;
+  const activeLicenseId = params.licenseIdOverride ?? envelope.licenseId;
 
   let record = await getOrCreatePendingDeviceRecord({
     idbStore,
-    licenseId: envelope.licenseId,
+    licenseId: activeLicenseId,
     packId: envelope.packId,
     ownerUserId: params.ownerUserId ?? null,
     encryptedEnvelope: envelope,
@@ -997,13 +1192,13 @@ async function executeClientActivationFlow(params: {
     if (!challenge || isChallengeExpired(expiresAt)) {
       try {
         const rawChallengeRes = await transport.requestChallenge({
-          licenseId: envelope.licenseId,
+          licenseId: activeLicenseId,
           publicKeySign,
           publicKeyWrap,
         });
         const challengeRes = validateChallengeResponse(
           rawChallengeRes,
-          envelope.licenseId,
+          activeLicenseId,
         );
         challenge = challengeRes.challenge;
         expiresAt = challengeRes.expiresAt;
@@ -1057,7 +1252,7 @@ async function executeClientActivationFlow(params: {
       const signature = await signActivationChallenge(
         {
           challenge,
-          licenseId: envelope.licenseId,
+          licenseId: activeLicenseId,
           publicKeyWrapSpkiB64: publicKeyWrap,
           expiresAt: expiresAt ?? undefined,
         },
@@ -1082,7 +1277,7 @@ async function executeClientActivationFlow(params: {
           {
             challenge,
             licenseGeneration: record.pendingLicenseGeneration,
-            licenseId: envelope.licenseId,
+            licenseId: activeLicenseId,
             protocolVersion:
               record.pendingProtocolVersion ?? PROTECTED_PACK_PROTOCOL_VERSION,
             publicKeySign,
@@ -1102,7 +1297,7 @@ async function executeClientActivationFlow(params: {
       await idbStore.saveLicenseRecord(record);
 
       const rawGrant = await transport.submitActivation({
-        licenseId: envelope.licenseId,
+        licenseId: activeLicenseId,
         publicKeySign,
         publicKeyWrap,
         challenge,
@@ -1111,7 +1306,7 @@ async function executeClientActivationFlow(params: {
       });
       grant = validateActivationGrant(
         rawGrant,
-        envelope.licenseId,
+        activeLicenseId,
         envelope.packId,
       );
     } catch (err: unknown) {

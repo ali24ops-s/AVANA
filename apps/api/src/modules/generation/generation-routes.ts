@@ -15,7 +15,9 @@
 
 import { randomUUID } from "node:crypto";
 import type { FastifyPluginAsync } from "fastify";
+import { isAudioMimeType } from "../documents/extraction/audio-extractor.js";
 import {
+  AUDIO_GENERATION_PRICE_MULTIPLIER,
   DomainError,
   type Actor,
   type CourseId,
@@ -1908,6 +1910,28 @@ export const generationRoutes: FastifyPluginAsync<
     systemOrganizationId: opts.systemOrganizationId,
     protectedPackLicenseService,
     protectedPackActivationUrl: opts.protectedPackActivationUrl,
+    pricingSnapshotProvider: async ({ documentId, organizationId }) => {
+      const [chunks, doc, baseline] = await Promise.all([
+        documentChunkStore.listByDocument(documentId),
+        documentStore.findByIdForOrganization(documentId, organizationId),
+        opts.referencePricingProvider
+          ? opts.referencePricingProvider().catch(() => undefined)
+          : Promise.resolve(undefined),
+      ]);
+      const targetUsableTokens = chunks.reduce(
+        (acc, c) => acc + (c.tokenEstimate || 0),
+        0,
+      );
+      const priceMultiplier =
+        doc && isAudioMimeType(doc.mimeType)
+          ? AUDIO_GENERATION_PRICE_MULTIPLIER
+          : 1;
+      return {
+        targetUsableTokens,
+        baseline,
+        priceMultiplier,
+      };
+    },
   });
 
   const ALLOWED_PACK_TYPES = new Set<AvanaPackSectionType>([

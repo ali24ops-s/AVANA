@@ -11,7 +11,7 @@
 
 import { eq, desc, sql } from "drizzle-orm";
 import { randomUUID } from "node:crypto";
-import type { DbClient } from "@avana/database/client";
+import type { DbClient, TransactionClient } from "@avana/database/client";
 import {
   wallets,
   walletTransactions,
@@ -47,6 +47,12 @@ export interface ExecuteWalletMutationParams {
   referenceId: string;
   idempotencyKey?: string | null;
   metadata?: Record<string, unknown>;
+  /**
+   * Optional shared PostgreSQL transaction client. When provided, WalletStore
+   * executes inside the caller's transaction without opening a nested transaction.
+   * When omitted, WalletStore opens its own transaction (existing default behavior).
+   */
+  tx?: TransactionClient;
 }
 
 export interface WalletStore {
@@ -238,7 +244,7 @@ export class DrizzleWalletStore implements WalletStore {
 
     const trimmedKey = idempotencyKey?.trim() || null;
 
-    return this.db.transaction(async (tx) => {
+    const runWithTx = async (tx: TransactionClient) => {
       const now = new Date();
 
       // 1. Lock the user's wallet row for UPDATE FIRST to strictly serialize concurrent requests for this user
@@ -379,7 +385,9 @@ export class DrizzleWalletStore implements WalletStore {
         transaction: this.mapTransaction(insertedTxRow),
         isDuplicate: false,
       };
-    });
+    };
+
+    return params.tx ? runWithTx(params.tx) : this.db.transaction(runWithTx);
   }
 }
 

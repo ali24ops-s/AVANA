@@ -58,6 +58,8 @@ export type WalletTransactionSource =
   | "generation_refund"
   | "special_exam_purchase"
   | "special_exam_refund"
+  | "protected_pack_purchase"
+  | "protected_pack_refund"
   | "admin_adjustment"
   | "promotion_cashback"
   | "referral_reward"
@@ -70,6 +72,8 @@ export const WALLET_TRANSACTION_SOURCES: readonly WalletTransactionSource[] = [
   "generation_refund",
   "special_exam_purchase",
   "special_exam_refund",
+  "protected_pack_purchase",
+  "protected_pack_refund",
   "admin_adjustment",
   "promotion_cashback",
   "referral_reward",
@@ -92,6 +96,7 @@ export type WalletReferenceType =
   | "promotion"
   | "referral"
   | "special_exam"
+  | "protected_pack"
   | "welcome_gift"
   | "presentation_slide"
   | "mind_map";
@@ -106,6 +111,7 @@ export const WALLET_REFERENCE_TYPES: readonly WalletReferenceType[] = [
   "promotion",
   "referral",
   "special_exam",
+  "protected_pack",
   "welcome_gift",
   "presentation_slide",
   "mind_map",

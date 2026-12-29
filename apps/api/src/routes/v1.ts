@@ -766,6 +766,8 @@ export const v1Routes: FastifyPluginAsync<Partial<V1RouteOptions>> = async (
       ),
       userStore: opts.userStore,
       organizationStore: opts.organizationStore,
+      commerceStore: opts.commerceStore,
+      walletService,
       licenseStore: opts.protectedPackLicenseStore,
       challengeStore: opts.protectedPackChallengeStore,
     });
