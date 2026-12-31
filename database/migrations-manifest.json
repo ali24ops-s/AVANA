@@ -1,5 +1,5 @@
 {
-  "build_timestamp": "2026-12-29T16:27:00.456Z",
+  "build_timestamp": "2026-12-31T18:26:00.898Z",
   "migrations": [
     {
       "id": "0001_init",
@@ -984,6 +984,14 @@
       "dist_file": "0126_protected_pack_refund_tracking.js",
       "source_sha256": "85cd8849139340b44738e0cffee504ac0b97df8ec05d20c01a6e19193b0b7386",
       "dist_sha256": "a38fa15eb888a496b0fbebd258eb4da78485781ea072ffb9c7890937ff6d951a"
+    },
+    {
+      "id": "0127_drop_legacy_documents_org_hash_index",
+      "sequence": 127,
+      "source_file": "0127_drop_legacy_documents_org_hash_index.ts",
+      "dist_file": "0127_drop_legacy_documents_org_hash_index.js",
+      "source_sha256": "d755b4321b81df57aae28f9476443675f8780b6342bec11cc2d6019600924e1b",
+      "dist_sha256": "4f2014efa9d13d2b08f80a1b1bc34f0806c2fa9f39ffaec444c710f39bcd96df"
     }
   ]
 }

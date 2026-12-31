@@ -42,6 +42,7 @@ import {
   type OrganizationId,
   type SubCourseGroupId,
   type UserId,
+  DomainError,
   isUUID,
 } from "@avana/domain";
 
@@ -929,10 +930,22 @@ export class DrizzleDocumentStore implements DocumentStore {
         if (existingActive) {
           return existingActive;
         }
+        throw new DomainError(
+          "conflict",
+          "Document could not be created due to a uniqueness conflict with no matching active record.",
+          {
+            organizationId: document.organizationId,
+            courseId: document.courseId,
+            sha256: document.sha256,
+          },
+        );
       }
 
       return toDocumentRecord(row);
     } catch (err: unknown) {
+      if (err instanceof DomainError && err.code === "conflict") {
+        throw err;
+      }
       const existingActive = await this.findByOrganizationAndSha256(
         document.organizationId,
         document.sha256,
@@ -962,6 +975,12 @@ export class DrizzleDocumentStore implements DocumentStore {
       })
       .where(eq(documents.id, document.id))
       .returning();
+
+    if (!row) {
+      throw new DomainError("not_found", "Document not found", {
+        documentId: document.id,
+      });
+    }
 
     return toDocumentRecord(row);
   }

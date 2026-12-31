@@ -124,6 +124,7 @@ import { up as up0123 } from "../migrations/0123_protected_pack_policies_and_mon
 import { up as up0124 } from "../migrations/0124_protected_pack_transfer_cooldown.js";
 import { up as up0125 } from "../migrations/0125_protected_pack_price_snapshot.js";
 import { up as up0126 } from "../migrations/0126_protected_pack_refund_tracking.js";
+import { up as up0127 } from "../migrations/0127_drop_legacy_documents_org_hash_index.js";
 
 export const ALL_MIGRATIONS: MigrationDefinition[] = [
   {
@@ -863,5 +864,11 @@ export const ALL_MIGRATIONS: MigrationDefinition[] = [
     sequence: 126,
     up: up0126,
     sourceFile: "0126_protected_pack_refund_tracking.ts",
+  },
+  {
+    id: "0127_drop_legacy_documents_org_hash_index",
+    sequence: 127,
+    up: up0127,
+    sourceFile: "0127_drop_legacy_documents_org_hash_index.ts",
   },
 ];
