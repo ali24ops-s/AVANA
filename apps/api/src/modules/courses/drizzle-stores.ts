@@ -38,7 +38,82 @@ import type {
   OrganizationId,
   UserId,
 } from "@avana/domain";
-import { DomainError, isUUID, generateDefaultCourseSlug } from "@avana/domain";
+import {
+  DomainError,
+  isUUID,
+  generateDefaultCourseSlug,
+  COURSE_SLUG_MAX_LENGTH,
+  buildSlugCandidates,
+  isPgUniqueViolationFor,
+} from "@avana/domain";
+
+export const COURSE_SLUG_UNIQUE_CONSTRAINTS = [
+  "idx_courses_slug",
+  "idx_course_slug_redirects_slug",
+] as const;
+
+const COURSE_SLUG_LOCK_PREFIX = "course_slug:";
+const MAX_NUMERIC_SLUG_ATTEMPTS = 25;
+
+type TxLike = Parameters<Parameters<DbClient["transaction"]>[0]>[0];
+
+export async function acquireCourseSlugLocks(
+  tx: TxLike,
+  slugs: readonly (string | null | undefined)[],
+): Promise<void> {
+  const uniqueSorted = Array.from(
+    new Set(
+      slugs
+        .map((s) => (s ?? "").trim().toLowerCase())
+        .filter((s) => s.length > 0),
+    ),
+  ).sort();
+
+  for (const slug of uniqueSorted) {
+    const lockKey = `${COURSE_SLUG_LOCK_PREFIX}${slug}`;
+    await tx.execute(
+      sql`SELECT pg_advisory_xact_lock(hashtextextended(${lockKey}, 0))`,
+    );
+  }
+}
+
+export async function isCourseSlugOccupiedInTx(
+  tx: TxLike,
+  slug: string,
+  excludeCourseId?: string,
+): Promise<boolean> {
+  const clean = slug.trim();
+  if (!clean) return false;
+
+  const active = await tx
+    .select({ id: courses.id })
+    .from(courses)
+    .where(
+      and(
+        eq(courses.slug, clean),
+        isNull(courses.deletedAt),
+        excludeCourseId ? sql`${courses.id} != ${excludeCourseId}` : undefined,
+      ),
+    )
+    .limit(1);
+
+  if (active.length > 0) return true;
+
+  const redirects = await tx
+    .select({ id: courseSlugRedirects.id })
+    .from(courseSlugRedirects)
+    .where(
+      and(
+        eq(courseSlugRedirects.slug, clean),
+        excludeCourseId
+          ? sql`${courseSlugRedirects.courseId} != ${excludeCourseId}`
+          : undefined,
+      ),
+    )
+    .limit(1);
+
+  return redirects.length > 0;
+}
 
 // ---------------------------------------------------------------------------
 // Helpers
@@ -112,26 +187,98 @@ export class DrizzleCourseStore implements CourseStore {
 
   async create(records: CreateCourseRecords): Promise<CourseRecord> {
     const result = await this.db.transaction(async (tx) => {
-      const [row] = await tx
-        .insert(courses)
-        .values({
+      const explicitSlug =
+        records.course.slug !== undefined &&
+        records.course.slug !== null &&
+        records.course.slug.trim().length > 0
+          ? records.course.slug.trim()
+          : null;
+
+      let insertedRow: CourseRowInput | undefined;
+
+      const tryInsertWithSlug = async (slugValue: string) => {
+        return tx.transaction(async (sp) => {
+          const [row] = await sp
+            .insert(courses)
+            .values({
+              id: records.course.id,
+              organizationId: records.course.organizationId,
+              name: records.course.name,
+              slug: slugValue,
+              description: records.course.description ?? null,
+              subject: records.course.subject,
+              targetAcademicFields: records.course.targetAcademicFields ?? [],
+              status: records.course.status ?? "published",
+              isOfficial: records.course.isOfficial ?? false,
+              examDate: records.course.officialExamDate
+                ? new Date(records.course.officialExamDate)
+                : null,
+              examScope: records.course.officialExamScope ?? null,
+              createdAt: new Date(records.course.createdAt),
+              updatedAt: new Date(records.course.updatedAt),
+            })
+            .returning();
+          return row;
+        });
+      };
+
+      if (explicitSlug) {
+        await acquireCourseSlugLocks(tx, [explicitSlug]);
+        if (await isCourseSlugOccupiedInTx(tx, explicitSlug)) {
+          throw new DomainError(
+            "conflict",
+            "این شناسه (اسلاگ) قبلاً استفاده شده است.",
+          );
+        }
+        try {
+          insertedRow = await tryInsertWithSlug(explicitSlug);
+        } catch (err) {
+          if (isPgUniqueViolationFor(err, COURSE_SLUG_UNIQUE_CONSTRAINTS)) {
+            throw new DomainError(
+              "conflict",
+              "این شناسه (اسلاگ) قبلاً استفاده شده است.",
+            );
+          }
+          throw err;
+        }
+      } else {
+        const baseSlug = generateDefaultCourseSlug({
           id: records.course.id,
-          organizationId: records.course.organizationId,
           name: records.course.name,
-          slug: records.course.slug ?? generateDefaultCourseSlug({ id: records.course.id, name: records.course.name, subject: records.course.subject }),
-          description: records.course.description ?? null,
           subject: records.course.subject,
-          targetAcademicFields: records.course.targetAcademicFields ?? [],
-          status: records.course.status ?? "published",
-          isOfficial: records.course.isOfficial ?? false,
-          examDate: records.course.officialExamDate
-            ? new Date(records.course.officialExamDate)
-            : null,
-          examScope: records.course.officialExamScope ?? null,
-          createdAt: new Date(records.course.createdAt),
-          updatedAt: new Date(records.course.updatedAt),
-        })
-        .returning();
+        });
+        const shortId = records.course.id.replace(/-/g, "").slice(0, 8).toLowerCase();
+        const candidates = buildSlugCandidates(baseSlug, {
+          maxNumericAttempts: MAX_NUMERIC_SLUG_ATTEMPTS,
+          fallbackSuffix: shortId,
+          maxLength: COURSE_SLUG_MAX_LENGTH,
+        });
+
+        for (const candidate of candidates) {
+          await acquireCourseSlugLocks(tx, [candidate]);
+          if (await isCourseSlugOccupiedInTx(tx, candidate)) {
+            continue;
+          }
+          try {
+            insertedRow = await tryInsertWithSlug(candidate);
+            break;
+          } catch (err) {
+            if (isPgUniqueViolationFor(err, COURSE_SLUG_UNIQUE_CONSTRAINTS)) {
+              // Savepoint rolled back; outer transaction remains healthy for the next candidate.
+              continue;
+            }
+            // Non-slug errors (FK, NOT NULL, PK collision, timeouts, etc.) fail immediately.
+            throw err;
+          }
+        }
+
+        if (!insertedRow) {
+          throw new DomainError(
+            "conflict",
+            "تولید شناسه یکتا برای دوره با خطا مواجه شد. لطفاً مجدداً تلاش کنید.",
+          );
+        }
+      }
 
       if (records.creatorUserId) {
         const initialExamDate = records.initialExamSchedule?.examDate
@@ -167,7 +314,7 @@ export class DrizzleCourseStore implements CourseStore {
         });
       }
 
-      const createdRecord = toCourseRecord(row);
+      const createdRecord = toCourseRecord(insertedRow);
       if (records.initialExamSchedule) {
         createdRecord.examDate = records.initialExamSchedule.examDate ?? null;
         createdRecord.examScope = records.initialExamSchedule.examScope ?? null;
@@ -921,54 +1068,96 @@ export class DrizzleCourseStore implements CourseStore {
     courseId: CourseId,
     newSlug: string,
   ): Promise<{ success: boolean; course: CourseRecord }> {
-    const current = await this.findById(courseId);
-    if (!current) {
-      throw new DomainError("not_found", "Course not found");
-    }
-
     const cleanNew = newSlug.trim();
-    if (current.slug === cleanNew) {
-      return { success: true, course: current };
-    }
-
-    const taken = await this.isSlugTaken(cleanNew, courseId);
-    if (taken) {
-      throw new DomainError("conflict", "این شناسه (اسلاگ) قبلاً استفاده شده است.");
-    }
 
     const updated = await this.db.transaction(async (tx) => {
-      // 1. Remove newSlug from redirects if it previously pointed to this course (prevents redirect loop)
-      await tx
-        .delete(courseSlugRedirects)
-        .where(
-          and(
-            eq(courseSlugRedirects.courseId, courseId),
-            eq(courseSlugRedirects.slug, cleanNew),
-          ),
-        );
+      const [current] = await tx
+        .select({
+          id: courses.id,
+          organizationId: courses.organizationId,
+          name: courses.name,
+          slug: courses.slug,
+          description: courses.description,
+          subject: courses.subject,
+          targetAcademicFields: courses.targetAcademicFields,
+          status: courses.status,
+          isOfficial: courses.isOfficial,
+          examDate: sql<Date | string | null>`NULL`,
+          examScope: sql<unknown>`NULL`,
+          officialExamDate: courses.examDate,
+          officialExamScope: courses.examScope,
+          version: courses.version,
+          createdAt: courses.createdAt,
+          updatedAt: courses.updatedAt,
+          deletedAt: courses.deletedAt,
+        })
+        .from(courses)
+        .where(and(eq(courses.id, courseId), isNull(courses.deletedAt)))
+        .limit(1)
+        .for("update");
 
-      // 2. Save current slug as historical redirect if it was non-empty
-      if (current.slug && current.slug.trim()) {
-        await tx
-          .insert(courseSlugRedirects)
-          .values({
-            courseId,
-            slug: current.slug.trim(),
-          })
-          .onConflictDoNothing();
+      if (!current) {
+        throw new DomainError("not_found", "Course not found");
       }
 
-      // 3. Update active course slug
-      const [row] = await tx
-        .update(courses)
-        .set({
-          slug: cleanNew,
-          updatedAt: new Date(),
-        })
-        .where(eq(courses.id, courseId))
-        .returning();
+      if (current.slug === cleanNew) {
+        return toCourseRecord(current);
+      }
 
-      return toCourseRecord(row);
+      // Lock both current and target slugs in sorted order to eliminate deadlocks.
+      await acquireCourseSlugLocks(tx, [current.slug, cleanNew]);
+
+      if (await isCourseSlugOccupiedInTx(tx, cleanNew, courseId)) {
+        throw new DomainError(
+          "conflict",
+          "این شناسه (اسلاگ) قبلاً استفاده شده است.",
+        );
+      }
+
+      try {
+        return await tx.transaction(async (sp) => {
+          // 1. Remove newSlug from redirects if it previously pointed to this course (prevents redirect loop)
+          await sp
+            .delete(courseSlugRedirects)
+            .where(
+              and(
+                eq(courseSlugRedirects.courseId, courseId),
+                eq(courseSlugRedirects.slug, cleanNew),
+              ),
+            );
+
+          // 2. Save current slug as historical redirect if it was non-empty
+          if (current.slug && current.slug.trim()) {
+            await sp
+              .insert(courseSlugRedirects)
+              .values({
+                courseId,
+                slug: current.slug.trim(),
+              })
+              .onConflictDoNothing();
+          }
+
+          // 3. Update active course slug
+          const [row] = await sp
+            .update(courses)
+            .set({
+              slug: cleanNew,
+              updatedAt: new Date(),
+            })
+            .where(eq(courses.id, courseId))
+            .returning();
+
+          return toCourseRecord(row);
+        });
+      } catch (err) {
+        if (isPgUniqueViolationFor(err, COURSE_SLUG_UNIQUE_CONSTRAINTS)) {
+          throw new DomainError(
+            "conflict",
+            "این شناسه (اسلاگ) قبلاً استفاده شده است.",
+          );
+        }
+        throw err;
+      }
     });
 
     return { success: true, course: updated };

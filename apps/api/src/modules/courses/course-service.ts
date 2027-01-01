@@ -880,6 +880,14 @@ export class CourseService {
       changes.exam_scope = input.examScope as never;
     }
 
+    const hasMetadataChanges =
+      input.title !== undefined ||
+      input.subject !== undefined ||
+      input.targetAcademicFields !== undefined ||
+      input.examAt !== undefined ||
+      input.examScope !== undefined;
+
+    let pendingSlug: string | null = null;
     if (input.slug !== undefined) {
       if (input.slug === null || input.slug.trim() === "") {
         throw new DomainError("bad_request", "Course slug cannot be empty");
@@ -891,16 +899,26 @@ export class CourseService {
           "Invalid course slug format. Use lowercase English letters, numbers, and hyphens.",
         );
       }
-      if (this.store.updateCourseSlug && normalized !== course.slug) {
-        const res = await this.store.updateCourseSlug(course.id, normalized);
-        course.slug = res.course.slug;
-        changes.slug = normalized;
+      if (normalized !== course.slug) {
+        pendingSlug = normalized;
       }
     }
 
     course.updatedAt = new Date().toISOString();
 
-    const updated = await this.store.update(course);
+    let updated: CourseRecord = course;
+
+    if (pendingSlug && this.store.updateCourseSlug) {
+      const res = await this.store.updateCourseSlug(course.id, pendingSlug);
+      course.slug = res.course.slug;
+      updated = res.course;
+      changes.slug = pendingSlug;
+    }
+
+    // Avoid redundant DB write when only slug changed.
+    if (hasMetadataChanges) {
+      updated = await this.store.update(course);
+    }
 
     if (Object.keys(changes).length > 0) {
       const courseAuditEvents = [

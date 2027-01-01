@@ -52,6 +52,7 @@ export * from "./mind-map-export/index.js";
 export * from "./presentation.js";
 export * from "./presentation-layout.js";
 export * from "./crm.js";
+export * from "./slug.js";
 export * from "./course-slug.js";
 export * from "./studio-exam-generation.js";
 export * from "./protected-pack-client.js";

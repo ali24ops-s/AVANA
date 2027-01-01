@@ -11,7 +11,13 @@ import type {
   UserId,
   CoursePublicationRecord,
 } from "@avana/domain";
-import { DomainError, isUUID, generateDefaultCourseSlug } from "@avana/domain";
+import {
+  DomainError,
+  isUUID,
+  generateDefaultCourseSlug,
+  buildSlugCandidates,
+  COURSE_SLUG_MAX_LENGTH,
+} from "@avana/domain";
 import type {
   CourseRecord,
   CourseResolutionResult,
@@ -50,17 +56,47 @@ export class InMemoryCourseStore implements CourseStore {
       throw new Error("Duplicate course record");
     }
 
+    let resolvedSlug: string | null;
+    if (records.course.slug !== undefined) {
+      resolvedSlug = records.course.slug;
+      if (resolvedSlug && (await this.isSlugTaken(resolvedSlug))) {
+        throw new DomainError(
+          "conflict",
+          "این شناسه (اسلاگ) قبلاً استفاده شده است.",
+        );
+      }
+    } else {
+      const baseSlug = generateDefaultCourseSlug({
+        id: records.course.id,
+        name: records.course.name,
+        subject: records.course.subject,
+      });
+      const shortId = records.course.id.replace(/-/g, "").slice(0, 8).toLowerCase();
+      const candidates = buildSlugCandidates(baseSlug, {
+        maxNumericAttempts: 25,
+        fallbackSuffix: shortId,
+        maxLength: COURSE_SLUG_MAX_LENGTH,
+      });
+      let picked: string | null = null;
+      for (const candidate of candidates) {
+        if (!(await this.isSlugTaken(candidate))) {
+          picked = candidate;
+          break;
+        }
+      }
+      if (!picked) {
+        throw new DomainError(
+          "conflict",
+          "تولید شناسه یکتا برای دوره با خطا مواجه شد. لطفاً مجدداً تلاش کنید.",
+        );
+      }
+      resolvedSlug = picked;
+    }
+
     const courseRecord: CourseRecord = {
       status: records.course.status ?? "published",
       ...records.course,
-      slug:
-        records.course.slug !== undefined
-          ? records.course.slug
-          : generateDefaultCourseSlug({
-              id: records.course.id,
-              name: records.course.name,
-              subject: records.course.subject,
-            }),
+      slug: resolvedSlug,
       officialExamDate: records.course.officialExamDate ?? records.course.examDate ?? null,
       officialExamScope: records.course.officialExamScope ?? records.course.examScope ?? null,
       examDate: records.course.officialExamDate ?? records.course.examDate ?? null,

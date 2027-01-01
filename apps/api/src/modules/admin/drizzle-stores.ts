@@ -63,9 +63,15 @@ import {
   normalizeAcademicFields,
   normalizeCourseSlug,
   isValidCourseSlug,
+  isPgUniqueViolationFor,
   toPersianDigits,
   DomainError,
 } from "@avana/domain";
+import {
+  acquireCourseSlugLocks,
+  isCourseSlugOccupiedInTx,
+  COURSE_SLUG_UNIQUE_CONSTRAINTS,
+} from "../courses/drizzle-stores.js";
 import { PromotionService } from "../commerce/promotion-service.js";
 import { checkRedisHealth } from "./redis-health.js";
 import { isContentOwnedByModule } from "../generation/module-content-ownership.js";
@@ -2560,46 +2566,72 @@ export class DrizzleAdminStore implements AdminStore {
           .select({ slug: courses.slug })
           .from(courses)
           .where(and(eq(courses.id, courseId), isNull(courses.deletedAt)))
-          .limit(1);
+          .limit(1)
+          .for("update");
 
         if (!curr) throw new Error("not_found");
 
         if (curr.slug !== cleanSlug) {
-          const existing = await tx
-            .select({ id: courses.id })
-            .from(courses)
-            .where(and(eq(courses.slug, cleanSlug), isNull(courses.deletedAt)))
-            .limit(1);
-          if (existing.length > 0 && existing[0].id !== courseId) {
-            throw new DomainError("conflict", "این شناسه (اسلاگ) قبلاً استفاده شده است.");
-          }
-          // Prevent redirect loop: remove cleanSlug from redirects for this course
-          await tx
-            .delete(courseSlugRedirects)
-            .where(
-              and(
-                eq(courseSlugRedirects.courseId, courseId),
-                eq(courseSlugRedirects.slug, cleanSlug),
-              ),
+          // Lock both current and target slugs in sorted order to eliminate deadlocks.
+          await acquireCourseSlugLocks(tx, [curr.slug, cleanSlug]);
+
+          if (await isCourseSlugOccupiedInTx(tx, cleanSlug, courseId)) {
+            throw new DomainError(
+              "conflict",
+              "این شناسه (اسلاگ) قبلاً استفاده شده است.",
             );
-          // Insert previous slug into historical redirects
-          if (curr.slug && curr.slug.trim()) {
-            await tx
-              .insert(courseSlugRedirects)
-              .values({
-                courseId,
-                slug: curr.slug.trim(),
-              })
-              .onConflictDoNothing();
           }
-          updateData.slug = cleanSlug;
+
+          try {
+            await tx.transaction(async (sp) => {
+              // Prevent redirect loop: remove cleanSlug from redirects for this course
+              await sp
+                .delete(courseSlugRedirects)
+                .where(
+                  and(
+                    eq(courseSlugRedirects.courseId, courseId),
+                    eq(courseSlugRedirects.slug, cleanSlug),
+                  ),
+                );
+              // Insert previous slug into historical redirects
+              if (curr.slug && curr.slug.trim()) {
+                await sp
+                  .insert(courseSlugRedirects)
+                  .values({
+                    courseId,
+                    slug: curr.slug.trim(),
+                  })
+                  .onConflictDoNothing();
+              }
+              updateData.slug = cleanSlug;
+            });
+          } catch (err) {
+            if (isPgUniqueViolationFor(err, COURSE_SLUG_UNIQUE_CONSTRAINTS)) {
+              throw new DomainError(
+                "conflict",
+                "این شناسه (اسلاگ) قبلاً استفاده شده است.",
+              );
+            }
+            throw err;
+          }
         }
       }
 
-      const [res] = await tx.update(courses)
-        .set(updateData)
-        .where(eq(courses.id, courseId))
-        .returning({ id: courses.id });
+      let res: { id: string } | undefined;
+      try {
+        [res] = await tx.update(courses)
+          .set(updateData)
+          .where(eq(courses.id, courseId))
+          .returning({ id: courses.id });
+      } catch (err) {
+        if (isPgUniqueViolationFor(err, COURSE_SLUG_UNIQUE_CONSTRAINTS)) {
+          throw new DomainError(
+            "conflict",
+            "این شناسه (اسلاگ) قبلاً استفاده شده است.",
+          );
+        }
+        throw err;
+      }
 
       if (!res) throw new Error("not_found");
 

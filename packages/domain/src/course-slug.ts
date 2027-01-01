@@ -1,3 +1,10 @@
+import {
+  normalizeSlug,
+  validateSlug,
+  ensureNonEmptySlug,
+  type SlugPolicy,
+} from "./slug.js";
+
 /**
  * Domain primitives and rules for SEO-friendly Course URLs.
  *
@@ -8,6 +15,9 @@
  * - Deterministic fallback for Persian course titles without English equivalents.
  * - Central `getCourseUrl` helper for UI/SEO link generation.
  */
+
+export const COURSE_SLUG_MAX_LENGTH = 100;
+export const COURSE_SLUG_MIN_LENGTH = 2;
 
 export const RESERVED_COURSE_SLUGS = new Set<string>([
   "courses",
@@ -73,43 +83,28 @@ export const KNOWN_COURSE_SLUGS: Record<string, string> = {
   "تست واکنش‌های شیمیایی": "chemistry-reactions-test",
 };
 
+export const COURSE_SLUG_POLICY: SlugPolicy = {
+  mode: "ascii",
+  minLength: COURSE_SLUG_MIN_LENGTH,
+  maxLength: COURSE_SLUG_MAX_LENGTH,
+  reservedWords: RESERVED_COURSE_SLUGS,
+};
+
 /**
  * Normalizes user-supplied or system-generated text into a URL-safe lowercase slug.
  */
 export function normalizeCourseSlug(text: string): string {
-  if (!text) return "";
-
-  // 1. Convert Persian/Arabic digits to Latin digits
-  const normalizedDigits = text
-    .replace(/[۰٠]/g, "0")
-    .replace(/[۱١]/g, "1")
-    .replace(/[۲٢]/g, "2")
-    .replace(/[۳٣]/g, "3")
-    .replace(/[۴٤]/g, "4")
-    .replace(/[۵٥]/g, "5")
-    .replace(/[۶٦]/g, "6")
-    .replace(/[۷٧]/g, "7")
-    .replace(/[۸٨]/g, "8")
-    .replace(/[۹٩]/g, "9");
-
-  return normalizedDigits
-    .toLowerCase()
-    .trim()
-    .replace(/\u200C|\u200B|\u200D|\uFEFF/g, " ")
-    .replace(/[\s_]+/g, "-")
-    .replace(/[^a-z0-9-]/g, "")
-    .replace(/-+/g, "-")
-    .replace(/^-+|-+$/g, "");
+  return normalizeSlug(text, {
+    mode: "ascii",
+    maxLength: COURSE_SLUG_MAX_LENGTH,
+  });
 }
 
 /**
  * Validates whether a candidate slug is valid and non-reserved.
  */
 export function isValidCourseSlug(slug: string): boolean {
-  if (!slug) return false;
-  if (slug.length < 2 || slug.length > 100) return false;
-  if (!/^[a-z0-9]+(?:-[a-z0-9]+)*$/.test(slug)) return false;
-  return !RESERVED_COURSE_SLUGS.has(slug);
+  return validateSlug(slug, COURSE_SLUG_POLICY).valid;
 }
 
 /**
@@ -128,14 +123,17 @@ export function generateDefaultCourseSlug(course: {
   }
 
   // Check with zero-width non-joiners stripped or normalized
-  const cleanName = name.replace(/\u200C|\u200B|\u200D|\uFEFF/g, " ").replace(/\s+/g, " ").trim();
+  const cleanName = name
+    .replace(/\u200C|\u200B|\u200D|\uFEFF/g, " ")
+    .replace(/\s+/g, " ")
+    .trim();
   if (cleanName && KNOWN_COURSE_SLUGS[cleanName]) {
     return KNOWN_COURSE_SLUGS[cleanName];
   }
 
   // 2. If the name already contains Latin characters / numbers
   const slugFromName = normalizeCourseSlug(name);
-  if (slugFromName && slugFromName.length >= 2 && !RESERVED_COURSE_SLUGS.has(slugFromName)) {
+  if (slugFromName && validateSlug(slugFromName, COURSE_SLUG_POLICY).valid) {
     return slugFromName;
   }
 
@@ -148,14 +146,13 @@ export function generateDefaultCourseSlug(course: {
   }
 
   const slugFromSubject = normalizeCourseSlug(subject);
-  if (slugFromSubject && slugFromSubject.length >= 2 && !RESERVED_COURSE_SLUGS.has(slugFromSubject)) {
+  if (slugFromSubject && validateSlug(slugFromSubject, COURSE_SLUG_POLICY).valid) {
     const shortId = course.id.replace(/-/g, "").slice(0, 4).toLowerCase();
     return `${slugFromSubject}-${shortId}`;
   }
 
-  // 4. Stable deterministic fallback
-  const shortId = course.id.replace(/-/g, "").slice(0, 8).toLowerCase();
-  return `course-${shortId}`;
+  // 4. Stable deterministic fallback (guarantees non-empty valid ASCII slug)
+  return ensureNonEmptySlug("", "course", course.id, COURSE_SLUG_MAX_LENGTH);
 }
 
 /**
